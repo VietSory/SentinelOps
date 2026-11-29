@@ -352,3 +352,31 @@ def test_stage_frozen_combo_scores_replay_and_report_bytes(tmp_path, monkeypatch
     manifest_path.write_bytes(stage._json_bytes(forged_manifest))
     with pytest.raises(ValueError, match='predictions differ'):
         stage.run_detector_stage('verify-report', tmp_path, protocol_path, score_path)
+
+    # A hash-consistent ledger that drops the eligible event must not pass score or verify-report.
+    from sentinelops.ml import model_benchmark_alibaba_events as alibaba_events
+
+    output.rename(output.with_name(output.name + '-honest'))
+    forged_path = projection_directory / 'forged-events.parquet'
+    parquet.write_table(arrow.Table.from_pylist([event for event in events if not event['eligible']],
+                                                schema=parquet.read_schema(tmp_path / projected['events']['path'])),
+                        forged_path)
+    forged_events = {'path': str(forged_path.relative_to(tmp_path)), 'sha256': _sha(forged_path)}
+    forged_admission = ref('forged-admission.json', {
+        **json.loads((tmp_path / admission['path']).read_bytes()), 'events': forged_events,
+    })
+    forged_receipt = ref('projection/forged-receipt.json', {
+        **receipt, 'events': {'path': forged_path.name, 'sha256': forged_events['sha256']},
+    })
+    forged_spec = ref('forged-score-input.json', {
+        **admitted_spec, 'events': forged_events, 'admission': forged_admission, 'event_projection': forged_receipt,
+    })
+    forged_spec_path = tmp_path / forged_spec['path']
+    with pytest.raises(ValueError, match='event ledger differs'):
+        stage.run_detector_stage('score', tmp_path, protocol_path, forged_spec_path)
+    verifier = alibaba_events.verify_alibaba_projection
+    monkeypatch.setattr(alibaba_events, 'verify_alibaba_projection', lambda *args: None)
+    assert stage.run_detector_stage('score', tmp_path, protocol_path, forged_spec_path)['status'] == 'ready'
+    monkeypatch.setattr(alibaba_events, 'verify_alibaba_projection', verifier)
+    with pytest.raises(ValueError, match='event ledger differs'):
+        stage.run_detector_stage('verify-report', tmp_path, protocol_path, forged_spec_path)

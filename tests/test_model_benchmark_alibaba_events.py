@@ -10,6 +10,7 @@ from scripts.project_alibaba_detector_events import run
 from sentinelops.ml.alibaba_training import split_of
 from sentinelops.ml.model_benchmark_alibaba_events import (
     ALIBABA_EVENT_RULE, ALIBABA_EVENT_RULE_ID, project_alibaba_proxy_events, proxy_minute_labels,
+    verify_alibaba_projection,
 )
 from sentinelops.ml.model_benchmark_detector_combo import COMBO_MODEL, append_combo_predictions
 from sentinelops.ml.model_benchmark_detector_evaluation import (
@@ -106,7 +107,9 @@ def test_audit_and_evaluate_keep_late_alert_unmatched_and_unscored_event_as_miss
     )
     model = result['models']['median_mad']
     assert (model['tp'], model['fp'], model['miss'], model['f1']) == (1, 1, 2, .4)
-    assert model['false_incidents_per_healthy_service_hour'] == 0.0
+    # The alert emitted at 335:01 falls in healthy minute 336.
+    assert model['healthy_false_incidents'] == 1
+    assert model['false_incidents_per_healthy_service_hour'] == pytest.approx(1 / 0.6)
     matches = [row for row in result['matches'] if row['model_id'] == 'median_mad']
     assert {(row['service'], row['status'], row['emitted_at'], row['reason']) for row in matches} == {
         (first, 'matched', _at(332), None),
@@ -116,7 +119,8 @@ def test_audit_and_evaluate_keep_late_alert_unmatched_and_unscored_event_as_miss
     }
     combo = result['models'][COMBO_MODEL]
     assert (combo['tp'], combo['fp'], combo['miss']) == (1, 1, 2)
-    assert combo['false_incidents_per_healthy_service_hour'] == 0.0
+    assert combo['healthy_false_incidents'] == 1
+    assert combo['false_incidents_per_healthy_service_hour'] == pytest.approx(1 / 0.6)
 
 
 def _descriptor(root, windows):
@@ -151,6 +155,7 @@ def test_projection_writes_pinned_events_and_receipt(tmp_path):
     assert all(not row['eligible'] and not row['healthy'] for row in projected if row['relative_minute'] < 324)
     assert all(row['y'] is None for row in projected[:5])
     assert sum(row['healthy'] for row in projected) == receipt['healthy_windows']
+    verify_alibaba_projection(projected, parquet.read_table(output / 'events.parquet').to_pylist())
     assert run(tmp_path, descriptor=descriptor, output=tmp_path / 'repeat') == receipt
 
 
@@ -300,6 +305,9 @@ def test_cli_reproduces_labels_instead_of_using_calibration_anchor_labels(tmp_pa
     events = parquet.read_table(output / 'events.parquet').to_pylist()
     assert receipt['eligible_events'] == 1
     assert [(event['onset_at'], event['positive_minutes']) for event in events] == [(_at(330), 1)]
+    verify_alibaba_projection(parquet.read_table(output / 'windows.parquet').to_pylist(), events)
+    with pytest.raises(ValueError, match='labels differ'):
+        verify_alibaba_projection(windows, events)
 
 
 def test_ineligible_events_supply_inclusive_censor_metadata_to_evaluator():
@@ -380,3 +388,57 @@ def test_missing_first_scoring_bucket_never_moves_epoch_or_followup_deadline(tmp
         assert receipt['healthy_windows'] == len(healthy)
         outputs.append((saved_events, saved_windows, receipt['events'], receipt['projected_windows']))
     assert outputs[0] == outputs[1]
+
+
+def _projected_timeline():
+    values = {minute: 95.0 if minute in (331, 332, 350, 351) else 10.0 for minute in range(259, 353)}
+    values.update(dict.fromkeys(range(324, 329), 12.0))
+    labels = {row['timestamp']: row['y'] for row in proxy_minute_labels(
+        [DetectorMinute(SERVICE, int((ORIGIN + timedelta(minutes=minute)).timestamp()), value)
+         for minute, value in values.items()])}
+    windows = [{'dataset': 'alibaba-proxy', 'group_id': SERVICE, 'run_id': SERVICE, 'service': SERVICE,
+                'bucket_end': _at(minute), 'relative_minute': minute, 'eligible': minute >= 324,
+                'value': value, 'y': labels[int((ORIGIN + timedelta(minutes=minute)).timestamp())]}
+               for minute, value in values.items()]
+    events, healthy = project_alibaba_proxy_events(windows)
+    for window in windows:
+        window['healthy'] = _key(window) in healthy
+    return windows, events
+
+
+def _tamper(windows, events, change):
+    windows, events = [dict(row) for row in windows], [dict(row) for row in events]
+    eligible = next(event for event in events if event['eligible'])
+    if change == 'drop-eligible-event':
+        events.remove(eligible)
+    elif change == 'shift-onset':
+        eligible['onset_at'] = eligible['confirmed_at'] = _at(332)
+    elif change == 'extra-field':
+        eligible['pattern_kind'] = 'known'
+    elif change == 'healthy-mask':
+        next(row for row in windows if row['healthy'])['healthy'] = False
+    elif change == 'unmask-excluded-minute':
+        next(row for row in windows if row['relative_minute'] == 334)['healthy'] = True
+    elif change == 'relabel-minute':
+        next(row for row in windows if row['relative_minute'] == 331)['y'] = 0
+    return windows, events
+
+
+def test_projection_verifier_accepts_the_derived_ledgers():
+    windows, events = _projected_timeline()
+    assert [event['eligible'] for event in events] == [True, False]
+    verify_alibaba_projection(windows, list(reversed(events)))
+
+
+@pytest.mark.parametrize(('change', 'match'), [
+    ('drop-eligible-event', 'event ledger differs'),
+    ('shift-onset', 'event ledger differs'),
+    ('extra-field', 'outside the projection rule'),
+    ('healthy-mask', 'healthy mask differs'),
+    ('unmask-excluded-minute', 'healthy mask differs'),
+    ('relabel-minute', 'labels differ'),
+])
+def test_projection_verifier_rejects_hash_consistent_but_misderived_ledgers(change, match):
+    windows, events = _tamper(*_projected_timeline(), change)
+    with pytest.raises(ValueError, match=match):
+        verify_alibaba_projection(windows, events)
