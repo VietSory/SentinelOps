@@ -47,16 +47,23 @@ def active_episodes(client):
 
 def cycle(proposals, dispatcher, client, ui_url, *, seed=False):
     views = [proposals.view(p) for p in proposals.proposals()]
-    notifications = proposal_notifications(views, ui_url)
+    # Order publish attempts; SNS and mailbox delivery can still arrive out of order.
+    notifications = []
     try:
-        notifications += warning_notifications(active_episodes(client), dispatcher, ui_url)
+        notifications = warning_notifications(active_episodes(client), dispatcher, ui_url)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         logger.warning('risk metrics unavailable: %s', type(exc).__name__)
+    notifications += proposal_notifications(views, ui_url)
     for notification in notifications:
         if seed:
             if not dispatcher.sent(notification.key):
                 dispatcher.record(notification, 'seeded-existing-event')
         else:
+            if notification.kind == 'outcome':
+                proposal_id = notification.key.split(':', 2)[1]
+                # A failed proposal publish must not be overtaken by its outcome.
+                if not dispatcher.sent('proposal:' + proposal_id):
+                    continue
             dispatcher.deliver(notification)
 
 

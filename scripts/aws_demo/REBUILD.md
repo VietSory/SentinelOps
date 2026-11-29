@@ -150,3 +150,11 @@ trên môi trường sạch trước khi coi demo dựng lại đã nghiệm thu
   và giới hạn sử dụng được ghi trong [hướng dẫn dữ liệu](../../docs/guide/02_AI_TRAINING_DATA.md).
   SMD có lệnh `python -m scripts.download_public_data --dataset smd --historical-reproduction`.
   [Báo cáo và receipt](../../docs/reports/README.md) ghi các kết quả cần trích dẫn.
+
+### Reading demo notification order
+
+Run the main gradual demo alone, after the quiet-baseline preflight. Warning subjects include the forecast episode date and time (+07); proposal and outcome subjects share a short incident ID. The numbered stages describe the main gradual flow; OOM and abrupt incidents do not require a preceding forecast warning. The full incident ID and event timestamps remain in the message body.
+
+The notifier attempts warnings before proposals within a polling cycle and publishes an outcome only after the matching proposal notification has a successful publish record. A retry of a failed proposal cannot be overtaken by its outcome. Existing notification keys and persistent records are retained, so a rollout does not resend history.
+
+A forecast episode can close after SLO recovery. “Hết nguy cơ dự báo” closes that forecast episode; it is distinct from “Đã hồi phục SLO”. SNS Standard and mailbox threading do not guarantee inbox arrival order. Verify the incident ID and event timestamps, and check publish receipts separately from actual inbox delivery.
