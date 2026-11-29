@@ -7,9 +7,9 @@ const row = () => ({proposal:{proposal_version:'runbook-proposal/v1',proposal_id
   incident_id:'INC-a&b',incident_revision:2,runbook_id:'rollback',score:.95,margin:.3,
   created_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:15:00Z'},proposal_sha256:'b'.repeat(64),
   status:'pending',incident:{incident_id:'INC-a&b',severity:'high',root_cause_ranking:[]}});
-const receipt = (value, decision) => ({...value,status:decision === 'reject' ? 'engineer' : 'approved',
+const receipt = (value, decision, approvalMode) => ({...value,status:decision === 'reject' ? 'engineer' : 'approved',
   approval:{decision,approved_by:'server-operator',proposal_sha256:value.proposal_sha256,
-    ...(decision==='approve'&&value.proposal.executor_runbook===memoryRunbook?{approval_mode:'manual_memory_recovery'}:{})}});
+    ...(approvalMode ? {approval_mode:approvalMode} : {})}});
 const deferred = () => {let resolve; const promise = new Promise(r => {resolve=r;}); return {resolve,promise};};
 const client = overrides => ({list:async () => ({items:[],next_cursor:null}),readiness:async () => ({}),
   context:async (id,revision) => ({incident_id:id,revision,payload:{evidence:[]}}),
@@ -66,6 +66,60 @@ test('OOM decisions accept a raced controller result with the original immutable
     assert.equal((await c.decideProposal(value,'approve','reviewed')).status,status);
   }
   assert.equal(validProposal({...row(),status:'recovered'}),false);
+});
+
+test('OOM Approve is normal unless the operator explicitly chooses manual memory recovery',async () => {
+  for (const approvalMode of [undefined,'manual_memory_recovery']) {
+    let request;
+    const value=memoryRow();
+    const c=new IncidentClient('secret',async (path,options)=>{
+      request=JSON.parse(options.body);
+      return Response.json(receipt(value,'approve',approvalMode),{status:201});
+    });
+    await c.decideProposal(value,'approve','reviewed',undefined,approvalMode);
+    assert.deepEqual(request,{decision:'approve',reason:'reviewed',
+      ...(approvalMode?{approval_mode:approvalMode}:{})});
+  }
+  let request;
+  const value=memoryRow();
+  const c=new IncidentClient('secret',async (path,options)=>{
+    request=JSON.parse(options.body);return Response.json(receipt(value,'reject'));
+  });
+  await c.decideProposal(value,'reject','rejected');
+  assert.deepEqual(request,{decision:'reject',reason:'rejected'});
+});
+
+test('manual mode is allowlisted and cannot be inferred from a response or used for Reject',async () => {
+  let sent=0;
+  const value=memoryRow();
+  const c=new IncidentClient('secret',async ()=>{sent++;return Response.json(receipt(value,'approve','manual_memory_recovery'));});
+  for(const [candidate,choice,mode] of [
+    [value,'approve','unknown'],[value,'reject','manual_memory_recovery'],
+    [row(),'approve','manual_memory_recovery'],[{...value,manual_recovery_available:false},'approve','manual_memory_recovery'],
+  ]) await assert.rejects(()=>c.decideProposal(candidate,choice,'reviewed',undefined,mode),e=>e.code==='invalid_response');
+  assert.equal(sent,0);
+  await assert.rejects(()=>c.decideProposal(value,'approve','reviewed'),e=>e.code==='invalid_response');
+  assert.equal(sent,1);
+});
+
+test('Workspace forwards only the explicitly chosen mode and never upgrades an expired normal approval',async () => {
+  for(const approvalMode of [undefined,'manual_memory_recovery']) {
+    const value=memoryRow();let args;
+    const w=await workspace({proposals:async()=>[value],decideProposal:async(...input)=>{
+      args=input;return receipt(value,'approve',input[4]);
+    }});
+    await w.decideProposal(value.proposal.proposal_id,'approve','reviewed',approvalMode);
+    assert.equal(args[4],approvalMode);
+  }
+  const value=memoryRow();value.proposal.expires_at='2020-01-01T00:00:00Z';value.status='expired';
+  let sent=0;
+  const w=await workspace({proposals:async()=>[value],decideProposal:async(...args)=>{
+    sent++;return receipt(value,'approve',args[4]);
+  }});
+  await w.decideProposal(value.proposal.proposal_id,'approve','reviewed');
+  assert.equal(sent,0);
+  await w.decideProposal(value.proposal.proposal_id,'approve','reviewed','manual_memory_recovery');
+  assert.equal(sent,1);
 });
 
 test('approve/reject POST carries exact If-Match and only decision/reason, with bearer kept private',async () => {

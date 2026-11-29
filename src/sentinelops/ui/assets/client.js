@@ -224,11 +224,14 @@ export class IncidentClient {
     if (!validProposal(body) || body.proposal.proposal_id !== id) throw new ApiFailure(200,'invalid_response');
     return body;
   }
-  async decideProposal(row, decision, reason, signal) {
+  async decideProposal(row, decision, reason, signal, approvalMode) {
     if (!validProposal(row) || !['approve','reject'].includes(decision) ||
         typeof reason !== 'string' || !reason.trim() || reason.trim().length > 2000) throw new ApiFailure(0,'invalid_response');
-    const manualMemory = decision === 'approve' && row.proposal.executor_runbook === memoryRunbook;
-    if (manualMemory && (row.manual_recovery_available !== true || !memoryRecoveryReview(row))) throw new ApiFailure(0,'invalid_response');
+    const manualMemory = approvalMode === 'manual_memory_recovery';
+    if (approvalMode !== undefined && !manualMemory || manualMemory && (decision !== 'approve' ||
+        row.proposal.executor_runbook !== memoryRunbook || row.manual_recovery_available !== true ||
+        !memoryRecoveryReview(row)) || !manualMemory && decision === 'approve' &&
+        row.proposal.executor_runbook === memoryRunbook && !memoryReview(row)) throw new ApiFailure(0,'invalid_response');
     const body = await this.get(`/v1/runbook-proposals/${row.proposal.proposal_id}/decision`,signal,
       {method:'POST',etag:`"${row.proposal_sha256}"`,body:{decision,reason:reason.trim(),
         ...(manualMemory ? {approval_mode:'manual_memory_recovery'} : {})}});
@@ -249,6 +252,7 @@ export class IncidentClient {
       Date.parse(body.proposal.created_at) <= Date.now()+1000;
     if ((!child && (body.proposal.proposal_id !== row.proposal.proposal_id || body.proposal_sha256 !== row.proposal_sha256)) ||
         !boundsMatch || body.approval?.decision !== decision ||
+        (!manualMemory && body.approval?.approval_mode === 'manual_memory_recovery') ||
         (manualMemory && body.approval?.approval_mode !== 'manual_memory_recovery') ||
         !(decision === 'reject' ? (row.proposal.executor_runbook === memoryRunbook ? ['engineer','rejected'] : ['engineer']) :
           (row.proposal.executor_runbook === memoryRunbook ?

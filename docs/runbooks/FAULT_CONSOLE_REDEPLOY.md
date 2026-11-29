@@ -1,7 +1,8 @@
 # Reconnect the local fault console after an AWS rebuild
 
 Use this procedure when the AWS UI is healthy but a previous local console no
-longer targets the current cluster. Preparation consists of read-only checks and
+longer targets the current cluster. Run Python commands from the reviewed checkout
+root: `PYTHONPATH` does not override the current directory for `python -m`. Preparation consists of read-only checks and
 reviewed configuration changes. Do not inject a fault to test readiness. Start a
 scenario only when its operator clicks and confirms it; remediation requires a
 separate Approve on the concrete proposal in Operator UI.
@@ -89,6 +90,22 @@ The second command must return `no`/exit 1; the final check must pass. Do not le
 ClusterAdmin enabled or replace exact node names with unrestricted node access.
 If scheduling moves to an unlisted node, review and refresh the node binding.
 
+## Review OOM evidence and choose the approval path explicitly
+
+An OOM incident displays the recorded Kubernetes termination and proposed memory
+change. Its fixed rule score is a value from 0 to 1, not an ML probability. HTTP
+RED impact and memory usage remain unavailable unless actually measured; a rule
+score does not fill those metrics or prove why memory was exhausted.
+
+**Approve** uses the normal OOM policy, including evidence freshness. It sends no
+`approval_mode`. **Manual memory recovery** is a distinct, explicitly confirmed
+choice offered only when the server permits the bounded 64Mi to 256Mi recovery.
+That choice sends `approval_mode=manual_memory_recovery`; it does not establish
+fresh OOM cause or failed-pod evidence. Reject never sends a manual recovery mode.
+If normal approval is blocked, inspect its outcome before choosing manual recovery;
+the UI must not silently switch policies. Existing referenced OOM evidence remains
+visible when a later manual recovery adds its own provenance.
+
 ## Regression buttons point at an old cluster or health store
 
 Use [the source idle Job](../../scripts/aws_demo/demo-runner.yaml) and
@@ -148,3 +165,20 @@ temporary ConfigMap and optional operator node binding. Preserve PVCs and model
 artifacts. Existing deployment fixes for risk CLI arguments and public UI asset
 permissions are in commits `2cb8495` and `ff89e65`; use their successful CI evidence
 when selecting a rebuild baseline.
+
+## A recovered gradual run fails its timing or notification checks
+
+Preserve the original receipts and run the unchanged checker first. A functional
+rollback does not prove early-warning acceptance. The production model projection
+does not supply the optional `service_signals.first_anomaly_at`; the round producer
+now resolves the opening signal from the selected immutable health stream, checks
+its artifact hash and database payload, and binds service, environment and policy
+before using its SLO onset. Never substitute the host clock or parse onset from a
+free-form explanation.
+
+For an already completed run, a read-only reconstruction must retain original
+receipt hashes, producer revision and runner invocation, use the same decision and
+health ledger, and write a separate receipt with reconstruction provenance. Report
+the original failure separately from the corrected producer result. Do not lower
+lead-time thresholds, alter the onset or inject another fault to hide a receipt
+error. A reconstructed pass is not a new end-to-end run of the updated producer.

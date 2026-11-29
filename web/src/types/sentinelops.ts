@@ -176,6 +176,7 @@ export interface Incident {
   rcaCoverage: number; // 0-100
   rcaAbstained?: boolean;
   rcaAbstainReasonVi?: string;
+  resourceEvidence?: { verifiedOOM: boolean; facts: string[] };
   aiExplanation?: AiExplanation;
   aiExplanationStatus?: 'loading' | 'ready' | 'error';
   aiExplanationError?: string;

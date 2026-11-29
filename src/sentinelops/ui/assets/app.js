@@ -1,5 +1,5 @@
 import {Workspace, proposalOpen} from './workspace.js';
-import {CognitoLogin, IncidentClient, memoryReview, memoryRunbook} from './client.js';
+import {CognitoLogin, IncidentClient, memoryReview, memoryRecoveryReview, memoryRunbook} from './client.js';
 import {mount as mountDeeplinks} from './deeplinks.js';
 import {mount as mountFilters} from './filters.js';
 import {mount as mountSummary} from './summary.js';
@@ -11,6 +11,8 @@ let cognito = null, manualAllowed = false;
 
 let language = new URLSearchParams(location.hash.slice(1)).get('lang') === 'vi' ? 'vi' : 'en';
 const vi = {
+  "Manual memory recovery": "Khôi phục RAM thủ công",
+  "Approve uses the normal OOM freshness policy. Manual memory recovery is a separate choice; it does not establish fresh OOM evidence or its cause.": "Duyệt dùng policy tuổi bằng chứng OOM thông thường. Khôi phục RAM thủ công là lựa chọn riêng; không xác lập bằng chứng OOM mới hoặc nguyên nhân OOM.",
   "Loading records…": "Đang tải bản ghi…",
   "Unavailable": "Unavailable",
   "Token was rejected. Connect again with a valid access token.": "Token bị từ chối. Kết nối lại bằng token hợp lệ.",
@@ -731,13 +733,25 @@ function runbookProposals(state, drafts) {
     reason.id = `reason-${p.proposal_id}`; reason.required = true; reason.maxLength = 2000; reason.rows = 2;
     reason.value = drafts.get(reason.id) || '';
     label.htmlFor = reason.id; form.append(label,reason);
-    for (const [decision,labelText] of [['approve','Approve'],['reject','Reject']]) {
+    const decisions = [['approve','Approve'],['reject','Reject']];
+    if (p.executor_runbook === memoryRunbook && row.manual_recovery_available === true && memoryRecoveryReview(row)) {
+      card.append(node('p','Approve uses the normal OOM freshness policy. Manual memory recovery is a separate choice; it does not establish fresh OOM evidence or its cause.','subtle'));
+      decisions.push(['approve','Manual memory recovery','manual_memory_recovery']);
+    }
+    for (const [decision,labelText,approvalMode] of decisions) {
+      const manual = approvalMode === 'manual_memory_recovery';
       const item = button(labelText,() => {
-        if (form.reportValidity() && reason.value.trim()) workspace.decideProposal(p.proposal_id,decision,reason.value);
-      },`button ${decision === 'approve' ? 'primary' : 'secondary'}`);
+        if (!form.reportValidity() || !reason.value.trim()) return;
+        if (manual && !window.confirm(language === 'vi'
+          ? 'Xác nhận KHÔI PHỤC RAM THỦ CÔNG: chỉ duyệt thay đổi đã ghim 64Mi → 256Mi. Không xác lập bằng chứng OOM mới hoặc nguyên nhân OOM.'
+          : 'Confirm MANUAL MEMORY RECOVERY: approve only the pinned 64Mi → 256Mi change. This does not establish fresh OOM evidence or its cause.')) return;
+        workspace.decideProposal(p.proposal_id,decision,reason.value,approvalMode);
+      },`button ${decision === 'approve' && !manual ? 'primary' : 'secondary'}`);
       item.dataset.decision = decision;
-      const locked = !state.canApprove || state.decisionLoading || row.status !== 'pending' || decision === 'approve' && !reviewComplete;
-      item.disabled = locked || !proposalOpen(row);
+      item.dataset.manualRecovery = String(manual);
+      const locked = !state.canApprove || state.decisionLoading || (!manual &&
+        (row.status !== 'pending' || decision === 'approve' && !reviewComplete));
+      item.disabled = locked || !manual && !proposalOpen(row);
       item.dataset.locked = String(locked); form.append(item);
     }
     form.addEventListener('submit',event => event.preventDefault());
@@ -751,7 +765,7 @@ function updateProposalClocks() {
     const seconds = Math.max(0,Math.ceil((Date.parse(clock.dataset.expires)-Date.now())/1000));
     clock.textContent = clock.dataset.status === 'pending' ? seconds ?
       `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} left to approve` : 'Approval window expired' : 'No longer awaiting approval';
-    for (const item of clock.closest('article').querySelectorAll('[data-decision]')) item.disabled = item.dataset.locked === 'true' || seconds === 0;
+    for (const item of clock.closest('article').querySelectorAll('[data-decision]:not([data-manual-recovery="true"])')) item.disabled = item.dataset.locked === 'true' || seconds === 0;
   }
 }
 

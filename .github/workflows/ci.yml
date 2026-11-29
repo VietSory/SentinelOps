@@ -683,6 +683,9 @@ jobs:
         with:
           node-version: '24'
       - run: pip install -e '.[dev,ui-test]'
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: node --test web/tests/*.test.mjs
       - run: node --test tests/ui/*.test.mjs
       - run: pytest -q tests/test_operator_ui.py tests/test_api.py tests/test_incident_api_contracts.py
       - run: python -m playwright install --with-deps chromium

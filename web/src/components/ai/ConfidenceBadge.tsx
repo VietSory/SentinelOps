@@ -6,13 +6,17 @@ import { scoreValue } from '@/live/demoLogic';
 export interface ConfidenceBadgeProps {
   /** RCA ranking score scaled to 0-100, or null when unavailable. Not a probability. */
   value: number | null;
-  /** Where the number comes from: AI explanation, deterministic fallback, AI abstained, or the RCA ranking only. */
-  source: AiExplanationState | 'ranking';
+  /** Score provenance: explanation, fallback, abstention, RCA ranking or the fixed OOM rule. */
+  source: AiExplanationState | 'ranking' | 'rule';
   size?: 'sm' | 'lg';
   className?: string;
 }
 
 export function incidentConfidence(incident: Incident): Pick<ConfidenceBadgeProps, 'value' | 'source'> {
+  if (incident.resourceEvidence) return {
+    value: incident.resourceEvidence.verifiedOOM ? incident.rcaConfidence : null,
+    source: incident.resourceEvidence.verifiedOOM ? 'rule' : 'ranking',
+  };
   const score = incident.aiExplanation?.score;
   return {
     value: score != null ? score * 100 : incident.rcaAbstained ? null : incident.rcaConfidence,
@@ -22,17 +26,22 @@ export function incidentConfidence(incident: Incident): Pick<ConfidenceBadgeProp
 
 export function ConfidenceBadge({ value, source, size = 'sm', className }: ConfidenceBadgeProps) {
   const { isEn } = useLocale();
-  const label = isEn ? 'RCA score' : 'Điểm RCA';
-  const note = isEn ? 'weighted evidence score 0-1, not a probability' : 'điểm bằng chứng có trọng số 0-1, không phải xác suất';
+  const label = source === 'rule' ? (isEn ? 'OOM rule score' : 'Điểm quy tắc OOM')
+    : (isEn ? 'RCA score' : 'Điểm RCA');
+  const note = source === 'rule'
+    ? (isEn ? 'fixed rule score 0-1, not an ML probability' : 'điểm quy tắc cố định 0-1, không phải xác suất ML')
+    : (isEn ? 'weighted evidence score 0-1, not a probability' : 'điểm bằng chứng có trọng số 0-1, không phải xác suất');
   const sourceLabel = {
     ai: 'AI',
     fallback: 'Fallback',
     abstained: null,
     ranking: isEn ? 'RCA ranking' : 'Xếp hạng RCA',
+    rule: isEn ? 'Kubernetes evidence' : 'Bằng chứng Kubernetes',
   }[source];
   const score = source === 'abstained' || !Number.isFinite(value) ? null : value;
   const result = score === null
-    ? isEn ? 'AI abstained' : 'AI chưa kết luận'
+    ? source === 'abstained' ? (isEn ? 'AI abstained' : 'AI chưa kết luận')
+      : (isEn ? 'Not recorded' : 'Chưa ghi nhận')
     : scoreValue(score, isEn ? 'en' : 'vi');
   const displayLabel = [label, result, sourceLabel, note].filter(Boolean).join('. ');
   const tone = score === null

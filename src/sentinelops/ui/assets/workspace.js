@@ -97,13 +97,15 @@ export class Workspace {
       value => { this.state.proposals = value; },error => { this.state.proposalsError = error; },
       () => { this.state.proposalsLoading = false; });
   }
-  async decideProposal(id, decision, reason) {
+  async decideProposal(id, decision, reason, approvalMode) {
     const row = this.state.proposals?.find(item => item.proposal.proposal_id === id), client = this.#client;
-    const manual = row && decision === 'approve' && row.manual_recovery_available === true && Boolean(memoryRecoveryReview(row));
+    const manual = approvalMode === 'manual_memory_recovery';
     if (!client || !row || !this.state.canApprove ||
+        approvalMode !== undefined && !manual || manual && (decision !== 'approve' ||
+          row.manual_recovery_available !== true || !memoryRecoveryReview(row)) ||
         (!manual && (row.status !== 'pending' || !proposalOpen(row))) || this.state.decisionLoading) return;
     this.state.decisionLoading = true; this.state.proposalsError = null; this.emit();
-    return this.#run('decision',s => client.decideProposal(row,decision,reason,s),value => {
+    return this.#run('decision',s => client.decideProposal(row,decision,reason,s,approvalMode),value => {
       this.state.proposals = value.proposal.proposal_id === row.proposal.proposal_id
         ? this.state.proposals.map(item => item === row ? {...item,...value} : item)
         : [value,...this.state.proposals.map(item => item === row ? {...item,manual_recovery_available:false} : item)

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { motion } from 'framer-motion';
 import { ArrowRight, CheckCircle2, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { AiRcaPanel } from '@/components/ai/AiRcaPanel';
+import { ConfidenceBadge, incidentConfidence } from '@/components/ai/ConfidenceBadge';
+import { scoreValue } from '@/live/demoLogic';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge, Keyword, SeverityBadge } from '@/components/ui/badge';
@@ -65,7 +67,7 @@ export function RcaView({
             >
               {orderedIncidents.map((inc) => (
                 <option key={inc.id} value={inc.id}>
-                  {inc.id} · {inc.primaryService} ({inc.rcaAbstained ? 'ABSTAIN' : `${Number.isFinite(inc.rcaConfidence)?inc.rcaConfidence:0}%`})
+                  {inc.id} · {inc.primaryService} ({inc.rcaAbstained ? 'ABSTAIN' : scoreValue(incidentConfidence(inc).value, locale)})
                 </option>
               ))}
             </select>
@@ -83,12 +85,16 @@ export function RcaView({
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone={incident.rcaAbstained ? 'neutral' : 'orange'}>
                   {incident.rcaAbstained
-                    ? isEn ? 'RCA Abstained · Safety Guard' : 'RCA Abstained · Chế độ bảo vệ an toàn'
-                    : isEn ? 'Primary Suspected Root Cause (#1)' : 'Root Cause nghi ngờ chính (#1)'}
+                    ? incident.resourceEvidence ? (isEn ? 'OOM RCA not established' : 'Chưa xác lập RCA OOM')
+                      : isEn ? 'RCA Abstained · Safety Guard' : 'RCA Abstained · Chế độ bảo vệ an toàn'
+                    : incident.resourceEvidence?.verifiedOOM
+                      ? (isEn ? 'Kubernetes OOM rule evidence' : 'Bằng chứng quy tắc OOM Kubernetes')
+                      : isEn ? 'Primary Suspected Root Cause (#1)' : 'Root Cause nghi ngờ chính (#1)'}
                 </Badge>
                 <span className="text-xs font-semibold text-slate-500 break-words">
                   {isEn ? 'Primary service: ' : 'Service trọng tâm: '}
-                  <strong className="text-slate-900">{incident.primaryService}</strong>
+                  <strong className="text-slate-900">{incident.resourceEvidence?.verifiedOOM
+                    ? incident.suspectedRootCause : incident.primaryService}</strong>
                 </span>
               </div>
 
@@ -124,7 +130,16 @@ export function RcaView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-orange-200/60">
+          {incident.resourceEvidence ? (
+            <div className="space-y-3 border-t border-orange-200/60 pt-4">
+              <ConfidenceBadge {...incidentConfidence(incident)} />
+              <p className="text-xs text-slate-600">{incident.resourceEvidence.verifiedOOM
+                ? (isEn ? 'The rule identifies the observed OOM termination, not why memory was exhausted. HTTP RCA coverage and ML probability are not recorded.'
+                  : 'Quy tắc xác định termination OOM đã quan sát, không kết luận vì sao hết bộ nhớ. Chưa ghi nhận độ phủ RCA HTTP hoặc xác suất ML.')
+                : (isEn ? 'Resource recovery approval does not establish an OOM cause or failed-pod evidence.'
+                  : 'Phê duyệt khôi phục tài nguyên không xác lập nguyên nhân OOM hoặc bằng chứng Pod gặp lỗi.')}</p>
+            </div>
+          ) : <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-orange-200/60">
             <div className="rounded-xl bg-white border border-slate-200/80 p-4 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span className="text-slate-600">
@@ -191,7 +206,7 @@ export function RcaView({
                   : 'Trace (25%) + Log (15%) + ML Model (25%) + Deployment Receipt (15%+)'}
               </p>
             </div>
-          </div>
+          </div>}
         </div>
       </Card>
 

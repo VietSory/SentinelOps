@@ -1,5 +1,6 @@
 import {formatNumber, formatVietnamClock, formatVietnamStamp} from '@/lib/utils';
 import type {AiExplanation, Incident, RemediationProposal, ServiceHealthOverview, ServiceName, TraceRecord, TraceSpan} from '@/types/sentinelops';
+import {memoryIncident} from './demoLogic';
 type Row=Record<string,any>;
 export const number=(v:any):number=>typeof v==='number'&&Number.isFinite(v)?v:Number.NaN;
 const names:Record<string,ServiceName>={'checkout-service':'Checkout','payment-service':'Payment','inventory-service':'Inventory'};
@@ -126,6 +127,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
       environment:overview?.environment||'Unknown',startedAt,detectedAt,
       suspectedRootCause:(!rcaAbstained&&rawPrimary)||(isEn?'Not yet concluded':'Chưa có kết luận'),rcaConfidence:number(ranking[0]?.score)*100,
       rcaCoverage:number(context?.rca_coverage?.[rawPrimary]??payload.rca_coverage)*100,rcaAbstained,
+      resourceEvidence:memoryIncident(payload),
       rcaAbstainReasonVi:context?.reason|| (isEn?'Insufficient recorded RCA evidence':'Chưa đủ bằng chứng RCA được ghi nhận'),
       ...explanations[explanationKey(row.incident_id,revision)],
       hasRemediation:Boolean(linked),remediationId:linked?.id,

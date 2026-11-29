@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
 import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 import { AiRcaPanel } from '@/components/ai/AiRcaPanel';
+import { ConfidenceBadge, incidentConfidence } from '@/components/ai/ConfidenceBadge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
@@ -29,6 +30,9 @@ export function IncidentDetailView({
   onNavigate,
 }: IncidentDetailViewProps) {
   const { locale, isEn } = useLocale();
+  const resource = incident.resourceEvidence;
+  const reading = (value: number, digits: number, unit: string) => Number.isFinite(value)
+    ? `${formatNumber(value, digits, locale)}${unit}` : (isEn ? 'Not measured' : 'Chưa đo');
 
   return (
     <motion.div
@@ -139,15 +143,16 @@ export function IncidentDetailView({
                 <Badge tone="orange">Root Cause Analysis</Badge>
                 {incident.rcaAbstained ? (
                   <Badge tone="neutral">
-                    {isEn ? 'Abstained · Low Coverage' : 'Abstain · Thiếu bằng chứng'}
+                    {resource ? (isEn ? 'OOM RCA not established' : 'Chưa xác lập RCA OOM')
+                      : (isEn ? 'Abstained · Low Coverage' : 'Abstain · Thiếu bằng chứng')}
                   </Badge>
-                ) : (
+                ) : !resource && Number.isFinite(incident.rcaCoverage) ? (
                   <span className="text-xs font-semibold text-orange-700 tabular-nums">
                     {isEn
-                      ? `Confidence ${formatNumber(incident.rcaConfidence,1,locale)}% · Coverage ${formatNumber(incident.rcaCoverage,1,locale)}%`
-                      : `Độ tin cậy ${formatNumber(incident.rcaConfidence,1,locale)}% · Coverage ${formatNumber(incident.rcaCoverage,1,locale)}%`}
+                      ? `Evidence coverage ${formatNumber(incident.rcaCoverage,1,locale)}%`
+                      : `Độ phủ bằng chứng ${formatNumber(incident.rcaCoverage,1,locale)}%`}
                   </span>
-                )}
+                ) : null}
               </div>
               <CardTitle className="mt-2 text-lg">{incident.suspectedRootCause}</CardTitle>
             </div>
@@ -168,45 +173,48 @@ export function IncidentDetailView({
               )
             )}
 
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap justify-between gap-2 text-xs font-medium text-slate-600 tabular-nums">
-                <span>{isEn ? 'Confidence Score' : 'Mức độ tin cậy (Confidence)'}</span>
-                <strong className="text-orange-700">{formatNumber(incident.rcaConfidence,1,locale)}%</strong>
-              </div>
-              <div className="h-2 w-full rounded-full bg-orange-100 overflow-hidden">
-                <div
-                  className={cn(
-                    'h-full rounded-full transition-all',
-                    incident.rcaAbstained ? 'bg-slate-400' : 'bg-orange-600',
-                  )}
-                  style={{ width: `${Math.max(0, Math.min(100, Number.isFinite(incident.rcaConfidence) ? incident.rcaConfidence : 0))}%` }}
-                />
-              </div>
-            </div>
+            <ConfidenceBadge {...incidentConfidence(incident)} />
           </CardContent>
         </Card>
 
         <Card className="lg:col-span-5">
           <CardHeader>
             <div>
-              <CardTitle>{isEn ? 'System Impact' : 'Ảnh hưởng hệ thống (Impact)'}</CardTitle>
+              <CardTitle>{resource ? (isEn ? 'Resource impact' : 'Ảnh hưởng tài nguyên')
+                : (isEn ? 'System Impact' : 'Ảnh hưởng hệ thống (Impact)')}</CardTitle>
               <CardDescription>
-                {isEn ? 'Observed metrics during the incident window' : 'Số liệu đo thực tế tại cửa sổ sự cố'}
+                {resource
+                  ? (isEn ? 'Recorded Kubernetes evidence and proposed resource change' : 'Bằng chứng Kubernetes và thay đổi tài nguyên được đề xuất')
+                  : (isEn ? 'Observed metrics during the incident window' : 'Số liệu đo thực tế tại cửa sổ sự cố')}
               </CardDescription>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm text-slate-700 leading-relaxed break-words [overflow-wrap:anywhere]">{incident.impactVi}</p>
 
-            <div className="grid grid-cols-2 gap-3 tabular-nums">
+            {resource ? (
+              <div data-testid="resource-impact" className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-700 [overflow-wrap:anywhere]">
+                <p className="font-semibold text-slate-900">{resource.verifiedOOM
+                  ? (isEn ? 'OOM supported by Kubernetes termination evidence' : 'OOM có bằng chứng termination từ Kubernetes')
+                  : (isEn ? 'Resource recovery record; OOM RCA not established' : 'Bản ghi khôi phục tài nguyên; chưa xác lập RCA OOM')}</p>
+                <ul className="list-disc space-y-2 pl-5">
+                  {resource.facts.map((fact, index) => <li key={index}>{fact}</li>)}
+                </ul>
+                <p>{isEn ? 'HTTP RED impact was not measured for this isolated workload.'
+                  : 'Chưa đo ảnh hưởng HTTP RED cho workload riêng này.'}</p>
+                <p className="text-xs text-slate-600">{isEn
+                  ? 'The memory change is a proposal. Check execution verification before concluding recovery.'
+                  : 'Thay đổi RAM là đề xuất. Xem kết quả xác minh thực thi trước khi kết luận đã hồi phục.'}</p>
+              </div>
+            ) : <div className="grid grid-cols-2 gap-3 tabular-nums">
               <div className="min-w-0 rounded-xl border border-orange-200/80 bg-orange-50/50 p-3">
                 <span className="block text-[11px] font-medium text-slate-500">Latency p95</span>
                 <strong className="text-lg font-bold text-orange-700">
-                  {formatNumber(incident.metricsSnapshot.p95LatencyMs, 0, locale)} ms
+                  {reading(incident.metricsSnapshot.p95LatencyMs, 0, ' ms')}
                 </strong>
                 <span className="block text-[11px] text-slate-500">
                   {isEn ? 'Baseline: ' : 'Nền: '}
-                  {formatNumber(incident.metricsSnapshot.baselineLatencyMs,1,locale)} ms
+                  {reading(incident.metricsSnapshot.baselineLatencyMs, 1, ' ms')}
                 </span>
               </div>
               <div className="rounded-xl border border-red-200/80 bg-red-50/45 p-3">
@@ -217,7 +225,7 @@ export function IncidentDetailView({
                     incident.metricsSnapshot.errorRatePct >= 5 ? 'text-red-700' : 'text-slate-900',
                   )}
                 >
-                  {formatNumber(incident.metricsSnapshot.errorRatePct, 1, locale)}%
+                  {reading(incident.metricsSnapshot.errorRatePct, 1, '%')}
                 </strong>
                 <span className="block text-[11px] text-slate-500">
                   {isEn ? 'Limit: 5.0%' : 'Ngưỡng: 5,0%'}
@@ -226,7 +234,7 @@ export function IncidentDetailView({
               <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
                 <span className="block text-[11px] font-medium text-slate-500">SLO Health</span>
                 <strong className="text-lg font-bold text-slate-900">
-                  {formatNumber(incident.metricsSnapshot.sloHealthPct, 1, locale)}%
+                  {reading(incident.metricsSnapshot.sloHealthPct, 1, '%')}
                 </strong>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
@@ -234,10 +242,10 @@ export function IncidentDetailView({
                   {isEn ? 'Affected Requests' : 'Request bị ảnh hưởng'}
                 </span>
                 <strong className="text-lg font-bold text-slate-900">
-                  {formatNumber(incident.metricsSnapshot.affectedRequestsPct, 1, locale)}%
+                  {reading(incident.metricsSnapshot.affectedRequestsPct, 1, '%')}
                 </strong>
               </div>
-            </div>
+            </div>}
           </CardContent>
         </Card>
       </div>

@@ -70,7 +70,7 @@ function WarningLead({lead,steps,isEn}:{lead:number|null,steps:{key:string,at:st
   </div>;
 }
 
-function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryReview,onDecided}: {row:Row,state:Row,engine:any,now:number,isEn:boolean,memoryReview:MemoryReview,memoryRecoveryReview:MemoryReview,onDecided?:()=>void}) {
+export function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryReview,onDecided}: {row:Row,state:Row,engine:any,now:number,isEn:boolean,memoryReview:MemoryReview,memoryRecoveryReview:MemoryReview,onDecided?:()=>void}) {
   const [reason,setReason] = React.useState('');
   const p=row.proposal, images=row.review_images;
   const evidence=memoryReview(row), recovery=memoryRecoveryReview(row), memory=evidence||recovery, isMemory=p.executor_runbook==='pod-memory-limit-demo/v1';
@@ -78,13 +78,16 @@ function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryReview,o
   const current = row.current_revision === p.incident_revision;
   const pending=timing.reviewable && current;
   const canDecide=pending && state.canApprove && !state.decisionLoading;
-  const canApprove=(isMemory?row.manual_recovery_available===true:pending) && state.canApprove && !state.decisionLoading;
-  const complete=isMemory?Boolean(recovery):Boolean(images?.current_image && images?.rollback_image);
-  const decision=async (choice:string) => {
-    if (!reason.trim() || !(choice==='approve'?canApprove:canDecide) || choice==='approve'&&!complete) return;
-    const question = `${isEn?'Confirm':'Xác nhận'} ${choice}: ${p.runbook_id}\n${p.incident_id} / r${p.incident_revision}\n${reason.trim()}`;
+  const canManual=isMemory && row.manual_recovery_available===true && Boolean(recovery) && state.canApprove && !state.decisionLoading;
+  const complete=isMemory?Boolean(evidence):Boolean(images?.current_image && images?.rollback_image);
+  const decision=async (choice:string,manual=false) => {
+    if (!reason.trim() || (manual ? choice!=='approve'||!canManual : !canDecide||choice==='approve'&&!complete)) return;
+    const mode = manual ? (isEn?'MANUAL MEMORY RECOVERY':'KHÔI PHỤC RAM THỦ CÔNG') : choice;
+    const question = `${isEn?'Confirm':'Xác nhận'} ${mode}: ${p.runbook_id}\n${p.incident_id} / r${p.incident_revision}\n${reason.trim()}`
+      + (manual ? (isEn?'\nApprove only the pinned 64Mi → 256Mi change. This does not establish fresh OOM evidence or its cause.'
+        :'\nChỉ duyệt thay đổi đã ghim 64Mi → 256Mi. Không xác lập bằng chứng OOM mới hoặc nguyên nhân OOM.') : '');
     if (!window.confirm(question)) return;
-    await engine.decideProposal(p.proposal_id,choice,reason.trim());
+    await engine.decideProposal(p.proposal_id,choice,reason.trim(),manual?'manual_memory_recovery':undefined);
     onDecided?.();
   };
   const items: [string, any][]=[[isEn?'Incident / revision':'Sự cố / revision',`${p.incident_id} / r${p.incident_revision}`]];
@@ -110,9 +113,9 @@ function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryReview,o
     {row.memory_action&&<Notice error={['blocked','escalated'].includes(row.memory_action.phase)}>{isEn?'Recovery: ':'Hồi phục: '}{row.memory_action.phase} · {row.memory_action.reason}</Notice>}
     {row.outcome&&!row.memory_action&&row.outcome.phase!=='obsolete'&&<Notice error>{row.outcome.phase}: {row.outcome.reason}</Notice>}
     <p className="text-xs text-slate-500">{isMemory?
-      (isEn?'Approve fixed 64Mi → 256Mi memory recovery for the pinned target. The controller rechecks the deployment, image and memory limit before execution.':'Duyệt khôi phục RAM cố định 64Mi → 256Mi cho target đã ghim. Controller kiểm tra lại deployment, image và giới hạn RAM trước khi thực thi.'):
+      (isEn?'Approve uses the normal OOM evidence policy, including freshness checks. Manual memory recovery is a separate choice and does not establish OOM cause or fresh failed-pod evidence.':'Duyệt dùng policy OOM thông thường, gồm kiểm tra tuổi bằng chứng. Khôi phục RAM thủ công là lựa chọn riêng, không xác lập nguyên nhân OOM hoặc bằng chứng Pod gặp lỗi mới.'):
       (isEn?'Approval records a human decision. The controller still checks evidence freshness, target, quarantine and recovery telemetry.':'Duyệt ghi nhận quyết định của người trực. Controller tiếp tục kiểm tra tuổi bằng chứng, target, quarantine và telemetry hồi phục.')}</p>
-    <form onSubmit={e=>e.preventDefault()} className="space-y-3"><label className="block text-sm font-medium">{isEn?'Decision reason':'Lý do quyết định'}<textarea aria-label={isEn?'Decision reason':'Lý do quyết định'} value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000} rows={2} className="block w-full mt-2 rounded-lg border border-slate-300 p-3"/></label><div className="flex flex-wrap gap-3"><Button disabled={!canApprove||!complete||!reason.trim()} onClick={()=>void decision('approve')}>{isEn?'Approve':'Duyệt'}</Button><Button variant="secondary" disabled={!canDecide||!reason.trim()} onClick={()=>void decision('reject')}>{isEn?'Reject':'Từ chối'}</Button></div></form>
+    <form onSubmit={e=>e.preventDefault()} className="space-y-3"><label className="block text-sm font-medium">{isEn?'Decision reason':'Lý do quyết định'}<textarea aria-label={isEn?'Decision reason':'Lý do quyết định'} value={reason} onChange={e=>setReason(e.target.value)} maxLength={2000} rows={2} className="block w-full mt-2 rounded-lg border border-slate-300 p-3"/></label><div className="flex flex-wrap gap-3"><Button disabled={!canDecide||!complete||!reason.trim()} onClick={()=>void decision('approve')}>{isEn?'Approve':'Duyệt'}</Button><Button variant="secondary" disabled={!canDecide||!reason.trim()} onClick={()=>void decision('reject')}>{isEn?'Reject':'Từ chối'}</Button>{isMemory&&row.manual_recovery_available===true&&<Button variant="secondary" disabled={!canManual||!reason.trim()} onClick={()=>void decision('approve',true)}>{isEn?'Manual memory recovery':'Khôi phục RAM thủ công'}</Button>}</div></form>
   </Card>;
 }
 

@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import asyncpg
 
-from sentinelops.contracts import utc_time
+from sentinelops.contracts import utc_time, validate_payload
 from sentinelops.notifications import read_notification_record
 from sentinelops.remediation.domain import Blocked, KubernetesUnavailable, Policy, Target, image_digest
 from sentinelops.remediation.journal import ActionJournal
@@ -93,6 +93,47 @@ def round_notifications(root, *, proposal_id, service, warning, started):
                 and utc_time(record['sent_at']) >= utc_time(started)):
             counts[kind] = 1
     return counts
+
+
+async def verified_breach_onset(source, context, service, *, environment):
+    """Resolve this incident's SLO opening from its selected immutable health ledger."""
+    triggers = [item for item in context.get('trigger_sources', []) if item.get('source') == 'slo']
+    refs = {item['source_ref']: item['signal_id'] for item in triggers}
+    if (not refs or len(refs) != len(triggers)
+        or not set(refs) <= set(context.get('source_refs', []))):
+        raise ValueError('incident has no unique bound SLO opening references')
+    async with source.pool.acquire() as conn, conn.transaction(readonly=True):
+        stream = await conn.fetchrow('SELECT * FROM sentinel_control.health_streams WHERE stream_id=$1',
+                                    source.stream_id)
+        if stream is None:
+            raise ValueError('selected SLO health stream does not exist')
+        identity = validate_stream(stream, source.policy)
+        if (stream['stream_id'] != source.stream_id or identity['environment'] != environment
+            or identity['artifact_root_hash'] != stable_id({'root': str(source.store.root)})):
+            raise ValueError('SLO opening source differs from the selected health stream')
+        rows = await conn.fetch('''SELECT stream_id,service,bucket_end,signal_id,signal_ref,payload
+            FROM sentinel_control.health_signals
+            WHERE stream_id=$1 AND service=$2 AND signal_ref=ANY($3::text[])''',
+            source.stream_id, service, sorted(refs))
+    onsets = set()
+    for row in rows:
+        reference = row['signal_ref']
+        signal = source.store.read(reference)
+        validate_payload('health-signal.schema.json', signal)
+        recorded = json.loads(row['payload']) if isinstance(row['payload'], str) else row['payload']
+        if (row['stream_id'] != source.stream_id or row['service'] != service
+            or signal != recorded or reference not in refs
+            or row['signal_id'] != signal['signal_id'] or signal['signal_id'] != refs[reference]
+            or utc_time(signal['bucket_end']) != row['bucket_end'] or signal['service'] != service
+            or signal['environment'] != environment or signal['policy_sha256'] != stable_id(source.policy)
+            or signal['source_profile'] != identity['source_profile']
+            or signal['event'] != 'incident_opened' or signal['availability'] != 'ELIGIBLE'
+            or signal['health'] != 'incident' or not signal['incident_active']):
+            raise ValueError('SLO opening differs from its selected health ledger binding')
+        onsets.add(signal['episode_start_at'])
+    if len(onsets) != 1:
+        raise ValueError('incident requires one accepted SLO onset for the root service')
+    return onsets.pop()
 
 
 async def wait_for(read, accept, *, timeout, poll, clock, sleep):
@@ -375,22 +416,22 @@ class Backend:
     async def round_facts(self, decision, started, receipt):
         """Clocks, warning episodes and email counts for the v2 round receipt (WP5)."""
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow('''SELECT i.created_at, v.payload FROM sentinel_control.incidents i
+            row = await conn.fetchrow('''SELECT i.created_at, v.payload, v.context FROM sentinel_control.incidents i
                 JOIN sentinel_control.incident_versions v ON v.incident_id=i.incident_id AND v.revision=$2
                 WHERE i.incident_id=$1''', decision['incident_id'], decision['incident_revision'])
         payload = json.loads(row['payload']) if isinstance(row['payload'], str) else row['payload']
+        context = json.loads(row['context']) if isinstance(row['context'], str) else row['context']
         ranking = payload.get('root_cause_ranking') or []
         approval = read_slot(self.store, 'approval', decision['proposal_id'])
         start = datetime.fromisoformat(started.replace('Z', '+00:00')).timestamp()
         end = datetime.now(timezone.utc).timestamp()
         service = ranking[0]['service'] if ranking else 'payment-service'
+        onset = await verified_breach_onset(self.source, context, service, environment=self.args.environment)
         series = await asyncio.to_thread(self._prometheus, '/api/v1/query_range', {
             'query': f'sentinelops_risk_episode_started_unixtime{{service="{service}"}}',
             'start': start - 1800, 'end': end, 'step': 60})
         episodes = sorted({datetime.fromtimestamp(float(v), timezone.utc).isoformat().replace('+00:00', 'Z')
                            for item in series for _, v in item['values']})
-        onset = next((item.get('first_anomaly_at') for item in payload.get('service_signals') or []
-                      if item.get('service') == service), None)
         warning = _round_warning(episodes, started, onset)
 
         async def read_notifications():

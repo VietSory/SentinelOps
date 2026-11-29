@@ -99,3 +99,16 @@ export function scoreValue(scaled: number | null | undefined, locale: Locale) {
   const shown = (scaled / 100).toFixed(2);
   return locale === 'en' ? shown : shown.replace('.', ',');
 }
+
+/** Resource facts do not establish an OOM RCA without the ranking's evidence reference. */
+export function memoryIncident(payload: Row) {
+  const evidence = (Array.isArray(payload?.evidence) ? payload.evidence : []).filter((item: Row) =>
+    item?.type === 'log' && item.service === 'sentinelops-oom-demo' &&
+    ['kubernetes-oom', 'manual-memory-recovery'].includes(item.id) && typeof item.fact === 'string');
+  if (!evidence.length) return undefined;
+  const root = payload?.root_cause_ranking?.[0];
+  const verifiedOOM = evidence.some((item: Row) => item.id === 'kubernetes-oom' &&
+    root?.service === item.service && root.evidence_refs?.includes(item.id) &&
+    Number.isFinite(root.score) && root.score >= 0 && root.score <= 1);
+  return {verifiedOOM, facts: evidence.map((item: Row) => item.fact as string)};
+}

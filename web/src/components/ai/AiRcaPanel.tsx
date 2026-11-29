@@ -1,5 +1,5 @@
 import { CircleHelp, FileSearch, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
-import { ConfidenceBadge } from '@/components/ai/ConfidenceBadge';
+import { ConfidenceBadge, incidentConfidence } from '@/components/ai/ConfidenceBadge';
 import { Badge } from '@/components/ui/badge';
 import { useLocale } from '@/i18n/LocaleContext';
 import { cn, formatVietnamStamp } from '@/lib/utils';
@@ -121,8 +121,7 @@ export function AiRcaPanel({ incident, onEvidence, className }: AiRcaPanelProps)
         {showExplanation && (
           <ConfidenceBadge
             size="lg"
-            value={explanation.score === null ? null : explanation.score * 100}
-            source={explanation.state}
+            {...incidentConfidence(incident)}
           />
         )}
       </div>
