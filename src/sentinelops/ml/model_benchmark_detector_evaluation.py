@@ -379,15 +379,24 @@ def _window_ranking(rows, common=None):
     return risk_curve([row['y'] for row in selected], [row['score'] for row in selected])
 
 
+def _emission_key(row):
+    emission = utc_time(row['emitted_at'])
+    end = emission.replace(second=0, microsecond=0)
+    if emission != end:
+        end += timedelta(seconds=STEP_SECONDS)
+    return (*_key(row)[:-1], timestamp(end))
+
+
 def _cohort_counts(rows, alerts, events, matches, legacy_rate):
     tp, fp, fn = _event_report(rows, alerts, events)
     healthy = {_key(row) for row in rows if row['eligible'] and row['healthy']}
     healthy_scored = sum(row['score'] is not None and _key(row) in healthy for row in rows)
-    healthy_fp = sum(row['status'] == 'unmatched' and _key(row) in healthy for row in matches)
+    healthy_fp = fp if legacy_rate else sum(
+        row['status'] == 'unmatched' and _emission_key(row) in healthy for row in matches)
     trace = Counter(row['status'] for row in matches)
     if (tp, fp, fn) != (trace['matched'], trace['unmatched'], trace['miss']):
         raise ValueError('detector event metrics disagree with the one-to-one audit')
-    return (tp, fp, fn, fp if legacy_rate else healthy_fp, len(healthy) if legacy_rate else healthy_scored)
+    return (tp, fp, fn, healthy_fp, len(healthy) if legacy_rate else healthy_scored)
 
 
 def _window_availability(rows):
@@ -494,7 +503,7 @@ def _pair_coverage(healthy, truth, scored, supported, pairs):
     return coverage
 
 
-def _adsketch_increment(rows, model_reports, matches, truth, exclusions, points, clock, persistence):
+def _adsketch_increment(rows, model_reports, matches, truth, exclusions, points, clock, persistence, legacy_rate):
     base = [row for row in rows if row['model_id'] in MODELS]
     mad_point = {'status': 'ready', 'threshold': 1.0, 'thresholds': {**points, 'adsketch': None}}
     counterfactual = append_combo_predictions(base, mad_point)[len(base):]
@@ -506,7 +515,7 @@ def _adsketch_increment(rows, model_reports, matches, truth, exclusions, points,
     audit = _match_audit(alerts, truth, exclusions, supported, model, clock)
     censored = {row['episode_id'] for row in audit if row['status'] == 'censored'}
     control = _ratio_metrics(*_cohort_counts(counterfactual, [row for row in alerts if row['episode_id'] not in censored],
-                                             truth, audit, False))
+                                             truth, audit, legacy_rate))
     matched = defaultdict(set)
     for row in (*matches, *audit):
         if row['status'] == 'matched':
@@ -550,6 +559,11 @@ def evaluate_detectors(windows, events, predictions, *, clock, thresholds, polic
                 'labelled_windows': sum(window['y'] is not None for window in eligible),
                 'common_windows': len(common), 'common_labelled_windows': sum(ordered[key]['y'] is not None for key in common),
                 'oracle_events': len(truth), 'excluded_oracle_events': len(events) - len(truth)}
+    # The false-incident rate follows the data scope, never the model set: local latency keeps
+    # every unmatched alert per eligible healthy service-hour, while Alibaba proxy counts only
+    # unmatched alerts at healthy minutes per scored healthy service-hour. Adding the combo
+    # must not redefine the metric for the base models.
+    legacy_rate = event_kind == 'latency'
     models, group_counts, matches = {}, {}, []
     by_model = _grouped(rows, lambda row: row['model_id'])
     scored, supported = {}, {}
@@ -560,7 +574,7 @@ def evaluate_detectors(windows, events, predictions, *, clock, thresholds, polic
         alerts = _episodes(model_rows, thresholds[model], persistence)
         audit = _match_audit(alerts, truth, exclusions, supported[model], model, clock)
         models[model], group_counts[model] = _model_report(
-            model_rows, alerts, truth, audit, common, legacy_rate=not has_combo and event_kind == 'latency')
+            model_rows, alerts, truth, audit, common, legacy_rate=legacy_rate)
         matches.extend(audit)
     pairs = [(candidate, baseline) for candidate, baseline in PAIRS if candidate in models and baseline in models]
     healthy = {_key(window) for window in eligible if window['healthy']}
@@ -571,5 +585,5 @@ def evaluate_detectors(windows, events, predictions, *, clock, thresholds, polic
             'bootstrap': _bootstrap(group_counts, models, pairs, len({event['service'] for event in truth}))}
     if has_combo:
         result['adsketch_increment'] = _adsketch_increment(
-            rows, models, matches, truth, exclusions, component_thresholds, clock, persistence)
+            rows, models, matches, truth, exclusions, component_thresholds, clock, persistence, legacy_rate)
     return result

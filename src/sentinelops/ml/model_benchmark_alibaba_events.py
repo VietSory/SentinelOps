@@ -172,3 +172,49 @@ def project_alibaba_proxy_events(windows) -> tuple[list[dict], set[tuple]]:
                 healthy.pop(excluded_start + offset * _MINUTE, None)
         healthy_keys.update(healthy.values())
     return events, healthy_keys
+
+
+_EVENT_LEDGER_FIELDS = ('event_id', 'dataset', 'group_id', 'run_id', 'service', 'kind', 'onset_at', 'confirmed_at',
+                        'eligible', 'reason', 'end_at', 'length_minutes', 'positive_minutes', 'censor_until')
+_EVENT_TIME_FIELDS = ('onset_at', 'confirmed_at', 'end_at', 'censor_until')
+
+
+def _canonical_event(event):
+    missing = set(_EVENT_LEDGER_FIELDS) - set(event)
+    if missing:
+        raise ValueError('Alibaba event ledger lacks projection fields: ' + ', '.join(sorted(missing)))
+    if any(event[field] is not None for field in set(event) - set(_EVENT_LEDGER_FIELDS)):
+        raise ValueError('Alibaba event ledger carries values outside the projection rule')
+    return {field: timestamp(utc_time(event[field])) if field in _EVENT_TIME_FIELDS and event[field] is not None
+            else event[field] for field in _EVENT_LEDGER_FIELDS}
+
+
+def verify_alibaba_projection(windows, events) -> None:
+    """Re-derive labels, events and the healthy mask from pinned latency and require equal ledgers.
+
+    Hash and rule-ID checks only prove that bytes are the admitted bytes. This proves the
+    ledgers are what ``alibaba-proxy-event/v1`` derives from the scored ``value`` field, so a
+    dropped event, shifted onset, relabelled minute or altered healthy mask cannot be admitted.
+    """
+    from sentinelops.ml.model_benchmark_detector_fit import DetectorMinute
+
+    minutes = []
+    for row in windows:
+        if 'value' not in row:
+            raise ValueError('raw latency-ms value required to re-derive the Alibaba oracle')
+        minutes.append(DetectorMinute(row['service'], int(utc_time(row['bucket_end']).timestamp()), row['value']))
+    labels = {(row['service'], row['timestamp']): row['y'] for row in proxy_minute_labels(minutes)}
+    for row in windows:
+        label = row['y']
+        expected = labels[row['service'], int(utc_time(row['bucket_end']).timestamp())]
+        if label != expected or label is not None and type(label) is not int:
+            raise ValueError('Alibaba window labels differ from the per-minute oracle on pinned latency')
+    expected_events, healthy_keys = project_alibaba_proxy_events(windows)
+    for row in windows:
+        key = (*(row[field] for field in KEY_FIELDS[:-1]), timestamp(utc_time(row['bucket_end'])))
+        if type(row['healthy']) is not bool or row['healthy'] != (key in healthy_keys):
+            raise ValueError('Alibaba healthy mask differs from the event projection rule')
+    supplied = sorted((_canonical_event(event) for event in events), key=lambda event: str(event['event_id']))
+    derived = sorted((_canonical_event(event) for event in expected_events), key=lambda event: event['event_id'])
+    if supplied != derived:
+        raise ValueError('Alibaba event ledger differs from the event projection rule')

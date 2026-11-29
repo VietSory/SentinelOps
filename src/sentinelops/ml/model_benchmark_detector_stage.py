@@ -335,6 +335,10 @@ def _score(command, root, spec):
             raise ValueError('archived local development group ID required')
         if dataset == 'alibaba-proxy' and split_of(row['service']) != 'evaluation':
             raise ValueError('Alibaba event and score ledgers require evaluation services')
+    if dataset == 'alibaba-proxy':
+        from sentinelops.ml.model_benchmark_alibaba_events import verify_alibaba_projection
+
+        verify_alibaba_projection(windows, events)
     def evaluate(predictions):
         combined = append_combo_predictions(predictions, fit.calibration[COMBO_MODEL])
         result = evaluate_detectors(

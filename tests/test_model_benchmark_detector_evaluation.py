@@ -325,16 +325,34 @@ def test_combo_ranking_handles_overflow_from_a_finite_normalized_input():
     assert result['models'][COMBO_MODEL]['window_ranking']['average_precision'] == 1.0
 
 
+def test_local_false_incident_rate_is_unchanged_by_adding_the_combo():
+    windows = [_window(0), _window(60), _window(120),
+               _window(60, run='5xx-only', label=0), _window(60, run='quiet', label=0, healthy=True)]
+    events = [_event(windows[0], 0), _event(windows[3], 60, kind='5xx')]
+    predictions = _scores(windows, [1, 0, 1, 1, 0])
+    solo = _evaluate(windows, events, predictions)
+    combined = _evaluate(windows, events, predictions, combo_threshold=1.0)
+    metric = 'false_incidents_per_healthy_service_hour'
+    for model in MODELS:
+        assert combined['models'][model] == solo['models'][model]
+        assert (solo['models'][model]['tp'], solo['models'][model]['fp'], solo['models'][model]['fn']) == (1, 2, 0)
+        assert solo['models'][model][metric] == 120
+    assert combined['models'][COMBO_MODEL][metric] == 120
+    assert combined['adsketch_increment']['mad_at_combo_threshold'][metric] == 120
+    intervals = combined['bootstrap']['intervals']
+    assert all(intervals[key] == solo['bootstrap']['intervals'][key] for key in solo['bootstrap']['intervals'])
+
+
 def test_bootstrap_false_incident_delta_uses_only_healthy_alerts_and_scored_exposure():
     windows, predictions = [], []
     for index in range(5):
-        group = f'group-{index}'
-        alert = _window(0, run=group, group=group, label=0, healthy=True)
-        healthy = _window(60, run=group, group=group, label=0, healthy=True)
+        service = f'group-{index}'
+        alert = _alibaba_window(324, service=service, label=0, healthy=True)
+        healthy = _alibaba_window(325, service=service, label=0, healthy=True)
         windows.extend([alert, healthy])
         predictions.append(_prediction(alert, 'adsketch', 1))
         predictions.extend(_prediction(alert, model, 0) for model in ('isolation_forest', 'median_mad'))
-    result = _evaluate(windows, [], predictions, combo_threshold=1.0)
+    result = _evaluate(windows, [], predictions, combo_threshold=1.0, event_kind='alibaba-proxy')
     metric = 'false_incidents_per_healthy_service_hour'
     intervals = result['bootstrap']['intervals']
     assert set(intervals) == {f'{candidate}_minus_{baseline}' for candidate, baseline in PAIRS}
@@ -350,7 +368,8 @@ def test_bootstrap_false_incident_delta_uses_only_healthy_alerts_and_scored_expo
     assert pair == {'healthy_minutes': 10, 'healthy_both_scored': 5, 'events': 0,
                     'events_both_scored': 0, 'coverage': None}
 
-    no_healthy = _evaluate([{**window, 'healthy': False} for window in windows], [], predictions, combo_threshold=1.0)
+    no_healthy = _evaluate([{**window, 'healthy': False} for window in windows], [], predictions, combo_threshold=1.0,
+                           event_kind='alibaba-proxy')
     interval = no_healthy['bootstrap']['intervals'][f'{COMBO_MODEL}_minus_median_mad'][metric]
     assert interval['lower'] is interval['upper'] is None
     assert (interval['valid_replicates'], interval['undefined_replicates']) == (0, 1000)
@@ -359,6 +378,36 @@ def test_bootstrap_false_incident_delta_uses_only_healthy_alerts_and_scored_expo
 def _alibaba_window(minute, service='api', **extras):
     return _window(minute * 60, run=service, service=service, group=service,
                    dataset='alibaba-proxy', relative_minute=minute, **extras)
+
+
+@pytest.mark.parametrize(('clock', 'source_minute', 'emission', 'expected_fp', 'expected_healthy_fp'), [
+    pytest.param('arrival-aware', 330, 341 * 60, 1, 1, id='emitted-on-healthy-minute'),
+    pytest.param('arrival-aware', 330, 340 * 60 + 30, 1, 1, id='emitted-within-healthy-minute'),
+    pytest.param('arrival-aware', 341, 342 * 60, 1, 0, id='emitted-on-unhealthy-minute'),
+    pytest.param('arrival-aware', 341, 343 * 60, 1, 0, id='emitted-outside-timeline'),
+    pytest.param('replay', 330, 330 * 60, 0, 0, id='replay-matched'),
+    pytest.param('replay', 341, 341 * 60, 1, 1, id='replay-healthy-fp'),
+])
+def test_alibaba_healthy_false_incidents_use_emission_bucket(clock, source_minute, emission, expected_fp,
+                                                           expected_healthy_fp):
+    windows = [_alibaba_window(minute, label=int(minute == 330), healthy=minute == 341,
+                               decision_at=_at(max(minute * 60, emission) if minute >= source_minute else minute * 60))
+               for minute in (330, 341, 342)]
+    event = _event(windows[0], 330 * 60, kind='alibaba-proxy')
+    predictions = _scores(windows, [int(window['relative_minute'] == source_minute) for window in windows])
+    result = _evaluate(windows, [event], predictions, clock=clock, combo_threshold=1.0, event_kind='alibaba-proxy')
+    assert [(row['bucket_end'], row['emitted_at'], row['status'])
+            for row in _matches(result, COMBO_MODEL) if row['status'] != 'miss'] == [
+        (_at(source_minute * 60), _at(emission), 'unmatched' if expected_fp else 'matched')]
+    counterfactual = result['adsketch_increment']['mad_at_combo_threshold']
+    cohorts = [counterfactual]
+    for model in result['models'].values():
+        cohorts.extend([model, model['groups']['api'], model['services']['api']])
+    for cohort in cohorts:
+        assert cohort['fp'] == expected_fp
+        assert cohort['healthy_false_incidents'] == expected_healthy_fp
+        assert cohort['healthy_scored_service_hours'] == 1 / 60
+        assert cohort['false_incidents_per_healthy_service_hour'] == expected_healthy_fp * 60
 
 
 def test_pair_coverage_requires_two_scores_on_the_same_event():
