@@ -11,6 +11,7 @@
   "health_store_claim": "health-artifacts",
   "incident_store_claim": "incident-artifacts",
   "remediation_store_claim": "remediation-artifacts",
+  "deployment_change_store_claim": "deployment-change-artifacts",
   "known_good_store_claim": "review-artifacts",
   "observer_secret": "incident-observer-credentials",
   "api_control_secret": "control-runtime",

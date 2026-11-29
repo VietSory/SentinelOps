@@ -1,0 +1,9 @@
+{
+  "original_audit_sha256": "489fef2a76eab8f340131824157e48591d22dc3c12ae86eaa5af316ccdb72d4d",
+  "original_round_sha256": "df452f41b1c9f8bcdd5f35c755d21a6744df7df8dea6e163e3f2e910c086add3",
+  "original_producer_source": "ff89e65dd34206b49ddf56dc556616770dea927a",
+  "candidate_driver_sha256": "94b9a3f03b3d01e71f70d5c3869b88447e1a9bb155e625d3457eddfef3acf6e8",
+  "original_receipt_verdict": "FAIL: warning,lead_seconds,deploy_to_breach_seconds,notifications",
+  "method": "Read-only rerun of reviewed Backend.round_facts from original immutable decision and accepted SLO opening ledger; source checksums verified; no new fault, approval or mutation",
+  "runner_invocation_id": "645092631fa64dc7b5c9ecb71145d91c"
+}

@@ -1,0 +1,22 @@
+{
+  "result": "PASS",
+  "scenario": "abrupt-regression",
+  "proposal_id": "2842fcd2a21acfceb6da219d6b8d942916372a384218b977dd8c67f7f3659a78",
+  "dispatch_delta": 1,
+  "telemetry_status": "telemetry_verified",
+  "required_buckets": 3,
+  "first_breach_at": "2026-11-29T13:20:00Z",
+  "recovered_at": "2026-11-29T13:38:44.178344Z",
+  "notifications": {
+    "early_warning": 0,
+    "outcome": 1,
+    "proposal_pending": 1
+  },
+  "source_receipt": "1.json",
+  "limits": [
+    "Earlier abrupt FAIL preserved",
+    "No gradual early-warning/L3 claim",
+    "SNS publish does not prove inbox order",
+    "Telemetry verdict flags remain false by verification schema; action journal independently recovered"
+  ]
+}

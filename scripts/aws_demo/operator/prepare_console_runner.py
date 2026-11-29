@@ -1,0 +1,81 @@
+"""Prepare the source one-round driver in an idle pod; never invoke a fault."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+
+import yaml
+
+from scripts.aws_demo.operator.common import kube_args, namespace, repo_root, runtime_dir
+from sentinelops.remediation.domain import image_digest
+
+
+def render(name, images, runtime):
+    if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?', name):
+        raise ValueError('runner name must be an explicit DNS label of at most 56 characters')
+    image_digest(images['control-plane'])
+    root = repo_root()
+    driver = (root / 'scripts/run_runbook_demo.py').read_text()
+    checker = (root / 'scripts/check_risk_quiet.py').read_text()
+    assert "parser.add_argument('--approve-as'" in driver
+    config = {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {
+        'name': name + '-script', 'namespace': namespace()},
+        'data': {'run_runbook_demo.py': driver, 'check_risk_quiet.py': checker}}
+    job = yaml.safe_load((root / 'scripts/aws_demo/demo-runner.yaml').read_text())
+    job['metadata'].update(name=name, namespace=namespace())
+    claims = {'health-artifacts': runtime['health_store_claim'],
+        'review-artifacts': runtime['known_good_store_claim'],
+        'deployment-change-artifacts': runtime['deployment_change_store_claim'],
+        'remediation-artifacts': runtime['remediation_store_claim']}
+    pod = job['spec']['template']['spec']
+    for container in pod['containers'] + pod['initContainers']:
+        container['image'] = images['control-plane']
+    for item in pod['containers'][0]['env']:
+        if item['name'] == 'HEALTH_ROOT':
+            item['value'] = '/artifacts/health'
+    for volume in pod['volumes']:
+        if 'persistentVolumeClaim' in volume:
+            volume['persistentVolumeClaim']['claimName'] = claims[volume['persistentVolumeClaim']['claimName']]
+        if volume['name'] == 'driver':
+            volume['configMap']['name'] = config['metadata']['name']
+    return [config, job], hashlib.sha256(driver.encode()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--name', default=os.environ.get('SENTINELOPS_CONSOLE_RUNNER_NAME'),
+                        help='new explicit Job name; an existing Job is never replaced')
+    args = parser.parse_args()
+    if not args.name:
+        parser.error('--name or SENTINELOPS_CONSOLE_RUNNER_NAME is required')
+    work = runtime_dir()
+    runtime = json.loads((work / 'runtime-model.json').read_text())
+    documents, driver_hash = render(args.name,
+        json.loads((work / 'runtime-images.json').read_text()),
+        runtime)
+    for name, expected in (('kube-system', runtime['cluster_uid']), (namespace(), runtime['namespace_uid'])):
+        actual = json.loads(subprocess.check_output(kube_args(namespaced=False) +
+            ['get', 'namespace', name, '-o', 'json'], text=True, stderr=subprocess.PIPE, timeout=30))
+        assert actual['metadata']['uid'] == expected, 'runner target cluster/namespace UID differs'
+    path = work / 'console-runner.yaml'
+    path.write_text(yaml.safe_dump_all(documents, sort_keys=False))
+    subprocess.run(['kubeconform', '-strict', '-summary', '-kubernetes-version', '1.34.0', str(path)], check=True)
+    kube = kube_args()
+    subprocess.run(kube + ['create', '-f', str(path)], check=True)
+    subprocess.run(kube + ['wait', '--for=condition=Ready', 'pod', '-l',
+        'job-name=' + args.name, '--timeout=300s'], check=True)
+    pods = json.loads(subprocess.check_output(kube + ['get', 'pods', '-l',
+        'job-name=' + args.name, '-o', 'json'], text=True))['items']
+    assert len(pods) == 1
+    (work / 'console-runner.json').write_text(json.dumps({'job': args.name,
+        'pod': pods[0]['metadata']['name'], 'pod_uid': pods[0]['metadata']['uid'],
+        'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo_root(), text=True).strip(),
+        'driver_sha256': driver_hash, 'timeout_seconds': documents[1]['spec']['activeDeadlineSeconds'],
+        'fault_started': False, 'automatic_approval': False}, indent=2))
+    print('IDLE_CONSOLE_RUNNER_READY; no driver, fault or approval invoked', flush=True)
+
+
+if __name__ == '__main__':
+    main()

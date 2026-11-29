@@ -1,5 +1,9 @@
 # Console bơm lỗi cho SentinelOps dev
 
+Với AWS, dùng [bộ lệnh operator](../aws_demo/operator/README.md) để chuẩn bị
+runner, nối console và thu receipt gốc từ checkout mới. Credentials và binding
+runtime nằm ngoài repo; các công cụ vận hành dùng chung đã có trong Git.
+
 Trang HTML/CSS/JS tĩnh và backend FastAPI có sẵn trong repo, không thêm dependency.
 **Bấm nút sẽ làm service dev hỏng thật. Mặc định chỉ đọc, mọi POST bị khóa.**
 Backend chỉ bind `127.0.0.1`, một worker, không có xác thực. Không đặt sau proxy,

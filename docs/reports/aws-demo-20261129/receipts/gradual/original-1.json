@@ -1,0 +1,274 @@
+{
+  "G6_accepted": false,
+  "action_id": "9765f3411ca3403c2f6d07a75e8ccfcfacc1b11766a8334d08446723c46de939",
+  "action_revision": 5,
+  "change_ref": "artifact://manifests/80bad253ef4a411806aa57f7aa998533f1cf80ce45c58d47c32b75fb9d384dfa.json",
+  "completed_at": "2026-11-29T10:42:40.952807Z",
+  "decision": {
+    "approval_policy": "pending-until-decision/v1",
+    "catalog_sha256": "fd5468fe731126b5f32c93255ddd2d684615987482059998de5ea76d8253123e",
+    "controller_version": "auto-runbook-controller/v1",
+    "created_at": "2026-11-29T10:32:41.498960Z",
+    "current_image": "833925774773.dkr.ecr.ap-southeast-1.amazonaws.com/sentinelops/application@sha256:ca99b73afadd2a0a9a1187c773e4a0e345f28efe74324371c677192b525578eb",
+    "decided_at": "2026-11-29T10:32:41.498946Z",
+    "decision": "oncall",
+    "decision_version": "runbook-decision/v1",
+    "executor_runbook": "payment-rollback-known-good/v1",
+    "fingerprint": "c2fdcc885c6e20ceba3d13184efe1ad77b402be430c0ae82219904dc23ad61bb",
+    "incident_id": "INC-eba50759376c127088149866554d170fa7fad8ee3a5aa2f89ca79bda85c3ccad",
+    "incident_revision": 2,
+    "known_good_ledger_ref": "artifact://manifests/ece72c13d2123645188eb2eaba46710551b374fd94b01998b8a9d97bbe785def.json",
+    "margin": 1.0,
+    "proposal_id": "ce2c07e72731b87aed9a494da6295e8f5702dff47de1f286443a7e19980a9200",
+    "proposal_version": "runbook-proposal/v2",
+    "ranking": [
+      {
+        "id": "payment-bad-deploy-rollback",
+        "matched": [
+          "checkout_impacted",
+          "db_lock",
+          "latency_band",
+          "modality",
+          "onset"
+        ],
+        "required_failed": [],
+        "score": 1.0
+      },
+      {
+        "id": "checkout-latency-downstream",
+        "matched": [
+          "latency_band",
+          "modality",
+          "root_service"
+        ],
+        "required_failed": [
+          "deployment_change"
+        ],
+        "score": 0.0
+      },
+      {
+        "id": "db-lock-contention",
+        "matched": [
+          "checkout_impacted",
+          "modality"
+        ],
+        "required_failed": [
+          "db_lock"
+        ],
+        "score": 0.0
+      }
+    ],
+    "reasons": [
+      "oncall-approval-required"
+    ],
+    "rollback_image": "833925774773.dkr.ecr.ap-southeast-1.amazonaws.com/sentinelops/application@sha256:3e1611a9135447ea4a085728d0f91300f0dd25933b00ce6cadd30567415ecf91",
+    "runbook_id": "payment-bad-deploy-rollback",
+    "score": 1.0,
+    "symptoms": {
+      "affected_services": [
+        "checkout-service",
+        "payment-service"
+      ],
+      "checkout_impacted": true,
+      "db_lock": false,
+      "deployment_change": true,
+      "latency_band": "mild",
+      "modality": "latency",
+      "onset": "unknown",
+      "rca_abstained": false,
+      "root_error_rate": 0.0,
+      "root_p95_ms": 987.5,
+      "root_service": "payment-service",
+      "severity": "high",
+      "symptom_version": "incident-symptoms/v1"
+    },
+    "target": {
+      "cluster_uid": "313e1eb0-d580-4684-af91-1c693dd2d74f",
+      "container": "payment",
+      "deployment": "payment-service",
+      "deployment_uid": "841f6d9f-6907-4646-9116-03aeb581da78",
+      "namespace": "sentinelops-b-actions",
+      "namespace_uid": "8304dc6e-e286-4c8a-b3bf-f1f1bde9ccc5"
+    }
+  },
+  "decision_ref": "artifact://manifests/b235640235c055e661f784fdcd313b67ad9ff2b171ab0a42367986f68a09fb0e.json",
+  "demo_mode": true,
+  "dispatches_after": 1,
+  "dispatches_before": 0,
+  "failed_verify_run": false,
+  "kill_switch_run": false,
+  "known_good_image": "833925774773.dkr.ecr.ap-southeast-1.amazonaws.com/sentinelops/application@sha256:3e1611a9135447ea4a085728d0f91300f0dd25933b00ce6cadd30567415ecf91",
+  "known_good_ledger_ref": "artifact://manifests/ece72c13d2123645188eb2eaba46710551b374fd94b01998b8a9d97bbe785def.json",
+  "last_event_hash": "9266c0f1b9e244fdd96c4c47782b90c0a8d2c4c4da37509b36596e4770fad0a3",
+  "phase": "recovered",
+  "q09_eligible": false,
+  "reason": null,
+  "receipt_version": "runbook-demo/v1",
+  "regression_image": "833925774773.dkr.ecr.ap-southeast-1.amazonaws.com/sentinelops/application@sha256:ca99b73afadd2a0a9a1187c773e4a0e345f28efe74324371c677192b525578eb",
+  "reject_run": false,
+  "round_v2": {
+    "action": {
+      "phase": "recovered",
+      "telemetry_verified": true
+    },
+    "approved_at": "2026-11-29T10:38:08.617466Z",
+    "change_observed_at": null,
+    "demo_mode": true,
+    "deploy_started_at": "2026-11-29T10:21:25.805985Z",
+    "deploy_to_breach_seconds": null,
+    "dispatch_count": 1,
+    "first_breach_at": null,
+    "image_params": {
+      "max_ms": 1200,
+      "ramp_s": 600,
+      "start_delay_s": 60
+    },
+    "incident_created_at": "2026-11-29T10:32:31.658080Z",
+    "lead_seconds": null,
+    "notifications": {
+      "early_warning": 0,
+      "outcome": 1,
+      "proposal_pending": 1
+    },
+    "proposal": {
+      "approval_policy": "pending-until-decision/v1",
+      "catalog_sha256": "fd5468fe731126b5f32c93255ddd2d684615987482059998de5ea76d8253123e",
+      "controller_version": "auto-runbook-controller/v1",
+      "created_at": "2026-11-29T10:32:41.498960Z",
+      "decided_at": "2026-11-29T10:32:41.498946Z",
+      "decision": "oncall",
+      "decision_version": "runbook-decision/v1",
+      "executor_runbook": "payment-rollback-known-good/v1",
+      "fingerprint": "c2fdcc885c6e20ceba3d13184efe1ad77b402be430c0ae82219904dc23ad61bb",
+      "incident_id": "INC-eba50759376c127088149866554d170fa7fad8ee3a5aa2f89ca79bda85c3ccad",
+      "incident_revision": 2,
+      "known_good_ledger_ref": "artifact://manifests/ece72c13d2123645188eb2eaba46710551b374fd94b01998b8a9d97bbe785def.json",
+      "margin": 1.0,
+      "proposal_id": "ce2c07e72731b87aed9a494da6295e8f5702dff47de1f286443a7e19980a9200",
+      "proposal_version": "runbook-proposal/v2",
+      "ranking": [
+        {
+          "id": "payment-bad-deploy-rollback",
+          "matched": [
+            "checkout_impacted",
+            "db_lock",
+            "latency_band",
+            "modality",
+            "onset"
+          ],
+          "required_failed": [],
+          "score": 1.0
+        },
+        {
+          "id": "checkout-latency-downstream",
+          "matched": [
+            "latency_band",
+            "modality",
+            "root_service"
+          ],
+          "required_failed": [
+            "deployment_change"
+          ],
+          "score": 0.0
+        },
+        {
+          "id": "db-lock-contention",
+          "matched": [
+            "checkout_impacted",
+            "modality"
+          ],
+          "required_failed": [
+            "db_lock"
+          ],
+          "score": 0.0
+        }
+      ],
+      "reasons": [
+        "oncall-approval-required"
+      ],
+      "runbook_id": "payment-bad-deploy-rollback",
+      "score": 1.0,
+      "symptoms": {
+        "affected_services": [
+          "checkout-service",
+          "payment-service"
+        ],
+        "checkout_impacted": true,
+        "db_lock": false,
+        "deployment_change": true,
+        "latency_band": "mild",
+        "modality": "latency",
+        "onset": "unknown",
+        "rca_abstained": false,
+        "root_error_rate": 0.0,
+        "root_p95_ms": 987.5,
+        "root_service": "payment-service",
+        "severity": "high",
+        "symptom_version": "incident-symptoms/v1"
+      }
+    },
+    "proposal_created_at": "2026-11-29T10:32:41.498960Z",
+    "q09_eligible": false,
+    "rca_top1": "payment-service",
+    "receipt_version": "runbook-demo-round/v2",
+    "recovered_at": "2026-11-29T10:42:32.929031Z",
+    "round": 1,
+    "runner_invocation_id": "645092631fa64dc7b5c9ecb71145d91c",
+    "scenario": "gradual-regression",
+    "warning": {
+      "episode_started_at": null,
+      "service": "payment-service"
+    }
+  },
+  "run": 1,
+  "started_at": "2026-11-29T10:21:25.805985Z",
+  "target": {
+    "cluster_uid": "313e1eb0-d580-4684-af91-1c693dd2d74f",
+    "container": "payment",
+    "deployment": "payment-service",
+    "deployment_uid": "841f6d9f-6907-4646-9116-03aeb581da78",
+    "namespace": "sentinelops-b-actions",
+    "namespace_uid": "8304dc6e-e286-4c8a-b3bf-f1f1bde9ccc5"
+  },
+  "telemetry": {
+    "action_dispatch_authorized": false,
+    "as_of": "2026-11-29T10:42:31.933589Z",
+    "deadline": "2026-11-29T10:48:40.610657Z",
+    "deployment_identity_verified": false,
+    "effective_at": "2026-11-29T10:38:40.610657Z",
+    "environment": "dev",
+    "health_policy_sha256": "52df658a1569c82e3cbbc85909e3d5f980137636b09626ec5bdcfa059b768560",
+    "health_stream_id": "6028fde726c16b94bd0d5df07e4ae5cc2baa69cc5aec763a08359750f01aecaf",
+    "reason": "three-current-eligible-post-action-buckets",
+    "recovery_accepted": false,
+    "required_buckets": 3,
+    "service": "payment-service",
+    "status": "telemetry_verified",
+    "support": [
+      {
+        "batch_ref": "artifact://manifests/2697194f3272a03933e3c649a6dccdc384e1d3c7975a278c3304809a1f194965.json",
+        "bucket_end": "2026-11-29T10:40:00Z",
+        "observation_ref": "artifact://observations/be3e530442ee11b3529db553d621b17fe0bf43dbdb9113d8b845182438195ee8.json",
+        "recorded_at": "2026-11-29T10:40:30.654380Z",
+        "signal_id": "0c62dd79ef980d018d5784782ee6747986b4c84ba8ab9ccfcdb3958b6e962fef"
+      },
+      {
+        "batch_ref": "artifact://manifests/d79d8ae10ce0de31c0a19f98a1f714c6d7ef20bfe63f8560666e661214f08136.json",
+        "bucket_end": "2026-11-29T10:41:00Z",
+        "observation_ref": "artifact://observations/2da42ccb1dafafa38a3b916f2eeb01605de6557b541be6e7b3d9ffb8c7481834.json",
+        "recorded_at": "2026-11-29T10:41:30.251529Z",
+        "signal_id": "bd07c9f207166dc1adb425d894f9a621cf338af834b56aeeacdc14d8881a3113"
+      },
+      {
+        "batch_ref": "artifact://manifests/b98c2b71429f97c8717eaa312be81fb02bd3777824da9bfe1a70a8279ac9851e.json",
+        "bucket_end": "2026-11-29T10:42:00Z",
+        "observation_ref": "artifact://observations/a79b341e6bbf96c4af53bf7b2a124d72c9ce622908d9004a387ebf9536576041.json",
+        "recorded_at": "2026-11-29T10:42:30.906123Z",
+        "signal_id": "6960ba65b63a7e775e4bf720bedc39e36cf17d8cfa95a39cddec8735cbc5fcdd"
+      }
+    ],
+    "verification_version": "post-action-current-slo/v1"
+  },
+  "verdict_observed_at": "2026-11-29T10:42:32.929031Z"
+}
+

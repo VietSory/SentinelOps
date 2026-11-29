@@ -133,6 +133,13 @@ Thêm vào các bước trên, theo [DEMO_UPGRADE_PLAN](../../docs/delivery/DEMO
 Lệnh hiện tự động hóa phần hạ tầng. Các bước runtime trên cần được chạy qua
 trên môi trường sạch trước khi coi demo dựng lại đã nghiệm thu.
 
+Các adapter console, idle runner, kiểm CI, rollout notifier và thu receipt gốc
+được lưu trong [operator/README.md](operator/README.md). Dùng các lệnh này với
+runtime directory và context của môi trường hiện tại; không cần thư mục vận hành
+riêng của người triển khai trước. Bản ghi nghiệm thu đã chọn lọc nằm ở
+[aws-demo-20261129](../../docs/reports/aws-demo-20261129/README.md), có phân biệt
+receipt native, kết quả tái dựng và các lượt chưa đạt.
+
 ## Tái tạo dữ liệu và model từ nguồn
 
 - **Model AWS/dev:** dùng bảng MSRTMCR của

@@ -1,0 +1,20 @@
+{
+  "clocks": {
+    "approved_at": "2026-11-29T10:38:08.617466Z",
+    "first_breach_at": "2026-11-29T10:28:00Z",
+    "incident_created_at": "2026-11-29T10:32:31.658080Z",
+    "proposal_created_at": "2026-11-29T10:32:41.498960Z",
+    "recovered_at": "2026-11-29T10:42:32.929031Z"
+  },
+  "episodes": {
+    "payment-service": [
+      "2026-11-29T10:25:00Z"
+    ]
+  },
+  "notifications": {
+    "early_warning": 1,
+    "outcome": 1,
+    "proposal_pending": 1
+  },
+  "rca_top1": "payment-service"
+}

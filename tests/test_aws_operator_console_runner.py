@@ -1,0 +1,78 @@
+"""Offline boundaries retained from the deployed operator adapter checks."""
+from unittest.mock import patch
+
+import pytest
+
+from scripts.aws_demo.operator import console_runner as adapter
+
+DEMO = {key: {'pinned': 'registry.invalid/' + key + '@sha256:' + 'a' * 64}
+        for key in ('payment-regression', 'payment-gradual-regression')}
+
+
+@pytest.fixture(autouse=True)
+def runtime(tmp_path, monkeypatch):
+    monkeypatch.setenv('SENTINELOPS_AWS_RUNTIME', str(tmp_path))
+    monkeypatch.setenv('SENTINELOPS_AWS_CONTEXT', 'reviewed-context')
+
+
+def test_commands_require_human_approval_and_both_positive_baseline_gates():
+    for mode in ('abrupt', 'gradual'):
+        command = adapter.driver_command(mode, DEMO)
+        assert '--approve-as' not in command
+        assert '--require-quiet-baseline' in command
+        assert command[command.index('--rounds') + 1] == '1'
+        assert command[command.index('--timeout') + 1] == '1200'
+        assert command[command.index('--scenario') + 1] == mode + '-regression'
+    gradual = adapter.driver_command('gradual', DEMO)
+    assert adapter.json.loads(gradual[gradual.index('--image-params') + 1]) == {
+        'max_ms': 1200, 'ramp_s': 600, 'start_delay_s': 60}
+
+
+def test_check_never_mutates():
+    for mode in ('abrupt', 'gradual', 'reset'):
+        with patch.object(adapter.sys, 'argv', ['adapter', mode, '--check']), \
+             patch.object(adapter, 'preflight', return_value=(None,) * 5), \
+             patch.object(adapter, 'reset') as reset, \
+             patch.object(adapter.subprocess, 'run') as run:
+            adapter.main()
+            reset.assert_not_called()
+            run.assert_not_called()
+
+
+def test_reset_uses_cas_and_never_touches_oom():
+    deployment = {'metadata': {'uid': 'u', 'resourceVersion': 'r', 'generation': 2},
+                  'spec': {'template': {'spec': {'containers': [{'image': 'bad'}]}}}}
+    with patch.object(adapter, 'call') as call, \
+         patch.object(adapter.subprocess, 'run', side_effect=RuntimeError('stop after image patch')):
+        with pytest.raises(RuntimeError):
+            adapter.reset(deployment, 0, {'application': 'good'})
+        call.assert_called_once()
+        args, payload = call.call_args.args
+        assert 'payment-service' in args and 'sentinelops-oom-demo' not in args
+        operations = adapter.json.loads(payload)
+        assert [o['path'] for o in operations[:-1]] == [
+            '/metadata/uid', '/metadata/resourceVersion', '/metadata/generation', '/spec']
+        assert all(o['op'] == 'test' for o in operations[:-1])
+        assert operations[-1]['value'] == 'good'
+
+
+def test_kubectl_never_uses_an_ambient_context_or_reflects_provider_stderr(tmp_path):
+    with patch.object(adapter.subprocess, 'check_output', return_value='{}') as run:
+        adapter.call(['get', 'namespace', 'kube-system'])
+    command = run.call_args.args[0]
+    assert command[:5] == ['kubectl', '--kubeconfig', str(tmp_path / 'kubeconfig'),
+                           '--context', 'reviewed-context']
+    assert run.call_args.kwargs['stderr'] == adapter.subprocess.PIPE
+
+
+def test_stale_cluster_uid_blocks_before_any_mutation(tmp_path):
+    for name, value in {
+        'runtime-model.json': {'cluster_uid': 'expected-cluster'},
+        'runtime-images.json': {}, 'demo-images.json': {'images': {}}, 'console-runner.json': {},
+    }.items():
+        (tmp_path / name).write_text(adapter.json.dumps(value))
+    with patch.object(adapter, 'get', return_value={'metadata': {'uid': 'another-cluster'}}), \
+         patch.object(adapter.subprocess, 'run') as run:
+        with pytest.raises(AssertionError):
+            adapter.preflight()
+        run.assert_not_called()

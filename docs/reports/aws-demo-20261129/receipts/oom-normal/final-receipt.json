@@ -1,0 +1,46 @@
+{
+  "verdict": "PASS_NORMAL_EVIDENCE_BOUND_APPROVE",
+  "proposal_id": "27e16081f7843be27f62c8e50cf5f8ffc739a053c662868f936f0908a08f956b",
+  "incident_id": "INC-OOM-27e16081f7843be27f62c8e50cf5f8ffc739a053c662868f936f0908a08f956b",
+  "approved_at": "2026-11-29T11:50:17.624272Z",
+  "approval_mode": null,
+  "approval_hash_matches": true,
+  "used_before": {
+    "fresh_oom": true,
+    "generation": 4,
+    "memory": "64Mi",
+    "observed_at": "2026-11-29T11:50:18.837031Z",
+    "oom": true,
+    "oom_finished_at": "2026-11-29T11:48:04Z",
+    "pod_uid": "d59777fa-7a81-4038-a432-200788af25c5",
+    "ready": false,
+    "template_sha256": "3ad3863cd01e0f9712a056e960f83df6d9258af258e355b2e7cdf07e11ba84e5"
+  },
+  "state": {
+    "dispatches": 1,
+    "finalized": true,
+    "healthy_since": "2026-11-29T11:50:23.170622Z",
+    "last_good_probe_at": null,
+    "phase": "recovered",
+    "reason": "stable-ready-pod-and-30s-http-success",
+    "successful_probes": 16,
+    "updated_at": "2026-11-29T11:50:54.241662Z",
+    "verified_pod_uid": "8ab6a2e5-9d91-407c-80af-7379145adb66"
+  },
+  "outcome": {
+    "dispatches": 1,
+    "phase": "recovered",
+    "reason": "stable-ready-pod-and-30s-http-success",
+    "recorded_at": null
+  },
+  "stable_probe_seconds": 31.07104,
+  "kubernetes": {
+    "deployment_uid": "8c202332-d971-447b-a01a-329bb7d3bb39",
+    "generation": 5,
+    "ready_replicas": 1,
+    "memory_limit": "256Mi",
+    "image_unchanged": true,
+    "verified_pod_uid": "8ab6a2e5-9d91-407c-80af-7379145adb66",
+    "restart_count": 0
+  }
+}

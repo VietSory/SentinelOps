@@ -1,0 +1,156 @@
+"""AWS console adapters; only an explicit scenario invocation may mutate the demo."""
+import argparse
+import fcntl
+import json
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+import httpx
+
+from scripts.aws_demo.operator.common import kube_args, namespace, runtime_dir
+
+NS = namespace()
+
+
+def call(args, data=None):
+    return subprocess.check_output(kube_args(namespaced=False) + args, input=data, text=True,
+                                   stderr=subprocess.PIPE, timeout=45)
+
+
+def get(kind, name, namespace=NS):
+    scope = ['-n', namespace] if namespace else []
+    return json.loads(call(scope + ['get', kind, name, '-o', 'json']))
+
+
+def preflight(require_good=True):
+    runtime = json.loads((runtime_dir() / 'runtime-model.json').read_text())
+    images = json.loads((runtime_dir() / 'runtime-images.json').read_text())
+    demo = json.loads((runtime_dir() / 'demo-images.json').read_text())['images']
+    runner = json.loads((runtime_dir() / 'console-runner.json').read_text())
+    assert get('namespace', 'kube-system', None)['metadata']['uid'] == runtime['cluster_uid']
+    assert get('namespace', NS, None)['metadata']['uid'] == runtime['namespace_uid']
+    deployment = get('deployment', 'payment-service')
+    assert deployment['metadata']['uid'] == runtime['deployment_uids']['payment-service']
+    containers = deployment['spec']['template']['spec']['containers']
+    index = next(i for i, c in enumerate(containers) if c['name'] == 'payment')
+    image = containers[index]['image']
+    allowed = {images['application'], demo['payment-regression']['pinned'],
+               demo['payment-gradual-regression']['pinned']}
+    assert image in allowed
+    if require_good:
+        assert image == images['application'], 'Reset Payment before starting another regression'
+        assert deployment['status'].get('observedGeneration') == deployment['metadata']['generation']
+        assert deployment['status'].get('readyReplicas') == deployment['spec']['replicas'] == 1
+    controller = get('deployment', 'remediation-controller')
+    assert controller['status'].get('readyReplicas') == 1
+    assert controller['status'].get('observedGeneration') == controller['metadata']['generation']
+    args = controller['spec']['template']['spec']['containers'][0]['args']
+    assert args[args.index('--health-stream') + 1] == runtime['health_stream']
+    assert args[args.index('--source-store') + 1] == '/artifacts/health'
+    assert '--policy-enabled' in args
+    pod = get('pod', runner['pod'])
+    assert pod['metadata']['uid'] == runner['pod_uid']
+    assert pod['metadata'].get('deletionTimestamp') is None
+    assert any(c['type'] == 'Ready' and c['status'] == 'True' for c in pod['status']['conditions'])
+    assert pod['spec']['containers'][0]['image'] == images['control-plane']
+    env = {e['name']: e for e in pod['spec']['containers'][0]['env']}
+    assert env['HEALTH_ROOT']['value'] == '/artifacts/health'
+    stream = get('configmap', 'sentinelops-workers-runtime')['data']['SENTINELOPS_HEALTH_STREAM']
+    assert stream == runtime['health_stream']
+    target = json.loads(get('configmap', 'sentinelops-remediation-kubernetes')['data']['target.json'])
+    assert target['deployment_uid'] == runtime['deployment_uids']['payment-service']
+    assert target['cluster_uid'] == runtime['cluster_uid']
+    return deployment, index, images, demo, runner
+
+
+def reset(deployment, index, images):
+    """Only an explicit Reset click restores Payment and clears HTTP faults."""
+    if deployment['spec']['template']['spec']['containers'][index]['image'] != images['application']:
+        patch = [{'op': 'test', 'path': '/metadata/' + field, 'value': deployment['metadata'][field]}
+                 for field in ('uid', 'resourceVersion', 'generation')]
+        patch += [{'op': 'test', 'path': '/spec', 'value': deployment['spec']},
+                  {'op': 'replace', 'path': f'/spec/template/spec/containers/{index}/image',
+                   'value': images['application']}]
+        call(['-n', NS, 'patch', 'deployment', 'payment-service', '--type=json',
+              '--patch-file=/dev/stdin'], json.dumps(patch))
+        subprocess.run(kube_args(namespaced=False) + ['-n', NS, 'rollout', 'status', 'deployment/payment-service',
+                              '--timeout=180s'], check=True, timeout=190)
+    # Service forwards reconnect after rollout. A failed request remains visible; never retry a POST.
+    for service, port in [('payment', 18081), ('inventory', 18082)]:
+        runtime = json.loads((runtime_dir() / 'runtime-model.json').read_text())
+        assert get('deployment', service + '-service')['metadata']['uid'] == runtime['deployment_uids'][service + '-service']
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            url = f'http://127.0.0.1:{port}/internal/faults'
+            for attempt in range(10):
+                try:
+                    state = client.get(url)
+                    state.raise_for_status()
+                    break
+                except httpx.HTTPError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(1)
+            assert state.json()['service'] == service + '-service'
+            response = client.post(url, json={'mode': 'healthy', 'delay_ms': 0})
+            response.raise_for_status()
+            final = client.get(url)
+            final.raise_for_status()
+            assert final.json()['mode'] == 'healthy' and final.json()['delay_ms'] == 0
+    print('RESET_VERIFIED; OOM recovery still requires owner Approve', flush=True)
+
+
+def driver_command(mode, demo):
+    scenario = 'abrupt-regression' if mode == 'abrupt' else 'gradual-regression'
+    key = 'payment-regression' if mode == 'abrupt' else 'payment-gradual-regression'
+    parameters = (['--image-params', json.dumps({'max_ms': 1200, 'ramp_s': 600, 'start_delay_s': 60})]
+                  if mode == 'gradual' else [])
+    return ['python', '-u', '/opt/demo/run_runbook_demo.py', '--rounds', '1', '--timeout', '1200',
+            '--poll-seconds', '5', '--regression-image', demo[key]['pinned'], '--scenario', scenario,
+            '--prometheus', f'http://prometheus.{NS}.svc.cluster.local:9090',
+            '--server', 'https://kubernetes.default.svc', '--environment', 'dev',
+            '--source-store', '/artifacts/health', '--review-store', '/artifacts/review',
+            '--store', '/artifacts/remediation', '--deployment-change-store', '/artifacts/deployment-changes',
+            '--target', '/etc/sentinelops/remediation/target.json', '--token-file', '/credentials/payment/token',
+            '--ca-file', '/credentials/payment/ca.crt', '--observer-token-file', '/credentials/observer/token',
+            '--observer-ca-file', '/credentials/observer/ca.crt', '--kill-switch', '/artifacts/remediation/KILL_SWITCH',
+            '--output', '/tmp/console-' + uuid4().hex] + parameters + (
+                ['--require-quiet-baseline'] if mode in ('abrupt', 'gradual') else [])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=['abrupt', 'gradual', 'reset'])
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    deployment, index, images, demo, runner = preflight(require_good=args.mode != 'reset')
+    if args.check:
+        print('READ_ONLY_PREFLIGHT_PASS; no driver, fault, reset or approval invoked')
+        return
+    with (runtime_dir() / 'console-regression.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.mode == 'reset':
+            reset(deployment, index, images)
+            return
+        # Fixed Python launcher binds secrets from pod env without reflecting them in argv/logs.
+        launcher = '''import fcntl, os, subprocess, sys
+with open('/tmp/console-driver.lock', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    command = sys.argv[1:] + ['--health-stream', os.environ['HEALTH_STREAM'],
+        '--ledger-ref', os.environ['SENTINELOPS_KNOWN_GOOD_LEDGER_REF'],
+        '--approved-by', os.environ['SENTINELOPS_KNOWN_GOOD_APPROVED_BY']]
+    raise SystemExit(subprocess.call(command))
+'''
+        print('Starting one regression. Owner Approve required for remediation. No automatic rollback.', flush=True)
+        result = subprocess.run(kube_args(namespaced=False) + ['-n', NS, 'exec', runner['pod'], '-c', 'runner', '--',
+                                       'python', '-c', launcher, *driver_command(args.mode, demo)])
+        raise SystemExit(result.returncode)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError, httpx.HTTPError) as exc:
+        print('Console adapter blocked: ' + type(exc).__name__ + '; no automatic recovery attempted', flush=True)
+        sys.exit(1)

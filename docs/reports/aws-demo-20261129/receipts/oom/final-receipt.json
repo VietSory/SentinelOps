@@ -1,0 +1,47 @@
+{
+  "case": "isolated-oom",
+  "verdict": "PASS_MANUAL_RECOVERY",
+  "trigger_verified": true,
+  "human_manual_recovery_verified": true,
+  "normal_evidence_bound_approve_path_verified": false,
+  "source_revision": "aee99911acc7936bf7b626d4c905d451f9c0c273",
+  "proposal_id": "b9c0529685b5a5f99fe715ea298200d3bc56910cfcbfbb25a1d5620dbb574842",
+  "incident_id": "INC-OOM-b9c0529685b5a5f99fe715ea298200d3bc56910cfcbfbb25a1d5620dbb574842",
+  "approval_ref": "artifact://manifests/88058222fd102e72c9f1717f9843d48b28610647e70b7bfbca727ccb63d2fc86.json",
+  "outcome_ref": "artifact://manifests/cab9edf0d299804e2d350826b4c06b24200f6e3d841dc5cd8a60fe9e21fb3197.json",
+  "approval_mode": "manual_memory_recovery",
+  "controller_completed_at": "2026-11-29T10:28:25.041874Z",
+  "dispatches": 1,
+  "memory_path": [
+    "256Mi",
+    "64Mi",
+    "256Mi"
+  ],
+  "generation_path": [
+    1,
+    2,
+    3
+  ],
+  "image_unchanged": true,
+  "new_ready_pod_uid": "92e8cf05-b393-492b-9bea-e845181c69ca",
+  "restart_count": 0,
+  "healthy_seconds": 31.259962,
+  "successful_http_probes": 16,
+  "fault_post_count": 1,
+  "ai_created_approval": false,
+  "ai_created_reset": false,
+  "evidence_files": [
+    "baseline.json",
+    "preflight-source.log",
+    "preflight-source.exit",
+    "post-receipt.json",
+    "console-runner-final.json",
+    "console-runner-final.log",
+    "proposals-pending.json",
+    "terminal-state.json",
+    "post-approval-kubernetes.json"
+  ],
+  "preflight_clock_offset_seconds": 3.613,
+  "trigger_clock_offset_seconds": 3.615,
+  "clock_source": "Amazon Time Sync; process only; source freshness/CAS guards unchanged"
+}

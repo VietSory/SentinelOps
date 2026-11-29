@@ -1,0 +1,17 @@
+{
+  "target": {
+    "cluster_uid": "replace-with-kube-system-namespace-uid",
+    "namespace_uid": "replace-with-target-namespace-uid",
+    "deployment_uid": "replace-with-oom-deployment-uid",
+    "image": "registry.invalid/sentinelops/control-plane@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "namespace": "sentinelops-b-actions",
+    "deployment": "sentinelops-oom-demo",
+    "container": "oom-demo"
+  },
+  "controller": {
+    "deployment": "remediation-controller",
+    "uid": "replace-with-controller-deployment-uid",
+    "configmap": "sentinelops-oom-demo-policy",
+    "key": "target.json"
+  }
+}

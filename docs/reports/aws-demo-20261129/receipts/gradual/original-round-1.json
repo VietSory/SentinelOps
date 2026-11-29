@@ -1,0 +1,115 @@
+{
+  "action": {
+    "phase": "recovered",
+    "telemetry_verified": true
+  },
+  "approved_at": "2026-11-29T10:38:08.617466Z",
+  "change_observed_at": null,
+  "demo_mode": true,
+  "deploy_started_at": "2026-11-29T10:21:25.805985Z",
+  "deploy_to_breach_seconds": null,
+  "dispatch_count": 1,
+  "first_breach_at": null,
+  "image_params": {
+    "max_ms": 1200,
+    "ramp_s": 600,
+    "start_delay_s": 60
+  },
+  "incident_created_at": "2026-11-29T10:32:31.658080Z",
+  "lead_seconds": null,
+  "notifications": {
+    "early_warning": 0,
+    "outcome": 1,
+    "proposal_pending": 1
+  },
+  "proposal": {
+    "approval_policy": "pending-until-decision/v1",
+    "catalog_sha256": "fd5468fe731126b5f32c93255ddd2d684615987482059998de5ea76d8253123e",
+    "controller_version": "auto-runbook-controller/v1",
+    "created_at": "2026-11-29T10:32:41.498960Z",
+    "decided_at": "2026-11-29T10:32:41.498946Z",
+    "decision": "oncall",
+    "decision_version": "runbook-decision/v1",
+    "executor_runbook": "payment-rollback-known-good/v1",
+    "fingerprint": "c2fdcc885c6e20ceba3d13184efe1ad77b402be430c0ae82219904dc23ad61bb",
+    "incident_id": "INC-eba50759376c127088149866554d170fa7fad8ee3a5aa2f89ca79bda85c3ccad",
+    "incident_revision": 2,
+    "known_good_ledger_ref": "artifact://manifests/ece72c13d2123645188eb2eaba46710551b374fd94b01998b8a9d97bbe785def.json",
+    "margin": 1.0,
+    "proposal_id": "ce2c07e72731b87aed9a494da6295e8f5702dff47de1f286443a7e19980a9200",
+    "proposal_version": "runbook-proposal/v2",
+    "ranking": [
+      {
+        "id": "payment-bad-deploy-rollback",
+        "matched": [
+          "checkout_impacted",
+          "db_lock",
+          "latency_band",
+          "modality",
+          "onset"
+        ],
+        "required_failed": [],
+        "score": 1.0
+      },
+      {
+        "id": "checkout-latency-downstream",
+        "matched": [
+          "latency_band",
+          "modality",
+          "root_service"
+        ],
+        "required_failed": [
+          "deployment_change"
+        ],
+        "score": 0.0
+      },
+      {
+        "id": "db-lock-contention",
+        "matched": [
+          "checkout_impacted",
+          "modality"
+        ],
+        "required_failed": [
+          "db_lock"
+        ],
+        "score": 0.0
+      }
+    ],
+    "reasons": [
+      "oncall-approval-required"
+    ],
+    "runbook_id": "payment-bad-deploy-rollback",
+    "score": 1.0,
+    "symptoms": {
+      "affected_services": [
+        "checkout-service",
+        "payment-service"
+      ],
+      "checkout_impacted": true,
+      "db_lock": false,
+      "deployment_change": true,
+      "latency_band": "mild",
+      "modality": "latency",
+      "onset": "unknown",
+      "rca_abstained": false,
+      "root_error_rate": 0.0,
+      "root_p95_ms": 987.5,
+      "root_service": "payment-service",
+      "severity": "high",
+      "symptom_version": "incident-symptoms/v1"
+    }
+  },
+  "proposal_created_at": "2026-11-29T10:32:41.498960Z",
+  "q09_eligible": false,
+  "rca_top1": "payment-service",
+  "receipt_version": "runbook-demo-round/v2",
+  "recovered_at": "2026-11-29T10:42:32.929031Z",
+  "round": 1,
+  "runner_invocation_id": "645092631fa64dc7b5c9ecb71145d91c",
+  "scenario": "gradual-regression",
+  "warning": {
+    "episode_started_at": null,
+    "service": "payment-service"
+  }
+}
+

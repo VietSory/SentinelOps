@@ -1,0 +1,10 @@
+{
+  "images": {
+    "payment-regression": {
+      "pinned": "registry.invalid/sentinelops/application@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "payment-gradual-regression": {
+      "pinned": "registry.invalid/sentinelops/application@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

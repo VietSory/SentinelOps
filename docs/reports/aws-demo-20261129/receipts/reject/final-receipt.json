@@ -1,0 +1,21 @@
+{
+  "verdict": "PASS_REJECT",
+  "proposal_id": "067012a19903fa1b78f247f7b0961b71465a0e08822e8ec0482f6b451e215c5d",
+  "incident_id": "INC-fd7eb63bc140a8171eacffb50fcc99481bbb8c5bd34451a8cc4febfcfe76fc9e",
+  "decision": "reject",
+  "reject_at": "2026-11-29T11:11:22.496207Z",
+  "completed_at": "2026-11-29T11:31:33.496827Z",
+  "observation_after_outcome_seconds": 1202.157232,
+  "mutation_count": 0,
+  "dispatch_delta": 0,
+  "original_receipt_sha256": "ad38b2f4950c9bfbe56d6a3c7d2d714164cbf8a4b6fccc00641ab4283cc3d659",
+  "source_runner_binding": {
+    "job": "console-runner-20261129",
+    "pod": "console-runner-20261129-5mlgq",
+    "pod_uid": "a2f5749b-1f58-4c47-a59d-9cfe0ef826ac",
+    "source": "ff89e65dd34206b49ddf56dc556616770dea927a",
+    "timeout_seconds": 14400,
+    "fault_started": false,
+    "automatic_approval": false
+  }
+}

@@ -1,0 +1,340 @@
+{
+  "report_version": "aws-demo-public-evidence/v1",
+  "collected_at": "2026-11-29T17:44:12.638711+00:00",
+  "repository_revision_at_inventory": "546f7622d305699e9137f56087bdce7d7375978b",
+  "scope": "Read-only publication of selected existing dev evidence; no new fault, approval, reset, rollout or evaluation.",
+  "claim_limits": [
+    "The repository revision at inventory is not a claim about every earlier producer revision.",
+    "No fresh main gradual native round after the notifier fix is accepted by this report.",
+    "Reconstructed gradual evidence is not a fresh native producer invocation.",
+    "No three-round L3 acceptance, new model acceptance or inbox ordering guarantee is claimed.",
+    "Raw copied receipt fields preserve historical wording; interpretation caveats below take precedence for the report scope."
+  ],
+  "cases": {
+    "abrupt_initial": {
+      "acceptance": "NOT_ACCEPTED",
+      "observed_runner": {
+        "state": "exited",
+        "returncode": 241
+      },
+      "raw_console_not_published": {
+        "source_relative_path": "abrupt/original-terminal-console.json",
+        "source_bytes": 22731,
+        "source_sha256": "99941b5abe0a25f1286eb1a7232bf50ec78adf14a8b2f27e9426738c6234823f"
+      },
+      "note": "The initial nonzero driver outcome is retained; the later native retake does not erase it."
+    },
+    "abrupt_native_retry": {
+      "recorded_result": "PASS",
+      "scenario": "abrupt-regression",
+      "receipt": "receipts/abrupt-retry/1.json",
+      "acceptance_receipt": "receipts/abrupt-retry/acceptance.json",
+      "dispatch_delta": 1,
+      "telemetry_status": "telemetry_verified",
+      "required_buckets": 3,
+      "note": "Accepted through the native abrupt contract; no gradual-only checker is applied to abrupt evidence."
+    },
+    "reject": {
+      "recorded_result": "PASS_REJECT",
+      "receipt": "receipts/reject/final-receipt.json",
+      "dispatch_delta": 0,
+      "mutation_count": 0
+    },
+    "oom_first_manual_protocol": {
+      "recorded_result": "PASS_MANUAL_RECOVERY",
+      "receipt": "receipts/oom/final-receipt.json",
+      "approval_mode": "manual_memory_recovery",
+      "dispatches": 1,
+      "normal_evidence_bound_approve_path_verified": false,
+      "interpretation": "The owner clicked Approve. The then-current UI selected manual_memory_recovery implicitly. This receipt proves bounded recovery in that recorded mode, not an explicit manual-mode choice or the normal evidence-bound approval path."
+    },
+    "oom_normal_evidence_bound": {
+      "recorded_result": "PASS_NORMAL_EVIDENCE_BOUND_APPROVE",
+      "receipt": "receipts/oom-normal/final-receipt.json",
+      "approval_mode": null,
+      "approval_hash_matches": true,
+      "stable_probe_seconds": 31.07104,
+      "state_phase": "recovered",
+      "dispatches": 1
+    },
+    "gradual_original": {
+      "acceptance": "FAIL",
+      "audit": "receipts/gradual/original-1.json",
+      "validation": {
+        "checker_module": "scripts.check_demo_round",
+        "checker_sha256": "6b33c7a061a0aabba59fa1e4bd839fb557edd60939b5cd08d29b846f983a4065",
+        "receipt": "receipts/gradual/original-round-1.json",
+        "exit_code": 1,
+        "result": "FAIL",
+        "failed_checks": [
+          "warning",
+          "lead_seconds",
+          "deploy_to_breach_seconds",
+          "notifications"
+        ]
+      },
+      "note": "Original recovery evidence is preserved even though the original gradual round fails the unchanged acceptance checker."
+    },
+    "gradual_reconstructed": {
+      "acceptance_scope": "PASS_RECONSTRUCTED_REVALIDATION_ONLY",
+      "validation": {
+        "checker_module": "scripts.check_demo_round",
+        "checker_sha256": "6b33c7a061a0aabba59fa1e4bd839fb557edd60939b5cd08d29b846f983a4065",
+        "receipt": "receipts/gradual/reconstructed-round-1.json",
+        "exit_code": 0,
+        "result": "PASS",
+        "failed_checks": []
+      },
+      "provenance": "receipts/gradual/reconstruction-provenance.json",
+      "facts": "receipts/gradual/reconstructed-facts.json",
+      "fresh_native_producer": false
+    },
+    "main_gradual_followup": {
+      "acceptance": "NOT_ACCEPTED_FRESH_NATIVE_ROUND_MISSING",
+      "native_audit_collected": false,
+      "native_round_collected": false,
+      "launcher_exit": 0,
+      "collector_exit": 1,
+      "monitor_exit": 0,
+      "source_records": [
+        {
+          "source_relative_path": "main-gradual/state.json",
+          "source_bytes": 344,
+          "source_sha256": "1493db28d172cb2907a5948a42bb265ae2c6ada2ffe4a6e13577dd461dc421cf"
+        },
+        {
+          "source_relative_path": "main-gradual/chain-state.json",
+          "source_bytes": 173,
+          "source_sha256": "cb771c526ac9c1c470e92833175a931920f936ab5d01a239e5763bb1c2848736"
+        },
+        {
+          "source_relative_path": "main-gradual/receipt-state.json",
+          "source_bytes": 117,
+          "source_sha256": "cf6da8efe77f16a4c6dc438effdf44764a7b5f0de6d408829d02e913f518314b"
+        },
+        {
+          "source_relative_path": "main-gradual/chain.exit",
+          "source_bytes": 2,
+          "source_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        },
+        {
+          "source_relative_path": "main-gradual/receipt.exit",
+          "source_bytes": 2,
+          "source_sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+        },
+        {
+          "source_relative_path": "main-gradual/watch.exit",
+          "source_bytes": 2,
+          "source_sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        }
+      ],
+      "note": "Launcher/monitor success and stale WAITING state are not scenario acceptance. Collection failed and no fresh native round is present in the collected artifacts. A new run needs a clean baseline, valid runner and an available human approver."
+    }
+  },
+  "model_parity_attempts": [
+    {
+      "recorded_status": "FAIL",
+      "source_relative_path": "model-parity/parity.json",
+      "source_bytes": 902,
+      "source_sha256": "ada8d1b8a66eb2afe8a19be3586035149d3c0905be6460b6a3bbb46f4586a0b3"
+    },
+    {
+      "recorded_status": "PASS",
+      "source_relative_path": "eks-model-parity/parity.json",
+      "source_bytes": 894,
+      "source_sha256": "6497a0878343c6e8e5e31cc934f88d0c92a7601231b9cd2a06587923936f40ed"
+    }
+  ],
+  "model_archive": {
+    "sha256": "15fa1456e5110fc505095b2db84aae9dd881d07cb6277044a3dad799e695b321",
+    "files": 10,
+    "size": 4044358,
+    "release_ref": "artifact://manifests/d21970e4acef69fc0956923816589f5c7d3ee06ffd03944dd118049e96ed8dfb.json",
+    "model_version": "de38fc6bb89896856556e13e7c6142ba21c8d0fea88ebd082f95e96d4e5b0e57"
+  },
+  "sns_subscription_confirmation": {
+    "pending_confirmation": false,
+    "confirmed_by_owner": true,
+    "test_notification_sent": false
+  },
+  "ci_runs": [
+    {
+      "run_id": 46249987994,
+      "head_sha": "aee99911acc7936bf7b626d4c905d451f9c0c273",
+      "status": "completed",
+      "conclusion": "success",
+      "job_count": 15,
+      "job_conclusions": {
+        "success": 15
+      },
+      "url": "https://github.com/VietSory/SentinelOps/actions/runs/46249987994",
+      "source_relative_path": "console-ci-46249987994.json",
+      "source_bytes": 61560,
+      "source_sha256": "ea8ac3b3644cddc239a579cb9f9cf1414e5cbbe8e570afcaac36c79c9ad5d190"
+    },
+    {
+      "run_id": 46255340232,
+      "head_sha": "a0dca1b3ceb7ceedbda06d4d68f3a39566b0c709",
+      "status": "completed",
+      "conclusion": "failure",
+      "job_count": 15,
+      "job_conclusions": {
+        "failure": 2,
+        "success": 13
+      },
+      "url": "https://github.com/VietSory/SentinelOps/actions/runs/46255340232",
+      "source_relative_path": "console-ci-46255340232.json",
+      "source_bytes": 62339,
+      "source_sha256": "3eeec485818ed92c6b80ec68fbd47e440c6b07166b8c6135585869dbe763f3b2"
+    },
+    {
+      "run_id": 46256313936,
+      "head_sha": "4bf19a48e81ee59529edb8dfd30de245cb7007bb",
+      "status": "completed",
+      "conclusion": "success",
+      "job_count": 15,
+      "job_conclusions": {
+        "success": 15
+      },
+      "url": "https://github.com/VietSory/SentinelOps/actions/runs/46256313936",
+      "source_relative_path": "console-ci-46256313936.json",
+      "source_bytes": 62339,
+      "source_sha256": "8735f6faa4c0e36c347ec4232e89ee2a67d764985eae77782f23ceb7f177411e"
+    },
+    {
+      "run_id": 46261503689,
+      "head_sha": "28245ae3ca1778476e73820d44c3840ea1198761",
+      "status": "completed",
+      "conclusion": "success",
+      "job_count": 15,
+      "job_conclusions": {
+        "success": 15
+      },
+      "url": "https://github.com/VietSory/SentinelOps/actions/runs/46261503689",
+      "source_relative_path": "console-ci-46261503689.json",
+      "source_bytes": 62339,
+      "source_sha256": "8b9fbe97a955a531ad1a58dcbed1758133292da2bb3e8385430b2abfaa67e584"
+    },
+    {
+      "run_id": 46270714008,
+      "head_sha": "546f7622d305699e9137f56087bdce7d7375978b",
+      "status": "completed",
+      "conclusion": "success",
+      "job_count": 15,
+      "job_conclusions": {
+        "success": 15
+      },
+      "url": "https://github.com/VietSory/SentinelOps/actions/runs/46270714008",
+      "source_relative_path": "console-ci-46270714008.json",
+      "source_bytes": 62339,
+      "source_sha256": "08bb8a90038d25790f92be8a89708feb439e26db2eeb7ebb4e89d66a2df878a0"
+    }
+  ],
+  "files": [
+    {
+      "source_relative_path": "abrupt-retry/1.json",
+      "source_bytes": 10156,
+      "source_sha256": "ace30b8f59895e8d1fd03f942cb7cfe97ae3f0110fb25dcca42bb0cc5e13d0e3",
+      "published_path": "receipts/abrupt-retry/1.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "abrupt-retry/round-1.json",
+      "source_bytes": 3245,
+      "source_sha256": "58fc0c9fab69c182d07aaf0444462c7ac4204f8f45afe21fea8802af0d682663",
+      "published_path": "receipts/abrupt-retry/round-1.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "abrupt-retry/acceptance.json",
+      "source_bytes": 701,
+      "source_sha256": "c90ee2ce0cd5572079abd3d43b6c7f0f82065d654e348033abe54ac7aa61c580",
+      "published_path": "receipts/abrupt-retry/acceptance.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "reject/final-receipt.json",
+      "source_bytes": 837,
+      "source_sha256": "723099ab9fa369f6857f7a0f1e915c67f76301a1b82d87ca4b87ea84173145c5",
+      "published_path": "receipts/reject/final-receipt.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "oom/final-receipt.json",
+      "source_bytes": 1615,
+      "source_sha256": "85c3d8eb0560f417709e26c07a4ac48c27379631104abdc22d228c683358ade0",
+      "published_path": "receipts/oom/final-receipt.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "oom-normal/final-receipt.json",
+      "source_bytes": 1532,
+      "source_sha256": "f0008a10cc8bf65c6019ab00726b1132eb4ea07dedc97e70e8c5a7af480bd6e2",
+      "published_path": "receipts/oom-normal/final-receipt.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "gradual/original-1.json",
+      "source_bytes": 10216,
+      "source_sha256": "489fef2a76eab8f340131824157e48591d22dc3c12ae86eaa5af316ccdb72d4d",
+      "published_path": "receipts/gradual/original-1.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "gradual/original-round-1.json",
+      "source_bytes": 3298,
+      "source_sha256": "df452f41b1c9f8bcdd5f35c755d21a6744df7df8dea6e163e3f2e910c086add3",
+      "published_path": "receipts/gradual/original-round-1.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "gradual/reconstructed-round-1.json",
+      "source_bytes": 3330,
+      "source_sha256": "8773686090120184c9d18f820f981654e067dc0ca781434c86663f86846c5705",
+      "published_path": "receipts/gradual/reconstructed-round-1.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "gradual/reconstruction-provenance.json",
+      "source_bytes": 715,
+      "source_sha256": "3ef8839e952470b0f8cd007b753fa0679d7ca9bb7a54553abc7972b00be345f3",
+      "published_path": "receipts/gradual/reconstruction-provenance.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    },
+    {
+      "source_relative_path": "gradual/reconstructed-facts.json",
+      "source_bytes": 492,
+      "source_sha256": "409152250a34a5ae9c3a14cbf87f95a32269e4a0f346ca4b20b1420c1d912353",
+      "published_path": "receipts/gradual/reconstructed-facts.json",
+      "byte_identical_to_source": true,
+      "detected_secret_patterns": {}
+    }
+  ],
+  "publication_audit": {
+    "raw_receipt_count": 11,
+    "raw_receipt_bytes": 36137,
+    "copy_verification": "SHA-256 and byte count checked for every selected receipt.",
+    "scan": "Zero matches for DSN, JWT, AWS access key, signed URL, private key, email, URL userinfo, private absolute path and forbidden credential/env/args keys in the finite selected JSON set.",
+    "scan_limit": "Pattern checks alone are not proof that arbitrary data is safe; source fields and selected schemas were reviewed. This is not a full-folder clearance.",
+    "excluded": [
+      "credentials and invitations",
+      "kubeconfig",
+      "Terraform state/plans/outputs",
+      "Secret-bearing manifests and patch bodies",
+      "process environment and arguments",
+      "raw logs and polling snapshots",
+      "model binaries and raw data",
+      "private instructions and operational playbooks"
+    ]
+  }
+}
