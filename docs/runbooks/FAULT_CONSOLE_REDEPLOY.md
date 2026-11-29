@@ -2,8 +2,9 @@
 
 Use this procedure when the AWS UI is healthy but a previous local console no
 longer targets the current cluster. Run Python commands from the reviewed checkout
-root: `PYTHONPATH` does not override the current directory for `python -m`. Preparation consists of read-only checks and
-reviewed configuration changes. Do not inject a fault to test readiness. Start a
+root: `PYTHONPATH` does not override the current directory for `python -m`.
+Preparation consists of read-only checks and reviewed configuration changes.
+Do not inject a fault to test readiness. Start a
 scenario only when its operator clicks and confirms it; remediation requires a
 separate Approve on the concrete proposal in Operator UI.
 
@@ -22,6 +23,42 @@ aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output json
 Confirm account, cluster/namespace/Deployment UIDs and image digests against the
 current deployment record. Names and successful HTTP responses alone do not
 establish target identity. Never reuse an old cluster's OOM config or health epoch.
+
+## Run positive scenarios before a prolonged Reject scenario
+
+The accepted `de38fc6b` model uses a five-minute feature window and a median of
+up to sixty preceding minutes as its relative baseline. A long fault remains in
+that accepted history after Reset. A Ready pod, healthy fault mode and three
+healthy SLO buckets prove recovery; they do not prove the model baseline is clean.
+
+Use this order for a complete rehearsal:
+
+1. Keep the system healthy for sixty minutes and pass
+   `python -m scripts.check_risk_quiet --prometheus <reviewed-url> --minutes 60`.
+2. Run the gradual positive scenario, receive the human approval, and verify
+   recovery and its unchanged round checker. Respect the 600-second Payment
+   cooldown before another Payment action.
+3. Run the abrupt positive scenario and verify its separate human-approved
+   recovery. The image has a 130-second startup delay before adding 950 ms.
+4. The isolated OOM scenario can overlap a Payment scenario only after verifying
+   separate target/proposal identities and no shared controller rollout. Console
+   launcher processes are serialized. Distinguish the two proposals when approving.
+5. Run the prolonged Reject scenario last, preserve its full declared observation
+   window, then explicitly Reset. Before starting another positive rehearsal,
+   collect a new healthy sixty-minute baseline and pass the same quiet checker.
+
+A live rehearsal demonstrated why this order matters: after a prolonged rejected
+fault, 34 of 58 eligible baseline mean-latency samples exceeded 750 ms. The median
+baseline was 953.4 ms rather than about 3.9 ms in the earlier successful captures.
+The subsequent abrupt fault produced an Isolation Forest score of 0.5274 and RCA
+score of 0.6814, below the unchanged RCA minimum of 0.75. It correctly abstained
+and escalated, but the positive rollback scenario failed its acceptance.
+
+Do not lower the RCA/model thresholds, discard accepted history, start a new
+stream to erase the failed run, or repeat injections until one passes. Preserve
+the failed result, restore the service explicitly and rerun only after the
+baseline precondition is verified. Do not relabel an unexpected escalation as a
+passing positive scenario.
 
 ## Controller log is fresh but OOM reports an idle-baseline failure
 
