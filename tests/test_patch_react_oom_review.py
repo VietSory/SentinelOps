@@ -41,6 +41,22 @@ def test_unreviewed_hash_fails_before_any_write(assets, name):
     assert snapshot(assets) == before
 
 
+def test_implicit_manual_workspace_cannot_be_copied_into_reviewed_assets(assets, monkeypatch):
+    canonical = Path(__file__).parents[1] / 'src/sentinelops/ui/assets/workspace.js'
+    original_read = Path.read_bytes
+    def read(path):
+        value = original_read(path)
+        if path == canonical:
+            value = value.replace(b"approvalMode === 'manual_memory_recovery'",
+                                  b"row.manual_recovery_available === true")
+        return value
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    before = snapshot(assets)
+    with pytest.raises(ValueError, match='Canonical manual memory recovery workspace is missing'):
+        patcher.apply(assets)
+    assert snapshot(assets) == before
+
+
 @pytest.mark.parametrize("name,old,new", [
     ("LiveApp-DryBTgPw.js", "function Ke(", "function Unknown("),
     ("App-CYliiKd_.js", "jQ={expired:", "jQ={missing:"),

@@ -72,7 +72,9 @@ def prepare(assets: Path) -> dict[str, bytes]:
     if b"export function memoryRecoveryReview(row) {" not in client or b"approval_mode:'manual_memory_recovery'" not in client:
         raise ValueError("Canonical manual memory recovery client is missing")
     workspace = (Path(__file__).resolve().parents[1] / "src/sentinelops/ui/assets/workspace.js").read_bytes()
-    if b"memoryRecoveryReview" not in workspace or b"row.manual_recovery_available === true" not in workspace:
+    if (b"memoryRecoveryReview" not in workspace
+        or b"approvalMode === 'manual_memory_recovery'" not in workspace
+        or b"row.manual_recovery_available !== true" not in workspace):
         raise ValueError("Canonical manual memory recovery workspace is missing")
 
     live = originals["LiveApp-DryBTgPw.js"]
