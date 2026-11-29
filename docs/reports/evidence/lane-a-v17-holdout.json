@@ -141,5 +141,17 @@
   },
   "schema_version": "lane-a-v17-holdout-evidence/v1",
   "scope": "sealed-local-latency-holdout-and-alibaba-evaluation-ranking",
-  "verify_report": null
+  "verify_report": {
+    "completed_at": "2026-11-29T20:26:52Z",
+    "q07_status": "FAIL",
+    "row_counts": {
+      "events": 24,
+      "forecast_rows": 4,
+      "matches": 305,
+      "predictions": 8496
+    },
+    "runs": 35,
+    "status": "ready",
+    "verified": true
+  }
 }
