@@ -201,7 +201,7 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     hardening = {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
                  'capabilities': {'drop': ['ALL']}}
-    common_args = ['--source-policy', 'in-cluster', '--environment', '$(SENTINELOPS_ENV)',
+    common_args = ['--source-policy', 'in-cluster',
         '--prometheus', '$(SENTINELOPS_PROMETHEUS)', '--remote-prometheus', '$(SENTINELOPS_PROMETHEUS)',
         '--remote-control-database', '$(SENTINELOPS_CONTROL_DATABASE)',
         '--control-database-user', 'control_writer',
@@ -236,7 +236,7 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
             {'name': 'health-artifacts', 'mountPath': HEALTH_ROOT, 'readOnly': incident}]
         init_mounts = [{'name': 'credentials', 'mountPath': CREDENTIAL_ROOT},
             {'name': 'database-password', 'mountPath': '/secret-database', 'readOnly': True}]
-        args = common_args + (['--store', HEALTH_ROOT, '--source-profile', SOURCE_PROFILE_V2] if not incident else [
+        args = common_args + ['--environment', '$(SENTINELOPS_ENV)'] + (['--store', HEALTH_ROOT, '--source-profile', SOURCE_PROFILE_V2] if not incident else [
             '--health-stream', '$(SENTINELOPS_HEALTH_STREAM)', '--source-store', HEALTH_ROOT,
             '--store', INCIDENT_ROOT, '--project', 'kubernetes-read-only',
             '--kubernetes-config', '/etc/sentinelops/kubernetes/kubernetes.json',

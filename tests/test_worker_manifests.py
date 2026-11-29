@@ -45,6 +45,28 @@ def controller(documents):
                 and d['metadata']['name'] == 'remediation-controller')
 
 
+def test_early_warning_risk_sidecar_arguments_match_cli(monkeypatch):
+    pytest.importorskip('numpy')
+    from scripts import run_risk_worker
+
+    documents = worker.render(IMAGE, **PARAMETERS, early_warning=True,
+        model_claim='model-artifacts', model_release_ref=RELEASE,
+        alerts_otlp_endpoint='http://otel-collector.sentinelops-b-actions.svc.cluster.local:4317',
+        ui_url='https://demo.example.invalid/ui/')
+    config = next(d['data'] for d in documents if d['kind'] == 'ConfigMap' and d['metadata']['name'] == worker.CONFIG)
+    incident = next(d for d in documents if d['kind'] == 'Deployment' and d['metadata']['name'] == 'sentinelops-incident-worker')
+    risk = next(c for c in incident['spec']['template']['spec']['containers'] if c['name'] == 'risk-worker')
+    arguments = [config[a[2:-1]] if a.startswith('$(') and a.endswith(')') else a for a in risk['args']]
+    parsed = []
+    def accept(coroutine):
+        parsed.append(True)
+        coroutine.close()
+    monkeypatch.setattr(sys, 'argv', ['run_risk_worker.py', *arguments])
+    monkeypatch.setattr(run_risk_worker.asyncio, 'run', accept)
+    run_risk_worker.main()
+    assert parsed == [True]
+
+
 def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_action_credentials():
     documents = worker.render(IMAGE, **PARAMETERS, demo_ui=True)
     assert not any(d['kind'] in ('Service', 'Ingress') for d in documents)
