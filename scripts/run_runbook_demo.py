@@ -589,7 +589,28 @@ class Backend:
         return {'pod_uid': fault['pod_uid'], 'mode': 'healthy', 'delay_ms': 0}
 
 
+def require_quiet_baseline(endpoint):
+    """Reuse the frozen sixty-minute quiet gate before a new positive rehearsal."""
+    from scripts.check_risk_quiet import Prometheus, check
+    source = Prometheus(endpoint)
+    try:
+        problems = check(source, minutes=60)
+    finally:
+        source.client.close()
+    if problems:
+        for problem in problems:
+            print('BASELINE BLOCKED: ' + problem, flush=True)
+        raise ValueError('sixty-minute quiet baseline is required before regression')
+    print('BASELINE PASS: sixty-minute quiet gate; no regression deployed yet', flush=True)
+
+
 async def run(args):
+    if getattr(args, 'require_quiet_baseline', False):
+        if not getattr(args, 'prometheus', None):
+            raise ValueError('quiet baseline preflight requires an explicit Prometheus endpoint')
+        if args.reject_run or args.kill_switch_run or args.failed_verify_run:
+            raise ValueError('quiet baseline preflight is for positive rehearsals only')
+        await asyncio.to_thread(require_quiet_baseline, args.prometheus)
     if args.failed_verify_run and args.fault_token_file is None:
         raise ValueError('--failed-verify-run requires --fault-token-file (pods/proxy access)')
     image_digest(args.regression_image)
@@ -662,6 +683,8 @@ def main():
     parser.add_argument('--fault-token-file', type=Path,
                         help='explicit credential for GET pods and GET/POST pods/proxy; failed-verify only')
     parser.add_argument('--prometheus', help='Prometheus URL; enables the v2 round receipt (warning lead, emails)')
+    parser.add_argument('--require-quiet-baseline', action='store_true',
+                        help='Require the existing sixty-minute risk-quiet gate once before a positive rehearsal')
     parser.add_argument('--scenario', choices=('gradual-regression', 'abrupt-regression'), default='abrupt-regression')
     parser.add_argument('--image-params', help='JSON of the regression image parameters, recorded in the receipt')
     parser.add_argument('--approve-as', help='explicit on-call identity for automated rehearsal approval')

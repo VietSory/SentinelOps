@@ -47,6 +47,15 @@ Use this order for a complete rehearsal:
    window, then explicitly Reset. Before starting another positive rehearsal,
    collect a new healthy sixty-minute baseline and pass the same quiet checker.
 
+At the start of a new positive rehearsal, pass `--require-quiet-baseline` to
+`scripts.run_runbook_demo`. It runs the existing checker once before any database
+initialization or deployment mutation, prints the failed services and refuses to
+inject a regression when the gate fails. It requires `--prometheus` and cannot be
+combined with Reject, kill-switch or failed-verification modes. Subsequent rounds
+in the same invocation retain their existing cooldown rather than restarting a
+sixty-minute gate between rounds. Mount the checker with the driver using the
+updated idle Job example; no model, threshold or accepted history is changed.
+
 A live rehearsal demonstrated why this order matters: after a prolonged rejected
 fault, 34 of 58 eligible baseline mean-latency samples exceeded 750 ms. The median
 baseline was 953.4 ms rather than about 3.9 ms in the earlier successful captures.

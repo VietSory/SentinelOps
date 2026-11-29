@@ -7,7 +7,8 @@
 #   python scripts/aws_demo/control.py action-read --context <reviewed> ...   # Secret remediation-read
 #   $K get configmap/demo-runner-script job/demo-runner --ignore-not-found   # must print nothing
 #   $K create configmap demo-runner-script \
-#     --from-file=run_runbook_demo.py=scripts/run_runbook_demo.py   # the image ships no driver
+#     --from-file=run_runbook_demo.py=scripts/run_runbook_demo.py \
+#     --from-file=check_risk_quiet.py=scripts/check_risk_quiet.py   # the image ships no driver
 #
 #   # Bind the runner to the controller's CURRENT health epoch: the stream comes from the
 #   # workers' runtime ConfigMap and the artifact root from the controller's --source-store.
@@ -218,6 +219,11 @@ spec:
       - name: driver
         configMap:
           name: demo-runner-script
+          items:
+          - key: run_runbook_demo.py
+            path: run_runbook_demo.py
+          - key: check_risk_quiet.py
+            path: scripts/check_risk_quiet.py
       - name: target
         configMap:
           name: sentinelops-remediation-kubernetes

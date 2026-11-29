@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import re
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import yaml
 
@@ -13,6 +16,23 @@ FAULT = (ROOT / 'demo-fault-rbac.yaml').read_text()
 
 def runner():
     return yaml.safe_load(RUNNER)
+
+
+def test_projected_driver_can_import_the_same_source_quiet_checker(tmp_path):
+    volume = next(v for v in runner()['spec']['template']['spec']['volumes'] if v['name'] == 'driver')
+    for item in volume['configMap']['items']:
+        destination = tmp_path / item['path']
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((ROOT.parent / item['key']).read_bytes())
+    code = ('from pathlib import Path; import scripts.check_risk_quiet as checker; '
+            'import run_runbook_demo as driver; '
+            'assert Path(checker.__file__).resolve() == Path("scripts/check_risk_quiet.py").resolve(); '
+            'assert callable(driver.require_quiet_baseline); print("CHECKER_MOUNT_IMPORT_PASS")')
+    environment = dict(os.environ, PYTHONPATH=str(tmp_path) + os.pathsep + str(ROOT.parents[1] / 'src'))
+    result = subprocess.run([sys.executable, '-B', '-c', code], cwd=tmp_path, env=environment,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'CHECKER_MOUNT_IMPORT_PASS'
 
 
 def test_runner_follows_the_current_health_epoch_not_a_pinned_one():
