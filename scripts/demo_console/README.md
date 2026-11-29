@@ -6,6 +6,9 @@ Backend chỉ bind `127.0.0.1`, một worker, không có xác thực. Không đ�
 không mở tunnel ra Internet hoặc public ingress; chạy bằng entrypoint dưới đây,
 không đổi host qua uvicorn CLI.
 
+Sau khi dựng lại AWS, dùng [runbook nối lại console](../../docs/runbooks/FAULT_CONSOLE_REDEPLOY.md)
+để kiểm target/health stream mới, clock OOM và quyền đọc đúng node sau thu hồi admin.
+
 ## Mốc triển khai ngày 19/11/2026 và cấu hình hiện hành
 
 Console đã được deploy riêng thành `fault-console` trên EKS `sentinelops-dev`,
@@ -84,6 +87,7 @@ DEMO_CONSOLE_ENABLE_FAULTS=true .venv/bin/python -B -m scripts.demo_console
 | `DEMO_CONSOLE_DEPLOY_SCRIPT` | Rỗng; đường dẫn tuyệt đối đến script Bash B7 hoặc B9 đã được operator review |
 | `DEMO_CONSOLE_OOM_SCRIPT` | Rỗng; đường dẫn tuyệt đối đến Bash wrapper kích hoạt OOM của workload demo riêng |
 | `DEMO_CONSOLE_ENABLE_OOM` | `false`; gate riêng của nút OOM, chỉ bật sau khi workload/controller và adapter đã được kiểm tra |
+| `DEMO_CONSOLE_OOM_CLOCK_SOURCE` | `system`; tùy chọn `amazon-time-sync` hiệu chỉnh UTC cho riêng process OOM, giữ nguyên guard và chặn khi hiệu chỉnh thất bại |
 
 Chín thẻ: payment trễ 950/2000 ms, payment 503, inventory trễ 950 ms,
 inventory 503, cả hai 503, khôi phục cả hai, deploy image hỏng và OOM.

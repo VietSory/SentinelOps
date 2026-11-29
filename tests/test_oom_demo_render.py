@@ -128,7 +128,8 @@ def test_cli_requires_and_forwards_the_explicit_reader_image(tmp_path, monkeypat
     capture.write_text(json.dumps(controller()))
     target.write_text(json.dumps(TARGET))
     args = ['oom-controller', '--controller', str(capture), '--target', str(target),
-            '--image', SIDECAR_IMAGE, '--policy-enabled', '--output-dir', str(output)]
+            '--image', SIDECAR_IMAGE, '--policy-enabled', '--output-dir', str(output),
+            '--node-name', 'node-1', '--operator-username', 'demo-operator']
     if reader_image:
         args += ['--reader-image', reader_image]
     monkeypatch.setattr(sys, 'argv', args)
@@ -141,6 +142,9 @@ def test_cli_requires_and_forwards_the_explicit_reader_image(tmp_path, monkeypat
         patch = json.loads((output / 'oom-controller-patch.json').read_text())
         assert patch[-1] == {'op': 'replace', 'path': '/spec/template/spec/containers/0/image',
                              'value': READER_IMAGE}
+        import yaml
+        docs = list(yaml.safe_load_all((output / 'oom-policy.yaml').read_text()))
+        assert docs[-1]['subjects'][0]['name'] == 'demo-operator'
 
 
 @pytest.mark.parametrize('change', ['wrong-controller', 'wrong-sa', 'literal-password', 'duplicate'])
@@ -177,3 +181,35 @@ def test_reset_only_changes_exact_bounded_demo_limit():
     deployment['spec']['template']['spec']['containers'][0]['image'] = 'other@sha256:' + '2' * 64
     with pytest.raises(ValueError):
         render_reset(deployment, TARGET)
+
+
+def test_operator_gets_only_exact_node_reads_and_no_controller_mutation_authority():
+    username = 'arn:aws:iam::123456789012:user/demo-operator'
+    docs = render_rbac(node_names=['node-1', 'node-2'], operator_username=username)
+    binding = docs[-1]
+    assert binding['subjects'] == [{'kind': 'User', 'apiGroup': 'rbac.authorization.k8s.io', 'name': username}]
+    assert binding['roleRef'] == {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': POLICY}
+    assert binding['metadata']['name'] == POLICY + '-operator'
+    role = next(d for d in docs if d['kind'] == 'ClusterRole')
+    assert role['rules'] == [{'apiGroups': [''], 'resources': ['nodes'],
+                             'resourceNames': ['node-1', 'node-2'], 'verbs': ['get']}]
+    assert all(d['subjects'][0]['kind'] == 'ServiceAccount' for d in docs if d['kind'] == 'RoleBinding')
+
+
+@pytest.mark.parametrize('username', ['', '*', 'system:masters', 'someone\nelse', ' someone'])
+def test_operator_binding_rejects_non_exact_or_system_identity(username):
+    with pytest.raises(ValueError, match='exact non-system username'):
+        render_rbac(node_names=['node-1'], operator_username=username)
+
+
+def test_operator_binding_requires_pinned_nodes_and_cli_forwards_username(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match='pinned node names'):
+        render_rbac(operator_username='demo-operator')
+    from scripts.aws_demo.oom_rbac import main
+    output = tmp_path / 'rbac.yaml'
+    monkeypatch.setattr('sys.argv', ['oom-rbac', '--node-name', 'node-1',
+                                  '--operator-username', 'demo-operator', '--output', str(output)])
+    main()
+    import yaml
+    docs = list(yaml.safe_load_all(output.read_text()))
+    assert docs[-1]['subjects'][0]['name'] == 'demo-operator'

@@ -118,6 +118,9 @@ Thêm vào các bước trên, theo [DEMO_UPGRADE_PLAN](../../docs/delivery/DEMO
 4. **Fault Console:** đặt `DEMO_CONSOLE_GRADUAL_SCRIPT` (script deploy Payment v2 bằng
    runner với `--scenario gradual-regression --prometheus <url> --image-params '<json>'`)
    và `DEMO_CONSOLE_RESET_SCRIPT` (đưa Payment về known-good, tắt fault, chờ khỏe).
+   Làm theo [runbook nối lại console](../../docs/runbooks/FAULT_CONSOLE_REDEPLOY.md)
+   để gắn đúng cluster/health root mới, kiểm clock và quyền node sau thu hồi admin.
+   Chuẩn bị không chạy fault; mọi remediation vẫn cần người vận hành Approve.
 5. **Nghiệm thu L2/L3** theo [DEMO_UPGRADE_SPEC](../../docs/delivery/DEMO_UPGRADE_SPEC.md) §1.5:
    một giờ khỏe rồi `python -m scripts.check_risk_quiet --prometheus <url> --minutes 60`;
    sau đó chạy runner trong pod có mount chung PVC remediation để đọc xác nhận

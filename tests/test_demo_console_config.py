@@ -21,6 +21,19 @@ def config(tmp_path):
         '/operator/kubeconfig', 'sentinelops-demo', str(tmp_path / 'trigger.lock'))
 
 
+def test_clock_calibration_failure_cannot_send_a_patch(tmp_path, monkeypatch):
+    from scripts.demo_console import time_source
+    monkeypatch.setenv('DEMO_CONSOLE_OOM_CLOCK_SOURCE', 'amazon-time-sync')
+    def failed():
+        raise OSError('unavailable')
+    monkeypatch.setattr(time_source, 'amazon_clock', failed)
+    cfg = config(tmp_path)
+    kube = FakeKube(cfg)
+    with pytest.raises(oom.Blocked, match='calibration failed'):
+        oom.run(cfg, kube=kube)
+    assert not any(command[0] == 'patch' for command in kube.commands)
+
+
 def deployment():
     return {'metadata': {'name': oom.NAME, 'namespace': oom.NAMESPACE, 'uid': 'dep-1',
                          'resourceVersion': '7', 'generation': 3},

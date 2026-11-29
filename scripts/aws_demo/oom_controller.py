@@ -25,11 +25,17 @@ SIDECAR = 'oom-demo-controller'
 POLICY = 'sentinelops-oom-demo-policy'
 
 
-def render_rbac(*, node_names=()):
+def render_rbac(*, node_names=(), operator_username=None):
     """Supplement existing SA reads with one exact patch target and pinned nodes."""
     if any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?', n)
            for n in node_names) or len(set(node_names)) != len(node_names):
         raise ValueError('explicit unique Kubernetes node names are required')
+    if operator_username is not None and (
+        not node_names or not isinstance(operator_username, str) or not 1 <= len(operator_username) <= 2048
+        or operator_username.startswith('system:')
+        or any(c.isspace() or ord(c) < 33 or c == '*' for c in operator_username)
+    ):
+        raise ValueError('operator node reads require an exact non-system username and pinned node names')
     metadata = {'name': POLICY, 'namespace': NAMESPACE}
     subject = {'kind': 'ServiceAccount', 'name': 'payment-rollback', 'namespace': NAMESPACE}
     docs = [
@@ -47,11 +53,19 @@ def render_rbac(*, node_names=()):
              'metadata': {'name': POLICY}, 'subjects': [subject],
              'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': POLICY}},
         ]
+        if operator_username is not None:
+            docs.append({
+                'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'ClusterRoleBinding',
+                'metadata': {'name': POLICY + '-operator'},
+                'subjects': [{'kind': 'User', 'apiGroup': 'rbac.authorization.k8s.io',
+                              'name': operator_username}],
+                'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': POLICY},
+            })
     return docs
 
 
 def render(controller, target, image, *, enabled=False, node_names=(), reader_image=None,
-           metrics_otlp_endpoint=None):
+           metrics_otlp_endpoint=None, operator_username=None):
     """Return (ConfigMap/RBAC documents, race-guarded controller JSON patch)."""
     image_digest(image)
     if metrics_otlp_endpoint is not None:
@@ -139,7 +153,7 @@ def render(controller, target, image, *, enabled=False, node_names=(), reader_im
                       'value': reader_image})
     docs = [{'apiVersion': 'v1', 'kind': 'ConfigMap',
              'metadata': {'name': POLICY, 'namespace': NAMESPACE}, 'data': data}]
-    docs += render_rbac(node_names=node_names)
+    docs += render_rbac(node_names=node_names, operator_username=operator_username)
     return docs, patch
 
 
@@ -153,11 +167,13 @@ def main():
     parser.add_argument('--policy-enabled', action='store_true')
     parser.add_argument('--metrics-otlp-endpoint', help='Optional allowlisted observation-only OTLP endpoint')
     parser.add_argument('--node-name', action='append', default=[], help='Allow get only these observed node names')
+    parser.add_argument('--operator-username', help='Also bind this exact operator username to pinned node GET only')
     parser.add_argument('--output-dir', type=Path, required=True)
     args = parser.parse_args()
     docs, patch = render(json.loads(args.controller.read_text()), json.loads(args.target.read_text()),
                          args.image, enabled=args.policy_enabled, node_names=args.node_name,
-                         reader_image=args.reader_image, metrics_otlp_endpoint=args.metrics_otlp_endpoint)
+                         reader_image=args.reader_image, metrics_otlp_endpoint=args.metrics_otlp_endpoint,
+                         operator_username=args.operator_username)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with (args.output_dir / 'oom-policy.yaml').open('x') as stream:
         yaml.safe_dump_all(docs, stream, sort_keys=False)

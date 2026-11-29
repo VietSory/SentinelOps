@@ -38,7 +38,16 @@ class ReadTimeout(Blocked):
 
 
 def clock():
-    return datetime.now(timezone.utc)
+    source = os.environ.get('DEMO_CONSOLE_OOM_CLOCK_SOURCE', 'system')
+    if source == 'system':
+        return datetime.now(timezone.utc)
+    if source == 'amazon-time-sync':
+        from scripts.demo_console.time_source import amazon_clock
+        try:
+            return amazon_clock()()
+        except (OSError, ValueError) as exc:
+            raise Blocked('Amazon Time Sync calibration failed; no clock fallback or PATCH retry') from exc
+    raise Blocked('DEMO_CONSOLE_OOM_CLOCK_SOURCE must be system or amazon-time-sync')
 
 
 def timestamp(value):
@@ -326,6 +335,9 @@ def observe_oom(config, kube, generation, started, *, timeout=120):
 
 
 def run(config, *, check=False, kube=None):
+    # Calibrate before reading fresh controller logs, so DNS/NTP latency cannot
+    # age an otherwise current observation. A failed calibration sends no request.
+    clock()
     kube = kube or Kubectl(config)
     fd = os.open(config.lock_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'a') as lock:
