@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.aws_demo.operator import console_runner as adapter
+from scripts.aws_demo.operator_tools import console_runner as adapter
 
 DEMO = {key: {'pinned': 'registry.invalid/' + key + '@sha256:' + 'a' * 64}
         for key in ('payment-regression', 'payment-gradual-regression')}

@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 
-from scripts.aws_demo.operator.common import repo_root, runtime_dir
+from scripts.aws_demo.operator_tools.common import repo_root, runtime_dir
 
 
 def main():

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.aws_demo.operator import build_notifier as build, rollout_notifier as rollout
+from scripts.aws_demo.operator_tools import build_notifier as build, rollout_notifier as rollout
 
 ACCOUNT = '123456789012'
 SOURCE = 'a' * 40

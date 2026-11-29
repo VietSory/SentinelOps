@@ -3,7 +3,7 @@ import pytest
 import subprocess
 import sys
 
-from scripts.aws_demo.operator import collect_round, common, start_console
+from scripts.aws_demo.operator_tools import collect_round, common, start_console
 from scripts import check_demo_round
 
 
@@ -62,6 +62,6 @@ def test_wrappers_quote_paths_and_only_bind_an_explicit_command(tmp_path):
 
 def test_optimized_python_cannot_disable_operator_preflight_assertions():
     result = subprocess.run([sys.executable, '-O', '-c',
-        'import scripts.aws_demo.operator.common'], cwd=common.repo_root(), capture_output=True, text=True)
+        'import scripts.aws_demo.operator_tools.common'], cwd=common.repo_root(), capture_output=True, text=True)
     assert result.returncode != 0
     assert 'safety checks require Python without -O' in result.stderr

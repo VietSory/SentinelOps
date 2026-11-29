@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from sentinelops.remediation.domain import image_digest
-from scripts.aws_demo.operator.common import namespace, repo_root, runtime_dir
+from scripts.aws_demo.operator_tools.common import namespace, repo_root, runtime_dir
 
 FILES = {
     'scripts/run_notifier.py': '/opt/sentinelops/scripts/run_notifier.py',

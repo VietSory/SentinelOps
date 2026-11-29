@@ -1,7 +1,7 @@
 """Bind the tracked OOM trigger to an explicit runtime without approving recovery."""
 import os
 
-from scripts.aws_demo.operator.common import context, runtime_dir
+from scripts.aws_demo.operator_tools.common import context, runtime_dir
 from scripts.demo_console import trigger_oom
 
 

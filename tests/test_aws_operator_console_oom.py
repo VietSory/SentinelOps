@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.aws_demo.operator import console_oom as adapter
+from scripts.aws_demo.operator_tools import console_oom as adapter
 
 
 @pytest.fixture(autouse=True)
