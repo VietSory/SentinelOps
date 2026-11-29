@@ -8,5 +8,7 @@ COPY dist/assets/ /opt/venv/lib/python3.11/site-packages/sentinelops/ui/assets/
 COPY deployment/observability_api.py /opt/venv/lib/python3.11/site-packages/sentinelops/ui/live_observability.py
 USER root
 RUN --mount=type=bind,source=deployment/install_live.py,target=/tmp/install-live.py \
+    chmod -R a+rX /opt/venv/lib/python3.11/site-packages/sentinelops/ui/assets \
+    && \
     /opt/venv/bin/python -B /tmp/install-live.py
 USER ${OPERATOR_USER}
