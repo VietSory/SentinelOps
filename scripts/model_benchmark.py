@@ -31,6 +31,17 @@ def read_protocol(path):
     return json.loads(path.read_bytes(), parse_constant=reject_constant, object_pairs_hook=unique_object)
 
 
+def _sealed_options(parser):
+    parser.add_argument('--candidates-sha256')
+    parser.add_argument('--registration-sha256')
+    parser.add_argument('--seal-sha256')
+    parser.add_argument('--capture-project', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--capture-root', type=Path, help='Read-only root of the registered capture')
+    parser.add_argument('--capture-candidates-sha256', help='Candidates SHA-256 pinned by the capture registration')
+    parser.add_argument('--lane-b-freeze-root', type=Path, help='Read-only root of the frozen Lane B candidate')
+    parser.add_argument('--clock', choices=('replay', 'arrival-aware'))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'Lane B development stages require an admitted input descriptor. Shared '
@@ -47,10 +58,7 @@ def main(argv=None):
             sub.add_argument('--lane-a-evidence', type=Path,
                              help='Verify existing Alibaba development artifacts against pinned evidence.')
         if name == 'score':
-            sub.add_argument('--candidates-sha256')
-            sub.add_argument('--registration-sha256')
-            sub.add_argument('--seal-sha256')
-            sub.add_argument('--capture-project', type=Path, default=Path(__file__).resolve().parents[1])
+            _sealed_options(sub)
     for name in ('verify', 'package'):
         commands.add_parser(name)
     commands.add_parser('freeze-protocol').add_argument(
@@ -72,11 +80,7 @@ def main(argv=None):
         sub = commands.add_parser(name)
         sub.add_argument('--lane', choices=('a', 'b') if name == 'verify-report' else ('b',))
         sub.add_argument('--lane-b-input', type=Path)
-        if name == 'verify-report':
-            sub.add_argument('--candidates-sha256')
-            sub.add_argument('--registration-sha256')
-            sub.add_argument('--seal-sha256')
-            sub.add_argument('--capture-project', type=Path, default=Path(__file__).resolve().parents[1])
+        _sealed_options(sub)
     for name in ('capture', 'verify-group'):
         sub = commands.add_parser(name)
         sub.add_argument('--group', required=True)
@@ -125,9 +129,30 @@ def main(argv=None):
             result.update(status='ready', verified_slots=receipt['slot_count'],
                           registration_sha256=args.registration_sha256, capture_sealed=True,
                           seal_sha256=hashlib.sha256((args.root / 'capture/sealed.json').read_bytes()).hexdigest())
+        elif args.command in ('score', 'report', 'verify-report') and args.lane == 'b' and any(
+                value is not None for value in (args.candidates_sha256, args.registration_sha256, args.seal_sha256,
+                args.capture_root, args.capture_candidates_sha256, args.lane_b_freeze_root, args.clock)):
+            if (getattr(args, 'lane_a_evidence', None) is not None or args.lane_b_input is not None
+                    or not all((args.candidates_sha256, args.registration_sha256, args.seal_sha256,
+                                args.capture_root, args.capture_candidates_sha256, args.lane_b_freeze_root, args.clock))):
+                raise ValueError('sealed Lane B requires both input roots, all four pins and a clock without development inputs')
+            frozen_protocol = args.lane_b_freeze_root / 'freeze/protocol.json'
+            if (args.protocol.resolve() != frozen_protocol.resolve()
+                    and args.protocol.read_bytes() != frozen_protocol.read_bytes()):
+                raise ValueError('sealed Lane B --protocol must match freeze/protocol.json')
+            from sentinelops.ml.model_benchmark_detector_sealed import run_sealed_detector_stage
+
+            result.update(run_sealed_detector_stage(args.command, args.root, freeze_root=args.lane_b_freeze_root,
+                capture_root=args.capture_root, candidates_sha256=args.candidates_sha256,
+                capture_candidates_sha256=args.capture_candidates_sha256,
+                registration_sha256=args.registration_sha256, seal_sha256=args.seal_sha256,
+                capture_project=args.capture_project, clock=args.clock))
         elif args.command in ('score', 'verify-report') and any(value is not None for value in
-                (args.candidates_sha256, args.registration_sha256, args.seal_sha256)):
+                (args.candidates_sha256, args.registration_sha256, args.seal_sha256,
+                 args.capture_root, args.capture_candidates_sha256, args.lane_b_freeze_root, args.clock)):
             if (args.lane != 'a' or getattr(args, 'lane_a_evidence', None) is not None or args.lane_b_input is not None
+                    or any(value is not None for value in
+                           (args.capture_root, args.capture_candidates_sha256, args.lane_b_freeze_root, args.clock))
                     or not all((args.candidates_sha256, args.registration_sha256, args.seal_sha256))):
                 raise ValueError('sealed scoring requires Lane A and all three pins without development inputs')
             from sentinelops.ml.model_benchmark_forecast_export import write_forecast_artifacts

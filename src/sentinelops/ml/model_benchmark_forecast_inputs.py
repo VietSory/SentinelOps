@@ -172,6 +172,19 @@ def source_topology(run, *, project, capture_commit):
 
 def load_sealed_inputs(root, *, candidates_sha256, registration_sha256, seal_sha256):
     """Replay every registered source only after both freezes and the complete seal pass."""
+    def load_estimators():
+        from sentinelops.ml.model_benchmark_forecast import thresholds_from_freeze
+
+        return {'models': load_frozen_models(root, candidates_sha256=candidates_sha256),
+                'thresholds': thresholds_from_freeze(root, candidates_sha256)}
+
+    return {'schema_version': 'benchmark-forecast-inputs/sealed-v1', **load_sealed_capture(
+        root, candidates_sha256=candidates_sha256, registration_sha256=registration_sha256,
+        seal_sha256=seal_sha256, before_sources=load_estimators)}
+
+
+def load_sealed_capture(root, *, candidates_sha256, registration_sha256, seal_sha256, before_sources=None):
+    """Verify the registered cohort and regenerate its independent request certificates."""
     root = Path(root).resolve()
     frozen = verify_candidate_freeze(root, candidates_sha256)
     registration = json.loads(_ref(root, {'path': 'capture/registration.json', 'sha256': registration_sha256}))
@@ -205,9 +218,7 @@ def load_sealed_inputs(root, *, candidates_sha256, registration_sha256, seal_sha
                                                      'sha256': pin['receipt_sha256']}))
     inventory = verify_capture_inventory(matrix, receipts, matrix_sha256=registration['matrix_sha256'],
                                          candidates_sha256=candidates_sha256)
-    models = load_frozen_models(root, candidates_sha256=candidates_sha256)
-    from sentinelops.ml.model_benchmark_forecast import thresholds_from_freeze
-    thresholds = thresholds_from_freeze(root, candidates_sha256)
+    estimator_inputs = before_sources() if before_sources is not None else {}
     slots = {slot['slot_id']: slot for group in groups for slot in group['slots']}
     paths = {row['slot_id']: root / 'capture/groups' / group_id / 'slots' / row['slot_id'] /
              'runs' / row['run_id'] / 'run.json' for group_id, rows in inventory.items() for row in rows}
@@ -226,7 +237,7 @@ def load_sealed_inputs(root, *, candidates_sha256, registration_sha256, seal_sha
         cases.append({**source, 'slot_id': row['slot_id'], 'kind': slot['kind'],
                       'source_manifest_sha256': row['source_manifest_sha256'], 'raw_refs': row['raw_refs'],
                       'run_path': str(paths[row['slot_id']])})
-    return {'schema_version': 'benchmark-forecast-inputs/sealed-v1', 'candidates_sha256': candidates_sha256,
+    return {'candidates_sha256': candidates_sha256,
             'registration_sha256': registration_sha256, 'seal_sha256': seal_sha256,
             'capture_commit': registration['capture_commit'], 'matrix_sha256': registration['matrix_sha256'],
-            'models': models, 'thresholds': thresholds, 'cases': cases}
+            'cases': cases, **estimator_inputs}
