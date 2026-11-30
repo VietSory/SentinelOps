@@ -173,15 +173,17 @@ Rule `alibaba-proxy-event/v1` (ghim bằng `stable_id` của dict cấu hình):
 - **Tách phạm vi:** mọi nhánh trả `scope='alibaba-proxy-ranking'`, `release='KEEP'`, `activation_allowed=False`, `runtime_parity='NOT_RUN'`, `uses_proxy_positive_labels=True`, `local_gates={'Q-04','Q-05','Q-06'}` mặc định `'NOT_RUN'`. `REPLACE` ở đây chỉ là kết quả xếp hạng Alibaba, tách khỏi gate tuyệt đối Q-04..Q-06 trên holdout local và quyết định release.
 - Bỏ ưu điểm cũ "recall hơn IF" và "pattern ID". Không dùng MTTD (bucket 60 s, Q-06 cần clock arrival-aware) và không dùng mẫu novel (báo `NA`, `insufficient-support`, 6 positive) làm ưu điểm. Báo kèm mọi cặp trong `PAIRS` với CI, số replicate hợp lệ/undefined và mẫu số.
 
-### Trạng thái B-1..B-8 (tính đến 28-11-2026)
+### Trạng thái B-1..B-8 (tính đến 30-11-2026)
+
+Freeze Lane B và xếp hạng Alibaba đã được xác minh. Kết quả Alibaba là **KEEP** (`higher-false-incident-cost`). Release giữ IF `de38fc6b`. Gate local Q-04..Q-06 chờ code chấm capture đã seal được review và merge. [ADR-023](../adr/ADR-023-lane-b-v17-result.md)
 
 | # | Trạng thái hiện tại | Ghi chú |
 | --- | --- | --- |
-| B-1 | **BLOCKED** | Chờ bundle `handoff-lane-b-v17` từ máy A để đo support D1 và fit lại trên clean commit dùng cho freeze v17 |
-| B-2 | Chưa freeze | Giữ nguyên config ADSketch (`window_length=5`, 8 normal, 8 anomalous, `max_fit_windows=512`, seed 42), không tune thêm |
-| B-3 | Đã đo trên fixture | Đường fit benchmark lệch reference tác giả trên fixture synthetic (gán khớp 456/536, lệch bán kính 11,2); mọi report gọi là **"ADSketch, biến thể tìm kiếm giới hạn"** |
-| B-4 | Đã khai báo trước | Report ghi mẫu novel là `NA`, lý do `insufficient-support` (6 positive ở calibration development) |
-| B-5 | Review xong, chờ xác nhận nguồn gốc | Review mã nguồn hỗ trợ kết luận triển khai độc lập theo bài báo, không thấy mã logic sao chép từ `OpsPAI/ADSketch` (`f7bd642c`); cần người triển khai hoặc owner xác nhận lịch sử phát triển trước khi đưa vào image |
-| B-6 | **NOT_RUN** | Chưa có loader và parity runtime cho ADSketch / `adsketch_mad_or`; release giữ `KEEP` |
-| B-7 | **NOT_RUN** | Hai host release rollback lịch sử vắng mặt; cần khôi phục hoặc chốt release thay thế trước khi đổi release |
-| B-8 | **NOT_RUN** | Chưa có cặp Payment image đã ghim, namespace riêng và receipt rehearsal ngày 8–9 / CI đúng SHA |
+| B-1 | **Xong** | Support D1 đạt 494 event eligible trên 377 service. Fit và freeze tại commit sạch `db84210`. F5 = 0,0, budget 17/1.784. Verify freeze trả `ready`. |
+| B-2 | **Xong** | Fit đã freeze giữ cấu hình ADSketch `window_length=5`, 8 normal, 8 anomalous, `max_fit_windows=512`, seed 42. |
+| B-3 | **Xong** | Fixture benchmark khớp reference ở 456/536 gán pattern, lệch bán kính tuyệt đối 11,20480550. Report gọi hàng này là **ADSketch, biến thể tìm kiếm giới hạn**. |
+| B-4 | **Xong** | Report đã verify ghi novel `NA` (`insufficient-support`, 6 positive ở calibration development). |
+| B-5 | Chờ chữ ký | Hồ sơ đã merge (#112). Người triển khai hoặc owner cần ký xác nhận lịch sử phát triển trước khi đưa vào image. [Hồ sơ B-5](../reports/LANE_B_V17_B5_ADSKETCH_PROVENANCE.md) |
+| B-6 | Loader đã merge, parity image thật **NOT_RUN** | #110 có loader kiểm digest và kiểm thử parity tổng hợp. Cần receipt parity từ đúng image phục vụ và fit đã freeze. [Runbook runtime](../runbooks/MODEL_PIPELINE.md) |
+| B-7 | Chờ owner chốt rollback | #111 thêm verify bằng SHA-256 ghim. Cần khôi phục artifact gốc hoặc chốt bản thay thế và xác minh trên máy phục vụ. [Runbook host](../runbooks/HOST_PROCESSES.md) |
+| B-8 | **NOT_RUN** | Runbook đã merge (#113). Image `766dd5f5…` là regression đổi bậc. Cần cặp Payment gradual có provenance được owner duyệt, namespace riêng, receipt rehearsal và CI đúng SHA. [Runbook rehearsal](../runbooks/LANE_B_V17_REHEARSAL.md) |
