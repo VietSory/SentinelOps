@@ -108,7 +108,7 @@ interface RemediationOverride {
 
 export interface LiveVisualBinding {
   incidents: Incident[]; remediations: RemediationProposal[]; services: ServiceHealthOverview[];
-  connected: boolean; selectedId: string; onSelect: (id:string)=>void;
+  connected: boolean; selectedId: string; linkedIncidentId: string | null; onSelect: (id:string)=>void;
   gate: React.ReactNode; header: React.ReactNode; notice: React.ReactNode;
   reviewPanel: React.ReactNode; journal: React.ReactNode;
   trend: {slot:string;incidents:number;latencyMs:number|null}[];
@@ -117,6 +117,10 @@ export interface LiveVisualBinding {
 export default function App({live}: {live?:LiveVisualBinding}) {
   const { locale, setLocale, isEn } = useLocale();
   const [section, setSection] = React.useState<NavSection>('dashboard');
+  const linkedIncidentId = live?.linkedIncidentId;
+  React.useEffect(() => {
+    if (linkedIncidentId) setSection('incident-detail');
+  }, [linkedIncidentId]);
   const [demoIncidentId, setDemoIncidentId] = React.useState('INC-2026-1048');
   const selectedIncidentId = live?.selectedId ?? demoIncidentId;
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);

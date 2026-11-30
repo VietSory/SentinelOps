@@ -9,7 +9,7 @@ import pytest
 
 from sentinelops.notifications import (Dispatcher, Notification, NotificationMetrics, NullNotifier,
                                        RecordingNotifier, SnsNotifier)
-from sentinelops.notifications.events import proposal_notifications, warning_notifications
+from sentinelops.notifications.events import incident_opened_notification, proposal_notifications, warning_notifications
 from sentinelops.remediation.approvals import read_slot
 
 from test_remediation_controller import fixture as controller_fixture, approve
@@ -108,10 +108,29 @@ def test_message_contents_are_bounded_and_safe(tmp_path):
         assert UI in notification.message
         assert not SECRET.search(notification.subject + notification.message)
     warning = next(n for n in values if n.kind == 'early_warning')
-    assert 'payment-service' in warning.subject and 'chưa phải sự cố' in warning.message
+    assert warning.subject == '[SentinelOps] 1/3 Early warning 2026-12-01 17:03 +07: payment-service'
+    assert 'Forecast: payment-service is at risk of breaching its SLO within the next 5 minutes.' in warning.message
+    assert 'This is a forecast, not an incident. No action has been taken.' in warning.message
     assert '+07:00' in warning.message and 'UTC' in warning.message
     pending = next(n for n in values if n.kind == 'proposal_pending')
     assert 'INC-demo' in pending.subject and 'INC-demo' in pending.message
+
+
+def test_all_sns_email_subjects_and_bodies_use_english_copy(tmp_path):
+    started = '2026-12-01T10:03:00Z'
+    dispatcher = Dispatcher(tmp_path / 'notified', RecordingNotifier())
+    warning, = warning_notifications({'payment-service': started}, dispatcher, UI)
+    dispatcher.deliver(warning)
+    cleared, = warning_notifications({'payment-service': None}, dispatcher, UI)
+    opening = incident_opened_notification({
+        'incident_id': 'INC-demo', 'opened_at': started, 'severity': 'low', 'services': [], 'evidence_types': [],
+    }, UI)
+    proposal = view('consumed', final={'phase': 'recovered', 'recorded_at': started})
+    pending, outcome = proposal_notifications([proposal], UI)
+
+    for notification in (warning, cleared, opening, pending, outcome):
+        for content in (notification.subject, notification.message):
+            assert content.replace('—', '').replace('…', '').isascii(), (notification.kind, content)
 
 
 def test_warning_cleared_only_after_a_sent_warning(tmp_path):
@@ -141,7 +160,7 @@ def test_sns_publish_call():
     client = boto3.client('sns', region_name='ap-southeast-1', aws_access_key_id='fixture',
                           aws_secret_access_key='fixture')
     arn = 'arn:aws:sns:ap-southeast-1:000000000000:sentinelops-dev-demo-alerts'
-    notification = Notification('proposal_pending', 'proposal:x', '[SentinelOps] Cần duyệt', 'nội dung')
+    [notification] = proposal_notifications([view('pending')], UI)
     with Stubber(client) as stub:
         stub.add_response('publish', {'MessageId': 'm-1'},
                           {'TopicArn': arn, 'Subject': notification.subject, 'Message': notification.message})

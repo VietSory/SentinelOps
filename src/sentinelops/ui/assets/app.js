@@ -865,7 +865,7 @@ $('#connect-form').addEventListener('submit',async event => {
   await workspace.connect(token);
   if (workspace.state.session && !workspace.state.listError) {
     const query = new URLSearchParams(location.hash.slice(1)), id = query.get('incident'), rev = query.get('revision');
-    if (id && rev && /^[1-9][0-9]*$/.test(rev)) await openIncident(id,Number(rev));
+    if (id && id.length <= 256 && (!rev || /^[1-9][0-9]*$/.test(rev))) await openIncident(id,rev ? Number(rev) : null);
   }
 });
 $('#disconnect').addEventListener('click',() => {
@@ -876,7 +876,10 @@ $('#disconnect').addEventListener('click',() => {
 $('#cognito-login').addEventListener('click',async () => {
   if (!cognito) return;
   $('#cognito-login').disabled = true;
-  try { workspace.disconnect(); location.assign(await cognito.begin()); }
+  try {
+    const id = new URLSearchParams(location.hash.slice(1)).get('incident');
+    workspace.disconnect(); location.assign(await cognito.begin(id));
+  }
   catch { $('#auth-status').textContent = 'Sign-in could not start. Check whether your browser allows session storage and try again.'; $('#cognito-login').disabled = false; }
 });
 $('#refresh').addEventListener('click',refresh);
@@ -918,6 +921,7 @@ async function initializeLogin() {
         workspace.disconnect('Your session expired. Sign in again.');
       });
       await workspace.connect(session.accessToken,{canApprove:session.canApprove});
+      if (session.incidentId && workspace.state.session) await openIncident(session.incidentId);
     }
   } catch {
     $('#auth-status').textContent = 'Sign-in could not complete. Check the configuration or try again.';

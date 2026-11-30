@@ -105,12 +105,15 @@ export class CognitoLogin {
       return JSON.parse(data);
     } finally { clearTimeout(timeout); }
   }
-  async begin() {
+  async begin(incidentId = null) {
     this.clear();
     const random = () => base64url(this.#crypto.getRandomValues(new Uint8Array(32)));
     const transaction = {verifier:random(),state:random(),nonce:random(),created_at:this.#now(),
       client_id:this.#config.client_id,issuer:this.#config.issuer,domain:this.#config.domain,
       redirect_uri:this.#origin + this.#config.callback_path};
+    if (typeof incidentId === 'string' && incidentId.length > 0 && incidentId.length <= 256) {
+      transaction.incidentId = incidentId;
+    }
     const challenge = base64url(await this.#crypto.subtle.digest('SHA-256',new TextEncoder().encode(transaction.verifier)));
     this.#storage.setItem(pkceKey,JSON.stringify(transaction));
     const url = new URL(this.#config.domain + '/oauth2/authorize');
@@ -164,7 +167,9 @@ export class CognitoLogin {
           !access.scope.split(/\s+/).includes(this.#config.read_scope)) throw new Error('invalid access claims');
       const id = await this.#verifyId(tokens.id_token,transaction.nonce);
       if (id.sub !== access.sub) throw new Error('token subjects differ');
+      const incidentId = transaction.incidentId;
       return {accessToken:tokens.access_token,expiresAt:Math.min(access.exp*1000,this.#now()+tokens.expires_in*1000),
+        ...(typeof incidentId === 'string' && incidentId.length > 0 && incidentId.length <= 256 ? {incidentId} : {}),
         canApprove:access.scope.split(/\s+/).includes(this.#config.approval_scope)};
     } catch {
       throw new Error('Cognito sign-in could not complete. Sign in again.');

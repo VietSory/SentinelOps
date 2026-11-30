@@ -129,8 +129,8 @@ def test_warning_subjects_identify_each_episode_and_cleared_is_a_separate_timeli
     assert '2026-12-01 17:03' in first.subject and '2026-12-02 17:03' in second.subject
     dispatcher.deliver(first)
     cleared, = warning_notifications({'payment-service': None}, dispatcher, 'https://ui/')
-    assert 'Hết nguy cơ dự báo' in cleared.subject and '2026-12-01 17:03' in cleared.subject
-    assert 'SLO' in cleared.message and 'độc lập' in cleared.message
+    assert 'Forecast warning cleared' in cleared.subject and '2026-12-01 17:03' in cleared.subject
+    assert 'Forecast warnings and SLO verification follow separate timelines.' in cleared.message
     assert '4/3' not in cleared.subject and '4/4' not in cleared.subject
 
 
@@ -142,13 +142,13 @@ def test_proposal_outcome_share_short_incident_and_recorded_event_clock(tmp_path
     assert '2/3' in pending.subject and '3/3' in outcome.subject
     short = value['incident_id'][:20]
     assert short in pending.subject and short in outcome.subject
-    assert 'Đã hồi phục SLO' in outcome.subject
+    assert 'SLO recovered' in outcome.subject
     assert '2026-12-01 10:20:00 UTC' in outcome.message and '17:20:00' in outcome.message
-    assert 'dự báo' in outcome.message
+    assert 'The forecast warning may clear later.' in outcome.message
     view['final'].pop('recorded_at')
     _, without_clock = proposal_notifications([view], 'https://ui/')
-    assert 'Kết quả được ghi nhận lúc:' not in without_clock.message
+    assert 'Outcome recorded at:' not in without_clock.message
     view['outcome'] = {'phase': 'escalated', 'recorded_at': '2026-12-01T10:21:00Z'}
-    assert 'Kết quả được ghi nhận lúc:' not in proposal_notifications([view], 'https://ui/')[1].message
+    assert 'Outcome recorded at:' not in proposal_notifications([view], 'https://ui/')[1].message
     view['memory_action'] = {'phase': 'recovered', 'updated_at': '2026-12-01T10:20:00Z'}
     assert '2026-12-01 10:20:00 UTC' in proposal_notifications([view], 'https://ui/')[1].message

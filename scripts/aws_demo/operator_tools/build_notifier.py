@@ -14,6 +14,8 @@ from scripts.aws_demo.operator_tools.common import namespace, repo_root, runtime
 
 FILES = {
     'scripts/run_notifier.py': '/opt/sentinelops/scripts/run_notifier.py',
+    'src/sentinelops/notifications/__init__.py':
+        '/opt/venv/lib/python3.11/site-packages/sentinelops/notifications/__init__.py',
     'src/sentinelops/notifications/events.py':
         '/opt/venv/lib/python3.11/site-packages/sentinelops/notifications/events.py',
 }
