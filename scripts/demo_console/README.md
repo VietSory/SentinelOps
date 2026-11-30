@@ -1,6 +1,6 @@
 # Console bơm lỗi cho SentinelOps dev
 
-Với AWS, dùng [bộ lệnh operator](../aws_demo/operator/README.md) để chuẩn bị
+Với AWS, dùng [bộ lệnh operator](../aws_demo/operator_tools/README.md) để chuẩn bị
 runner, nối console và thu receipt gốc từ checkout mới. Credentials và binding
 runtime nằm ngoài repo; các công cụ vận hành dùng chung đã có trong Git.
 

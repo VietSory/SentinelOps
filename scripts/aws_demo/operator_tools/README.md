@@ -62,8 +62,8 @@ the bootstrap and model review in REBUILD.md; do not bypass the preflight.
 ## Prepare and start the console
 
 ```bash
-python -m scripts.aws_demo.operator.prepare_console_runner --name console-demo-runner
-python -m scripts.aws_demo.operator.console_runner gradual --check
+python -m scripts.aws_demo.operator_tools.prepare_console_runner --name console-demo-runner
+python -m scripts.aws_demo.operator_tools.console_runner gradual --check
 ```
 
 Preparation creates an idle runner and mounts the checked-out driver and quiet
@@ -88,7 +88,7 @@ kubectl --kubeconfig "$SENTINELOPS_AWS_RUNTIME/kubeconfig" --context "$SENTINELO
 ```
 
 ```bash
-python -m scripts.aws_demo.operator.start_console --enable-faults
+python -m scripts.aws_demo.operator_tools.start_console --enable-faults
 ```
 
 This starts only the loopback console at `http://127.0.0.1:8765/`. It writes
@@ -118,7 +118,7 @@ that as a completed demo, and never approve an old proposal just to obtain PASS.
 After launch, collect the native result in a new directory:
 
 ```bash
-python -m scripts.aws_demo.operator.collect_round --output "$SENTINELOPS_AWS_RUNTIME/round-evidence"
+python -m scripts.aws_demo.operator_tools.collect_round --output "$SENTINELOPS_AWS_RUNTIME/round-evidence"
 python -m scripts.check_demo_round "$SENTINELOPS_AWS_RUNTIME/round-evidence/round-1.json" --require 1
 ```
 
@@ -129,7 +129,7 @@ explicit `--receipt-dir`; existing local evidence is never overwritten. A failed
 or timed-out driver stays failed. The collector never reconstructs an onset or
 writes an approval. This is one-round evidence, not an L3 claim.
 
-Use `python -m scripts.aws_demo.operator.read_snapshot --output <new-file.json>`
+Use `python -m scripts.aws_demo.operator_tools.read_snapshot --output <new-file.json>`
 for a read-only snapshot of health, approval hashes, dispatches, final states
 and SNS publish receipts. Keep raw snapshots private until reviewed. Inbox
 delivery and visible email chronology still require the operator's own check.
@@ -137,7 +137,7 @@ delivery and visible email chronology still require the operator's own check.
 ## Exact CI and notifier-only rollout
 
 ```bash
-python -m scripts.aws_demo.operator.watch_ci --run-id "$CI_RUN" --source "$SOURCE_SHA"
+python -m scripts.aws_demo.operator_tools.watch_ci --run-id "$CI_RUN" --source "$SOURCE_SHA"
 ```
 
 The watcher stores the exact run's JSON/log/exit in the runtime directory. A
@@ -149,10 +149,10 @@ reviewed account and capture the current controller into the private runtime:
 kubectl --kubeconfig "$SENTINELOPS_AWS_RUNTIME/kubeconfig" --context "$SENTINELOPS_AWS_CONTEXT" \
   -n "$SENTINELOPS_AWS_NAMESPACE" get deployment remediation-controller -o json \
   > "$SENTINELOPS_AWS_RUNTIME/controller-snapshot.json"
-python -m scripts.aws_demo.operator.build_notifier \
+python -m scripts.aws_demo.operator_tools.build_notifier \
   --controller-snapshot "$SENTINELOPS_AWS_RUNTIME/controller-snapshot.json" \
   --account-id "$AWS_ACCOUNT_ID"
-python -m scripts.aws_demo.operator.rollout_notifier --account-id "$AWS_ACCOUNT_ID" --ci-run "$CI_RUN"
+python -m scripts.aws_demo.operator_tools.rollout_notifier --account-id "$AWS_ACCOUNT_ID" --ci-run "$CI_RUN"
 ```
 
 Before rollout, `workers-desired-with-oom.yaml` in the runtime directory must be

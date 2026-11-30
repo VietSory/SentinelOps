@@ -5,14 +5,14 @@ import shlex
 import subprocess
 import sys
 
-from scripts.aws_demo.operator.common import context, namespace, repo_root, runtime_dir
+from scripts.aws_demo.operator_tools.common import context, namespace, repo_root, runtime_dir
 
 
 def wrappers(work, python):
     paths = {}
     for mode in ('abrupt', 'gradual', 'reset', 'oom'):
         module = 'console_oom' if mode == 'oom' else 'console_runner'
-        command = [python, '-B', '-u', '-m', 'scripts.aws_demo.operator.' + module]
+        command = [python, '-B', '-u', '-m', 'scripts.aws_demo.operator_tools.' + module]
         if mode != 'oom':
             command.append(mode)
         path = work / ('console-' + mode + '.sh')

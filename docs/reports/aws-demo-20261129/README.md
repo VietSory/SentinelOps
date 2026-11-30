@@ -26,7 +26,7 @@ prove publication, not mailbox arrival order. Forecast closure and SLO recovery
 are separate events; a forecast can close later than recovery.
 
 The operator tooling now lives in
-[scripts/aws_demo/operator](../../../scripts/aws_demo/operator/README.md). Its
+[scripts/aws_demo/operator_tools](../../../scripts/aws_demo/operator_tools/README.md). Its
 collector reads the gradual script status and checks native originals directly.
 Publishing that fix does not retroactively turn a timed-out run into PASS.
 

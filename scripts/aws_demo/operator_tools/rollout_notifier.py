@@ -12,8 +12,8 @@ import subprocess
 import httpx
 import yaml
 
-from scripts.aws_demo.operator.build_notifier import FILES, ecr_repository
-from scripts.aws_demo.operator.common import kube_args, namespace, repo_root, runtime_dir
+from scripts.aws_demo.operator_tools.build_notifier import FILES, ecr_repository
+from scripts.aws_demo.operator_tools.common import kube_args, namespace, repo_root, runtime_dir
 
 
 def read(command):

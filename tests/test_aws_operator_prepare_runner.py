@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.aws_demo.operator import prepare_console_runner as prepare
+from scripts.aws_demo.operator_tools import prepare_console_runner as prepare
 
 IMAGE = 'registry.invalid/control-plane@sha256:' + 'a' * 64
 RUNTIME = {'health_store_claim': 'health-current', 'known_good_store_claim': 'review-current',

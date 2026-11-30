@@ -12,7 +12,7 @@ import time
 import httpx
 
 from scripts import check_demo_round
-from scripts.aws_demo.operator.common import kube_args, runtime_dir
+from scripts.aws_demo.operator_tools.common import kube_args, runtime_dir
 
 
 def completed(status):

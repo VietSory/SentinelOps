@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.aws_demo.operator import bind_console_nodes as bind
+from scripts.aws_demo.operator_tools import bind_console_nodes as bind
 
 NODES = ['node-a', 'node-b']
 ENDPOINT = 'https://reviewed-cluster.example.invalid'

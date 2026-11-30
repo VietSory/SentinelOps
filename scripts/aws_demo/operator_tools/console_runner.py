@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 
-from scripts.aws_demo.operator.common import kube_args, namespace, runtime_dir
+from scripts.aws_demo.operator_tools.common import kube_args, namespace, runtime_dir
 
 NS = namespace()
 

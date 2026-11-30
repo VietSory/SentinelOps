@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from scripts.aws_demo.oom_controller import POLICY, render_rbac
-from scripts.aws_demo.operator.common import kube_args, runtime_dir
+from scripts.aws_demo.operator_tools.common import kube_args, runtime_dir
 
 ADMIN_POLICY = 'arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy'
 

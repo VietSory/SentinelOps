@@ -8,7 +8,7 @@ import subprocess
 
 import yaml
 
-from scripts.aws_demo.operator.common import kube_args, namespace, repo_root, runtime_dir
+from scripts.aws_demo.operator_tools.common import kube_args, namespace, repo_root, runtime_dir
 from sentinelops.remediation.domain import image_digest
 
 
