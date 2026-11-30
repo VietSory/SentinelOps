@@ -62,7 +62,8 @@ def test_build_derives_exact_repository_and_hashes_from_snapshot(tmp_path):
     plan = build.build_plan(controller(), ACCOUNT, SOURCE, tmp_path)
     assert plan['repository'] == REPOSITORY and plan['region'] == 'eu-west-1'
     assert plan['previous_notifier'] == BASE and plan['tag'].endswith(SOURCE[:12])
-    assert len(plan['hashes']) == 2 and all(len(digest) == 64 for digest in plan['hashes'].values())
+    assert plan['hashes'].keys() == set(build.FILES.values())
+    assert all(len(digest) == 64 for digest in plan['hashes'].values())
     with pytest.raises(ValueError, match='expected account'):
         build.build_plan(controller(), '999999999999', SOURCE, tmp_path)
     with pytest.raises(ValueError):

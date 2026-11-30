@@ -468,17 +468,25 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
                           'limits': {'cpu': '500m', 'memory': '512Mi'}}}]
     if notifier is not None:
         # Reads proposals (read-only) and records sent emails under its own subPath. SNS
-        # credentials come from EKS Pod Identity (alerts_publisher role), never a Secret.
+        # credentials come from EKS Pod Identity. Incident reads use the existing SELECT-only login.
+        incident_env, incident_mounts = [], []
+        if notifier['topic_arn']:
+            incident_env = [
+                {'name': 'PGSSLROOTCERT', 'value': '/etc/sentinelops/tls/ca-bundle.crt'},
+                {'name': 'SENTINELOPS_ACTION_READ_DATABASE_URL', 'valueFrom': {'secretKeyRef': {
+                    'name': 'remediation-read', 'key': 'action-read-database-url', 'optional': True}}},
+            ]
+            incident_mounts = [{'name': 'database-ca', 'mountPath': '/etc/sentinelops/tls', 'readOnly': True}]
         ui = ui + [{'name': 'notifier', 'image': image, 'imagePullPolicy': 'IfNotPresent',
             'command': ['python', 'scripts/run_notifier.py'],
             'args': ['--store', '/artifacts/remediation', '--notifier-store', '/notifier',
                      '--ui-url', notifier['ui_url'], '--metrics-otlp-endpoint', notifier['otlp']]
                     + (['--topic-arn', notifier['topic_arn']] if notifier['topic_arn'] else []),
-            'env': [{'name': 'AWS_REGION', 'value': 'ap-southeast-1'}],
+            'env': [{'name': 'AWS_REGION', 'value': 'ap-southeast-1'}] + incident_env,
             'securityContext': dict(hardening),
             'volumeMounts': [{'name': 'tmp', 'mountPath': '/tmp'},
                 {'name': 'remediation-artifacts', 'mountPath': '/artifacts/remediation', 'readOnly': True},
-                {'name': 'remediation-artifacts', 'mountPath': '/notifier', 'subPath': 'notifier'}],
+                {'name': 'remediation-artifacts', 'mountPath': '/notifier', 'subPath': 'notifier'}] + incident_mounts,
             'resources': {'requests': {'cpu': '20m', 'memory': '96Mi'},
                           'limits': {'cpu': '200m', 'memory': '256Mi'}}}]
     return [

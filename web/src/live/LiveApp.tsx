@@ -123,6 +123,7 @@ export default function LiveApp() {
   const {locale,setLocale,isEn}=useLocale();
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
   const [error,setError]=React.useState('');
+  const [linkedIncidentId,setLinkedIncidentId]=React.useState<string|null>(null);
   const [loadedRows,setLoadedRows]=React.useState<Row[]>([]);
   const [feedReady,setFeedReady]=React.useState(false);
   const [feedUpdatedAt,setFeedUpdatedAt]=React.useState<string|null>(null);
@@ -161,7 +162,7 @@ export default function LiveApp() {
     lastDrainedRowsRef.current=null;
     client.current=null; login.current?.clear();engine.current?.disconnect();
     setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
-    setAllProposals(null);
+    setAllProposals(null);setLinkedIncidentId(null);
     actionFeedRef.current={};setProposalActions([]);
   },[]);
   React.useEffect(()=>{
@@ -184,7 +185,8 @@ export default function LiveApp() {
           login.current=new api.CognitoLogin(config);
           if(callback){
             const session=await login.current.complete(callback);if(disposed)return;
-            await engine.current.connect(session.accessToken,{canApprove:session.canApprove});
+            setLinkedIncidentId(session.incidentId??null);
+            await engine.current.connect(session.accessToken,{canApprove:session.canApprove,incidentId:session.incidentId});
             login.current.expireAt(session.expiresAt,disconnect);
           }
         }else if(callback)throw new Error('Invalid sign-in callback');
@@ -582,7 +584,12 @@ export default function LiveApp() {
     }
     return [...latest.values()];
   },[proposalActions,state.actions]);
-  const data=React.useMemo(()=>dataset(loadedRows,contexts,overview,traces,proposals,actions,isEn,explanations),[loadedRows,contexts,overview,traces,proposals,actions,isEn,explanations]);
+  const data=React.useMemo(()=>{
+    const rows=detail && !loadedRows.some(row=>row.incident_id===detail.incident_id)
+      ? [...loadedRows,{...detail.payload,revision:detail.revision}]
+      : loadedRows;
+    return dataset(rows,contexts,overview,traces,proposals,actions,isEn,explanations);
+  },[loadedRows,detail,contexts,overview,traces,proposals,actions,isEn,explanations]);
   const selectedExplanation=selectedId&&revision?explanations[explanationKey(selectedId,revision)]:undefined;
   const select=React.useCallback((id:string)=>{
     const wsState=engine.current?.state;
@@ -590,7 +597,9 @@ export default function LiveApp() {
     const staleDetail=Boolean(latest && wsState?.detail && wsState.detail.revision<latest.revision);
     if(wsState?.selected!==id||!wsState?.detail||staleDetail)void engine.current?.select(id);
   },[]);
-  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2><p className="text-sm text-slate-500">{tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={async()=>{try{setLocale(locale);window.location.assign(await login.current.begin());}catch(e:any){setError(e.message);}}}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await engine.current.connect(value);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a></Card>;
+  const incidentFromLink=new URLSearchParams(window.location.hash.slice(1)).get('incident');
+  const requestedIncidentId=incidentFromLink && incidentFromLink.length<=256 ? incidentFromLink : null;
+  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2><p className="text-sm text-slate-500">{tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={async()=>{try{setLocale(locale);window.location.assign(await login.current.begin(requestedIncidentId));}catch(e:any){setError(e.message);}}}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';setLinkedIncidentId(requestedIncidentId);await engine.current.connect(value,{incidentId:requestedIncidentId});}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a></Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodes&&leadOnset?warningLead(episodes.values,leadOnset):null;
@@ -599,7 +608,7 @@ export default function LiveApp() {
   const steps=state.detail&&lead!==null?incidentTimeline({warning:new Date(Date.parse(leadOnset as string)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:leadOnset??null,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
   const notices=<div className="space-y-3 mb-5"><RiskBanner cards={riskCards(risk)} isEn={isEn}/>{state.detail&&<WarningLead lead={lead} steps={steps} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
-  return <App live={{...data,connected:state.session,selectedId:state.selected||'',onSelect:select,gate,
+  return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true)}}/>;

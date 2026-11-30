@@ -75,7 +75,20 @@ def test_notifier_sidecar_reads_controller_store_and_writes_only_its_subpath():
                for m, v in writable_mounts)
     assert any(m.get('subPath') == 'notifier' for m, _ in writable_mounts)
     assert any(m['mountPath'] == '/artifacts/remediation' and not writable(m, v) for m, v in mounts(spec, notifier))
-    assert not any('secretKeyRef' in str(e) for e in notifier.get('env', []))
+    env = {item['name']: item for item in notifier['env']}
+    assert env['PGSSLROOTCERT']['value'] == '/etc/sentinelops/tls/ca-bundle.crt'
+    assert [item for item in env.values() if 'valueFrom' in item] == [{
+        'name': 'SENTINELOPS_ACTION_READ_DATABASE_URL', 'valueFrom': {'secretKeyRef': {
+            'name': 'remediation-read', 'key': 'action-read-database-url', 'optional': True}}}]
+    assert any(m['name'] == 'database-ca' and m.get('readOnly') for m, _ in mounts(spec, notifier))
+
+
+def test_notifier_without_sns_does_not_mount_incident_credentials_or_ca():
+    notifier = container(pod(render(alerts_topic_arn=None), 'remediation-controller'), 'notifier')
+    assert '--topic-arn' not in notifier['args']
+    assert {'PGSSLROOTCERT', 'SENTINELOPS_ACTION_READ_DATABASE_URL'}.isdisjoint(
+        item['name'] for item in notifier['env'])
+    assert all(mount['name'] != 'database-ca' for mount in notifier['volumeMounts'])
 
 
 def test_sidecars_are_opt_in_and_validated():

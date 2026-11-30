@@ -37,9 +37,10 @@ export class Workspace {
       failure(error instanceof ApiFailure ? error : new ApiFailure(0,'invalid_response'));
     } finally { if (current()) { this.#tasks.delete(key); end(); this.emit(); } }
   }
-  async connect(token, {canApprove = true} = {}) {
+  async connect(token, {canApprove = true, incidentId = null} = {}) {
     this.disconnect(); this.#client = this.#factory(token); this.state.session = true; this.state.canApprove = canApprove; this.emit();
-    await Promise.all([this.loadList(),this.checkReadiness()]);
+    const opening = incidentId ? this.select(incidentId) : null;
+    await Promise.all([this.loadList(),this.checkReadiness(),opening]);
   }
   disconnect(notice = null) {
     for (const key of [...this.#tasks.keys()]) this.#cancel(key);

@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timezone
 
 logger = logging.getLogger('sentinelops-notifier')
-KINDS = ('early_warning', 'warning_cleared', 'proposal_pending', 'outcome')
+KINDS = ('early_warning', 'warning_cleared', 'incident_opened', 'proposal_pending', 'outcome')
 TOPIC_ARN = re.compile(r'arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}')
 MAX_ATTEMPTS = 10
 

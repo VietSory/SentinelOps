@@ -36,8 +36,8 @@ function fixture({mutateId = () => {}, mutateTokens = () => {}, readOnly = false
     mutateTokens(tokens); return Response.json(tokens);
   };
   const login = new CognitoLogin(config,{storage,crypto:webcrypto,fetcher,origin,now:() => now});
-  return {login,storage,values,calls,async begin() {
-    const url = new URL(await login.begin()); transaction = JSON.parse([...values.values()][0]);
+  return {login,storage,values,calls,async begin(incidentId) {
+    const url = new URL(await login.begin(incidentId)); transaction = JSON.parse([...values.values()][0]);
     return {url,transaction,callback:origin+'/ui/callback?code=PRIVATE-CODE&state='+transaction.state};
   }};
 }
@@ -81,6 +81,23 @@ test('read-only access stays readable and cannot dispatch a UI decision',async (
   await workspace.connect(session.accessToken,{canApprove:false});
   workspace.state.proposals=[{proposal:{proposal_id:'a'.repeat(64),expires_at:'2099-01-01T00:00:00Z'},status:'pending'}];
   await workspace.decideProposal('a'.repeat(64),'approve','reviewed'); assert.equal(sent,0);
+});
+
+test('an email link opens the current incident after sign-in even when it is outside the first list page',async () => {
+  const incidentId = 'INC-without-proposal';
+  const f = fixture({readOnly:true}), {url,callback} = await f.begin(incidentId);
+  assert.equal(url.href.includes(incidentId),false);
+  const session = await f.login.complete(callback);
+  assert.equal(session.incidentId,incidentId);
+  const workspace = new Workspace(() => {},() => ({list:async () => ({items:[],next_cursor:null}),
+    readiness:async () => ({}),context:async (id,revision) => {
+      assert.equal(id,incidentId); assert.equal(revision,null);
+      return {incident_id:id,revision:2};
+    }}));
+  await workspace.connect(session.accessToken,{canApprove:session.canApprove,incidentId:session.incidentId});
+  assert.equal(workspace.state.selected,incidentId);
+  assert.equal(workspace.state.detail.revision,2);
+  assert.equal(workspace.state.canApprove,false);
 });
 
 test('state, duplicate parameters, provider denial and expired/config-swapped transactions fail before token exchange',async () => {
