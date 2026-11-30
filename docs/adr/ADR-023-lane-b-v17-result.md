@@ -86,22 +86,36 @@ Oracle D1 dùng cùng họ nhãn 2,0×, tạo lợi thế cấu trúc cho model 
 
 1. **KEEP Isolation Forest trong xếp hạng Alibaba** (`higher-false-incident-cost`). Cặp chính qua điều kiện support, coverage, bootstrap và biên F1 không kém hơn. Nhánh 6 trả `KEEP` vì combo có rate cao hơn IF theo điểm ước lượng, 51 so với 50 false incident trên cùng 820,1 giờ-service khỏe có score. Δ event F1 có CI 95% [+0,241606 đến +0,361619]. Δ rate có CI 95% [−0,018269 đến +0,020647], chứa 0. Hai khoảng này được báo kèm kết quả gate theo thứ tự đã khóa.
 2. **Giữ release `de38fc6b`**. Report ghi `scope = alibaba-proxy-ranking`, `release = KEEP`, `activation_allowed = false`, `runtime_parity = NOT_RUN` và `uses_proxy_positive_labels = true`.
+3. **Gate local không đổi quyết định release.** Kết quả capture đã seal ở dưới cho thấy cả bốn model đều FAIL Q-04; IF cũng FAIL Q-05 so với MAD. Q-06 arrival-aware của IF INCONCLUSIVE vì không match event nào. Các trạng thái PASS Q-06 của ba hàng còn lại chỉ dựa trên 4/24 event được match mỗi hàng, không chứng minh đường pipeline vận hành đạt gate.
 
 ## Gate local Q-04..Q-06
 
-**PENDING — chờ code chấm capture đã seal (branch `feat/lane-b-v17-sealed-score`) được review và merge**. Report Alibaba ghi cả ba gate local là `NOT_RUN`. Ngưỡng theo [runbook](../delivery/MODEL_BENCHMARK_RUNBOOK.md) và [hợp đồng gate](../architecture/CONSTRAINTS_AND_GATES.md).
+Report `sealed-local-latency-holdout` chấm phạm vi **S1/S3** trên 24 event eligible, 8 event bị loại; 2.124 window eligible, 2.084 window cùng có score và 204 phút-service khỏe cùng có score. Hai clock dùng cùng ledger event và kết quả phân loại; arrival-aware đưa thêm thời gian nguồn đến vào MTTD. Nguồn: `summary.json`, `detector.csv`, `manifest.json` dưới `D:/year4/AI4life/bench/lane-b-v17-sealed-report/report/b/sealed-local-latency-holdout/{replay,arrival-aware}/`; SHA-256 manifest lần lượt `72d5936f7459aa3397c777a9cf808343571c08a4030751be1ab6ec60c9bb7c1a` và `f7e252522cfe2b5778d0a83c8c9cf41a4f2de1a8f738150b07e4a6fbd7783993` (danh sách hash ở `run-log/report-sha256.txt`). Scorer `d495a72248aef4475cee6e85f02e24f0fff4a41c`, Docker Python 3.12.16; pin freeze candidates `b250bd1f…`, capture candidates `72edc9d5…`, registration `5070c24a…`, seal `302ab168…`. Ngưỡng theo [runbook](../delivery/MODEL_BENCHMARK_RUNBOOK.md) và [hợp đồng gate](../architecture/CONSTRAINTS_AND_GATES.md).
 
-| Gate | Số đo cần điền và tiêu chí | Kết quả | Trạng thái gate |
-| --- | --- | --- | --- |
-| Q-04 | Theo phạm vi lỗi đã đo, ghi TP/FP/FN và mẫu số, recall ≥0,85, precision ≥0,80, ≤1 false incident/giờ-service khỏe, coverage | | |
-| Q-05 | Event F1 của IF và MAD ở cùng split, feature, persistence và budget cảnh báo sai, Δ F1 IF − MAD và CI. IF phải có event F1 ≥ MAD | | |
-| Q-06 | MTTD p50/p90 từ onset đến emission (p90 ≤300 s), clock arrival-aware/live gồm source lag, số event có match và số miss, nguồn trigger của detector và pipeline gộp | | |
+| Clock | Model | TP/FP/FN | Precision | Recall | Event F1 | False incident / giờ-service khỏe có score (số incident / giờ) | MTTD p50/p90 (s) | Miss | Q-04 | Q-06 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| replay | Isolation Forest (`isolation_forest`) | 0/53/24 | 0 | 0 | 0 | 15,588235 (53 / 3,4) | NA/NA | 24 | FAIL | NOT_RUN |
+| replay | Median/MAD (`median_mad`) | 4/50/20 | 0,074074 | 0,166667 | 0,102564 | 14,705882 (50 / 3,4) | 120/120 | 20 | FAIL | NOT_RUN |
+| replay | ADSketch, biến thể tìm kiếm giới hạn (`adsketch`) | 4/51/20 | 0,072727 | 0,166667 | 0,101266 | 15,000000 (51 / 3,4) | 120/120 | 20 | FAIL | NOT_RUN |
+| replay | ADSketch + MAD (`adsketch_mad_or`) | 4/50/20 | 0,074074 | 0,166667 | 0,102564 | 14,705882 (50 / 3,4) | 120/120 | 20 | FAIL | NOT_RUN |
+| arrival-aware | Isolation Forest (`isolation_forest`) | 0/53/24 | 0 | 0 | 0 | 15,588235 (53 / 3,4) | NA/NA | 24 | FAIL | INCONCLUSIVE |
+| arrival-aware | Median/MAD (`median_mad`) | 4/50/20 | 0,074074 | 0,166667 | 0,102564 | 14,705882 (50 / 3,4) | 150,087761/150,087809 | 20 | FAIL | PASS |
+| arrival-aware | ADSketch, biến thể tìm kiếm giới hạn (`adsketch`) | 4/51/20 | 0,072727 | 0,166667 | 0,101266 | 15,000000 (51 / 3,4) | 150,087761/150,087809 | 20 | FAIL | PASS |
+| arrival-aware | ADSketch + MAD (`adsketch_mad_or`) | 4/50/20 | 0,074074 | 0,166667 | 0,102564 | 14,705882 (50 / 3,4) | 150,087761/150,087809 | 20 | FAIL | PASS |
+
+`local_gates` giống nhau ở hai clock đối với Q-04/Q-05:
+
+- **Q-04 FAIL** cho IF (và trường `q04_status` của cả bốn hàng đều FAIL): ngưỡng recall ≥0,85, precision ≥0,80 và false incident ≤1/giờ-service khỏe có score. IF có TP/FP/FN = 0/53/24, precision 0, recall 0, 53 false incident / 3,4 giờ = 15,588235. Ba model còn lại cũng không đạt các ngưỡng. `local_gates['Q-04']` ghi `model = isolation_forest`, `status = FAIL`.
+- **Q-05 FAIL:** IF F1 = 0 so với MAD = 0,102564; Δ F1 IF − MAD = −0,102564, CI 95% [−0,269663; 0] với 1.000 replicate hợp lệ, 0 undefined, mẫu số F1 IF/MAD = 77/78. Budget calibration 0,01. `pair_coverage` IF–MAD = 1,0: 204/204 phút khỏe và 24/24 event eligible cùng có score. Trường `reason = null` và `missing_reason = null` trong CI; thất bại do F1 của IF thấp hơn MAD, không phải do thiếu coverage.
+- **Q-06:** `local_gates['Q-06']` áp cho IF: replay `NOT_RUN`, arrival-aware `INCONCLUSIVE`; 24 event eligible, 0 match, 24 miss, p90 `null` so với ngưỡng ≤300 s. Ba model còn lại có `q06_status = PASS` trên arrival-aware với 4 match và 20 miss mỗi model, p90 = 150,087809 s. `mttd_scope = matched-within-300s-conditional`: p90 chỉ tính event match trong cửa sổ 300 s, nên bị chặn bởi chính cửa sổ đó; miss được đếm riêng. Phép đo chỉ xét detector offline, chưa đo pipeline vận hành gộp và nguồn trigger của nó. Vì thế PASS này có điều kiện và không bù cho Q-04 FAIL. Replay không phải clock hợp lệ để quyết định Q-06 dù có MTTD trong bảng.
+
+Lần chạy thử Python 3.11 bị từ chối **trước khi chấm**: replay nguồn tái tạo normalization manifest `7dad7d1b…` thay vì `80f89dad…`, do `p95_latency_ms_mean_5m` khác ở bit cuối (6.2966810966810955 so với 6.296681096681096); Python 3.12 đã đổi thuật toán `sum()` số thực. Capture và Lane A chấm bằng Python 3.12.3, nên lần chấm Lane B dùng Python 3.12.16. PR #116 (overlay trong bộ nhớ) xuất phát từ chẩn đoán ban đầu sai rằng thiếu file; thay đổi đó vô hại vì kiểm normalization manifest vẫn bắt lỗi, nhưng không giải thích sai khác Python. Kết quả local giữ `release = KEEP` với baseline `de38fc6b`, `activation_allowed = false` và `runtime_parity = NOT_RUN`.
 
 ## Trạng thái B-1..B-8
 
 | # | Trạng thái | Bằng chứng hoặc việc còn mở |
 | --- | --- | --- |
-| B-1 | **Xong** | Support D1 đạt 494 event eligible trên 377 service. Fit sạch tại `db84210`, F5 = 0,0, budget 17/1.784. Verify freeze trả `ready`. |
+| B-1 | **Xong** | Support D1 đạt 494 event eligible trên 377 service. Fit sạch tại `db84210`, F5 = 0,0, budget 17/1.784. Verify freeze trả `ready`. Gate local trên capture seal đã chấm riêng: 24 event eligible S1/S3; Q-04 FAIL cả bốn model. |
 | B-2 | **Xong** | Fit đã freeze với `window_length=5`, 8 pattern normal, 8 anomalous, `max_fit_windows=512`, seed 42. |
 | B-3 | **Xong** | Fixture benchmark khớp 456/536 gán pattern với reference, lệch bán kính tuyệt đối 11,20480550. Bảng dùng tên **ADSketch, biến thể tìm kiếm giới hạn** theo ADR-021. |
 | B-4 | **Xong** | Report đã verify ghi novel `NA` (`insufficient-support`). |
