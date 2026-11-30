@@ -23,8 +23,8 @@ def checked(path, digest):
 
 
 def read_graph(archives, *, role='train'):
-    if role not in ('train', 'calibration'):
-        raise ValueError('only train or calibration graph sources are supported')
+    if role not in ('train', 'calibration', 'evaluation'):
+        raise ValueError('only train, calibration or evaluation graph sources are supported')
     graph = defaultdict(set)
     receipts = {}
     selected = {}

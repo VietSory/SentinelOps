@@ -56,5 +56,7 @@ def test_calibration_graph_keeps_direction_and_excludes_cross_split_edges(tmp_pa
     Path(str(path) + '.sha256').write_text(sha256(path.read_bytes()).hexdigest())
     graph, _ = read_graph([path], role='calibration')
     assert graph == {0: {(left, right)}, 1: set(), 2: set()}
-    with pytest.raises(ValueError, match='only train or calibration'):
-        read_graph([path], role='evaluation')
+    evaluation, _ = read_graph([path], role='evaluation')
+    assert evaluation == {0: set(), 1: set(), 2: set()}
+    with pytest.raises(ValueError, match='only train, calibration or evaluation'):
+        read_graph([path], role='holdout')

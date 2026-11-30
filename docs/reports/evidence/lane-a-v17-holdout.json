@@ -1,0 +1,157 @@
+{
+  "activation_allowed": false,
+  "alibaba_evaluation": {
+    "bootstrap": {
+      "ltfp_graph_minus_ltfp_self_only": {
+        "average_precision": {
+          "lower": -0.022137826160807072,
+          "replicates": 1000,
+          "upper": -0.001581901578161704
+        },
+        "recall": {
+          "lower": -0.10448471926083866,
+          "replicates": 1000,
+          "upper": 0.03126240079365078
+        }
+      },
+      "ltfp_graph_minus_xgboost": {
+        "average_precision": {
+          "lower": 0.002809252583547596,
+          "replicates": 1000,
+          "upper": 0.0370104427570179
+        },
+        "recall": {
+          "lower": 0.03369850187265917,
+          "replicates": 1000,
+          "upper": 0.18181818181818182
+        }
+      },
+      "ltfp_self_only_minus_xgboost": {
+        "average_precision": {
+          "lower": 0.005148221933422156,
+          "replicates": 1000,
+          "upper": 0.055250317411635747
+        },
+        "recall": {
+          "lower": 0.01886792452830191,
+          "replicates": 1000,
+          "upper": 0.2686710677382319
+        }
+      }
+    },
+    "common_windows": 55901,
+    "file": "alibaba-evaluation/ranking.json",
+    "models": {
+      "ltfp_graph": {
+        "average_precision": 0.01834871926859189,
+        "negative_flag_fraction": 0.014801541080548338,
+        "recall": 0.22916666666666666,
+        "threshold": 0.6123001575469971
+      },
+      "ltfp_self_only": {
+        "average_precision": 0.025908949627131878,
+        "negative_flag_fraction": 0.011504345488755488,
+        "recall": 0.2604166666666667,
+        "threshold": 0.787137508392334
+      },
+      "slope": {
+        "average_precision": 0.006301778802748429,
+        "negative_flag_fraction": 0.12491712212167369,
+        "recall": 0.1875,
+        "threshold": 0.05
+      },
+      "xgboost": {
+        "average_precision": 0.005575766136197199,
+        "negative_flag_fraction": 0.010841322462144969,
+        "recall": 0.125,
+        "threshold": 0.8543160557746887
+      }
+    },
+    "neighbor_positives": 0,
+    "positive_services": 21,
+    "positives": 96,
+    "sha256": "5ab232e918805358da10a9bd92f6c4b9157ff743abacf96e6bd2fb38f37f494c"
+  },
+  "decision": {
+    "benchmark": "KEEP",
+    "q07": "FAIL",
+    "reason": "q07-failed",
+    "release": "KEEP"
+  },
+  "holdout": {
+    "abrupt_events": 4,
+    "delta_recall_ltfp_graph_minus_xgboost_ci95": {
+      "lower": 0.0,
+      "missing_reason": null,
+      "undefined_replicates": 0,
+      "upper": 0.0,
+      "valid_replicates": 1000
+    },
+    "files": {
+      "report/forecast-manifest.json": "bd989f9d2f09b5d14193d94f2e0043477ac796d7e97aabb0273c6e762a7f660d",
+      "report/forecast.csv": "ab63f1c281eaa9b3b79d1fa72c7cddec6d948a02eb2401a1cc489565c7435328",
+      "report/forecast.json": "023c9227fd4203455d3d88f62fa647a313a1f5136867bb0d97aaebaf86712851",
+      "score/a/events.parquet": "506209efed7b1f159e01241f34c302b51e625c4b944c11c87ec9c2f2e8748e9f",
+      "score/a/matches.parquet": "7ab6f3a63b20c0a0242c34197d7f5a962523dbf49e1a83558e4580360041632a",
+      "score/a/predictions.parquet": "8f879aff13881ff49587d18f004a891a064ce3c412cbff3f9556c37a9c9559fe"
+    },
+    "gradual_events": 20,
+    "groups": 5,
+    "models": {
+      "ltfp_graph": {
+        "average_precision": 0.5505570873853375,
+        "no_breach_runs": 10,
+        "no_breach_warned_runs": 10,
+        "recall_ge60": 0.0
+      },
+      "ltfp_self_only": {
+        "average_precision": 0.24104912479812968,
+        "no_breach_runs": 10,
+        "no_breach_warned_runs": 10,
+        "recall_ge60": 0.05
+      },
+      "slope": {
+        "average_precision": 0.38568016009033546,
+        "no_breach_runs": 10,
+        "no_breach_warned_runs": 10,
+        "recall_ge60": 0.0
+      },
+      "xgboost": {
+        "average_precision": 0.8641772151898734,
+        "no_breach_runs": 10,
+        "no_breach_warned_runs": 10,
+        "recall_ge60": 0.0
+      }
+    },
+    "runs": 35
+  },
+  "limitations": [
+    "Post-hoc diagnostic (alerts starting before the 300 s window) does not change the frozen H03 gate.",
+    "Alibaba ranking uses a relative-latency proxy label, not the local oracle.",
+    "WSL wall clock stepped about every 32 s during capture; one backward step (-0.696 s) occurred without failing a slot."
+  ],
+  "pins": {
+    "candidates_sha256": "72edc9d5f76aed0a8c3dcdb0eaf699c50ef42b52c3037c401241ee9faf592e1f",
+    "capture_commit": "374da5b0152e36422750f0b9294c0b29cc66bb31",
+    "protocol_file_sha256": "70ac0da31a837be4d5b4a842b6006c7b5e9b153fc4419ccd12bdb7379e4f867b",
+    "ranking_commit": "e8641c9",
+    "registration_sha256": "5070c24a6dadd01d6e660ff26e6ed0fa874b917518a63657095dcb2b0ea57e0d",
+    "scoring_commit": "374da5b0152e36422750f0b9294c0b29cc66bb31",
+    "seal_sha256": "302ab168910d219e2f82edde7ac99397c59efe5508e6c4633fe6e480f026bbad"
+  },
+  "schema_version": "lane-a-v17-holdout-evidence/v1",
+  "scope": "sealed-local-latency-holdout-and-alibaba-evaluation-ranking",
+  "verify_report": {
+    "completed_at": "2026-11-29T20:26:52Z",
+    "q07_status": "FAIL",
+    "row_counts": {
+      "events": 24,
+      "forecast_rows": 4,
+      "matches": 305,
+      "predictions": 8496
+    },
+    "runs": 35,
+    "status": "ready",
+    "verified": true
+  }
+}

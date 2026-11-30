@@ -2,6 +2,8 @@
 
 > Cập nhật 27-11-2026: tiêu chí non-inferiority và việc cần làm trước freeze v17 nằm trong [kế hoạch v17](MODEL_BENCHMARK_V17_PLAN.md).
 
+> Cập nhật 30-11-2026: holdout Lane A v17 đã chấm xong. Registration `5070c24a…` (commit `374da5b`) thu đủ 35/35 slot, seal `302ab168…`. Q-07 **FAIL**: không model nào đạt recall ≥0,70 ở lead ≥60 s theo luật H03. Quyết định đề xuất là **KEEP XGBoost** `de38fc6b` và không thay bằng LTFP. Trên split evaluation Alibaba, LTFP xếp trên XGBoost theo nhãn proxy, còn tác dụng graph là NA. Số liệu và chẩn đoán nằm trong [ADR-021](../adr/ADR-021-lane-a-v17-holdout.md) và [evidence](../reports/evidence/lane-a-v17-holdout.json).
+
 > Cập nhật 28-11-2026: Lane A v17 đã freeze riêng (protocol `70ac0da3…`, candidates `72edc9d5…`). Capture holdout đã hỏng hai lần và chưa có kết quả holdout:
 >
 > - Registration `5a2d7629…`: máy vào sleep lúc khoảng 18:00 ngày 27-11 khi slot đầu đang warmup.
