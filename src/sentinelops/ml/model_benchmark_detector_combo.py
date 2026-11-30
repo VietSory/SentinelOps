@@ -52,7 +52,7 @@ def append_combo_predictions(predictions, operating_point):
     if operating_point.get('status') != 'ready' or operating_point.get('threshold') != 1.0:
         raise ValueError('combo predictions require a ready operating point fixed at 1.0')
     thresholds = operating_point['thresholds']
-    _component_thresholds(thresholds)
+    _, ads_threshold = _component_thresholds(thresholds)
     rows, grouped = list(predictions), {}
     for row in rows:
         key = tuple(row[field] for field in KEY_FIELDS)
@@ -64,7 +64,8 @@ def append_combo_predictions(predictions, operating_point):
     for components in grouped.values():
         mad, ads = (components.get(model, {}).get('score') for model in _COMPONENTS)
         score = combo_score(mad, ads, thresholds)
-        availability = COMPONENT_AVAILABILITIES[int(mad is not None) + 2 * int(ads is not None)]
+        ads_available = ads_threshold is not None and ads is not None
+        availability = COMPONENT_AVAILABILITIES[int(mad is not None) + 2 * int(ads_available)]
         template = next(iter(components.values()))
         reasons = {row.get('reason') for row in components.values()}
         unavailable = next(iter(reasons)) if len(reasons) == 1 else None

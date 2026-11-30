@@ -303,7 +303,7 @@ def test_stage_frozen_combo_scores_replay_and_report_bytes(tmp_path, monkeypatch
     by_key = {(row['bucket_end'], row['model_id']): row for row in predictions}
     combo = [row for row in predictions if row['model_id'] == COMBO_MODEL]
     assert len(combo) == len(windows)
-    assert {row['component_availability'] for row in combo} == {'both', 'none'}
+    assert {row['component_availability'] for row in combo} == {'median_mad_only', 'none'}
     assert all(row['component_availability'] is None for row in predictions if row['model_id'] != COMBO_MODEL)
     differs_from_solo = False
     for row in combo:

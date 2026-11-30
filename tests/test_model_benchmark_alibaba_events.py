@@ -46,8 +46,8 @@ def _key(row):
     ({330: 1}, (), [(330, 330, None)]),
     ({330: 1, 331: 1, 336: 1}, (), [(330, 336, None)]),
     ({330: 1, 336: 1}, (), [(330, 330, None), (336, 336, None)]),
-    ({330: 1, 332: None, 335: 1}, (), [(330, 330, None), (335, 335, 'unknown-pre-onset-history')]),
-    ({330: 1, 335: 1}, (332,), [(330, 330, None), (335, 335, 'unknown-pre-onset-history')]),
+    ({330: 1, 332: None, 335: 1}, (), [(330, 330, None), (335, 335, 'insufficient-pre-onset-history')]),
+    ({330: 1, 335: 1}, (332,), [(330, 330, None), (335, 335, 'insufficient-pre-onset-history')]),
     ({328: 1}, (), [(328, 328, 'insufficient-pre-onset-history')]),
     ({325: None, 329: 1}, (), [(329, 329, 'unknown-pre-onset-history')]),
     ({347: 1}, (), [(347, 347, None)]),
@@ -256,6 +256,27 @@ def test_ineligible_reason_precedence_and_history_are_per_service():
     assert project_alibaba_proxy_events(windows)[0][0]['reason'] == 'unknown-pre-onset-history'
     windows = [*_windows({}, start=259), *_windows({329: 1}, service=EVALUATION_SERVICES[1], start=325)]
     assert project_alibaba_proxy_events(windows)[0][0]['reason'] == 'insufficient-pre-onset-history'
+
+
+def test_projection_prefers_positive_pre_onset_history_to_unknown(tmp_path):
+    windows = _windows({}, start=259)
+    for row in windows:
+        minute = row['relative_minute']
+        if 272 <= minute <= 301 or minute == 331:
+            row['value'] = 0.0
+        elif minute in (330, 333):
+            row['value'] = 30.0
+    descriptor, _ = _descriptor(tmp_path, windows)
+    output = tmp_path / 'output'
+    receipt = run(tmp_path, descriptor=descriptor, output=output)
+    projected = parquet.read_table(output / 'windows.parquet').to_pylist()
+    assert [row['y'] for row in projected if 328 <= row['relative_minute'] <= 333] == [0, 0, 1, 0, None, 1]
+    events = parquet.read_table(output / 'events.parquet').to_pylist()
+    assert [(event['onset_at'], event['eligible'], event['reason']) for event in events] == [
+        (_at(330), True, None), (_at(333), False, 'insufficient-pre-onset-history'),
+    ]
+    assert receipt['ineligible_by_reason'] == {'insufficient-pre-onset-history': 1}
+    verify_alibaba_projection(projected, events)
 
 
 def test_healthy_keys_normalize_utc_and_ignore_warmup_and_post_scoring_events():
