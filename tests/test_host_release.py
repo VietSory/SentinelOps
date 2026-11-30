@@ -29,6 +29,34 @@ def test_release_verifies_application_and_actual_host_dependency_bytes(tmp_path)
     with pytest.raises(ValueError, match='release files'): host_runtime.verify(root)
 
 
+def test_verify_cli_pins_manifest_before_accepting_its_inventory(tmp_path, monkeypatch, capsys):
+    releases = tmp_path / 'host-releases'
+    releases.mkdir()
+    root, _, record = fixture(releases)
+    identifier = record['release_id']
+    root = root.rename(root.with_name(identifier))
+    record['root'] = str(root)
+    record['site_packages'] = str(root / 'dependencies')
+    manifest = root / 'release.json'
+    manifest.write_text(json.dumps(record))
+    expected = host_runtime.digest(manifest)
+    monkeypatch.setattr(lane_b, 'ROOT', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['lane_b_host', 'verify', '--release-id', identifier,
+                                      '--expected-manifest-sha256', expected])
+
+    host.main()
+    assert json.loads(capsys.readouterr().out)['status'] == 'VERIFIED'
+
+    (root / 'app.py').write_text('VERSION=2\n')
+    record['files']['app.py'] = host_runtime.digest(root / 'app.py')
+    manifest.write_text(json.dumps(record))
+    assert host_runtime.verify(root) == record
+    with pytest.raises(SystemExit) as error:
+        host.main()
+    assert error.value.code == 2
+    assert json.loads(capsys.readouterr().out)['reason'] == 'host release manifest SHA-256 mismatch'
+
+
 @pytest.mark.parametrize('problem', ['dependency', 'extra-file', 'symlink', 'interpreter', 'approval', 'loader', 'cache'])
 def test_changed_runtime_and_forged_authority_cannot_start_a_release(tmp_path, problem):
     root, site, record = fixture(tmp_path)
