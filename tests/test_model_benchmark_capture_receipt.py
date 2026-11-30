@@ -25,7 +25,7 @@ def test_slot_receipt_replays_source_and_preserves_run(tmp_path, monkeypatch):
     monkeypatch.setattr(capture, 'verify_slot_context', lambda *args, **kwargs: None)
     replay = []
     monkeypatch.setattr(capture, 'verify_source_replay', lambda *args: replay.append('seal'))
-    monkeypatch.setattr(holdout, 'verify_source_replay', lambda *args: replay.append('verify'))
+    monkeypatch.setattr(holdout, 'verify_source_replay', lambda *args, **kwargs: replay.append('verify'))
     directory = tmp_path / 'capture/groups' / group['group_id'] / 'slots' / slot['slot_id']
     run_dir = directory / 'runs' / run_id
     serving, truth = ArtifactStore(run_dir / 'serving'), ArtifactStore(run_dir / 'truth')

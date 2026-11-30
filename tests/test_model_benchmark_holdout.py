@@ -6,11 +6,14 @@ import json
 import pytest
 
 from scripts.draft_benchmark_holdout import draft_matrix
+from sentinelops.experiments import verification
 from sentinelops.ml.model_benchmark_holdout import (
     verify_capture_inventory, verify_capture_source, verify_frozen_capture_sources,
 )
 from sentinelops.telemetry.core import BUSINESS_ROUTES, stable_id, timestamp
+from sentinelops.telemetry.pipeline import process_captures
 from sentinelops.telemetry.store import ArtifactStore
+from test_health_source import capture
 from test_local_labels import START, derive, fixture_oracle
 
 
@@ -62,8 +65,6 @@ def test_inventory_preserves_matrix_order_and_rejects_cross_group_run_reuse():
 
 
 def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(tmp_path, monkeypatch):
-    import sentinelops.ml.model_benchmark_holdout as holdout
-
     group = draft_matrix()['matrix']['groups'][0]
     slot = group['slots'][0]
     run_id = 'run-' + '1' * 32
@@ -76,14 +77,28 @@ def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(tmp_path, 
     full_ref = truth.write('raw', {'kind': 'full-experiment-logs', 'records': opened})
     outcomes_ref = truth.write('raw', {'outcomes': outcomes})
     profile = 'prometheus-increase-60s-5s/v2'
-    raw_ref = serving.write('raw', {'source_profile': profile})
-    manifest_ref = serving.write('manifests', {'source_profile': profile, 'raw_refs': [raw_ref]})
+    normalization = process_captures([capture('checkout-service', START, profile=profile)], serving)
+    raw_ref, = normalization['raw_refs']
+    trace_id = completed[0]['trace_id']
+    trace_ref = serving.write('raw', {'kind': 'trace', 'trace_id': trace_id, 'body': 'fixture'})
+    manifest_ref = serving.write('manifests', {
+        **normalization, 'normalization_manifest_ref': normalization['manifest_ref'],
+        'evidence_refs': {'logs': logs_ref, 'infrastructure': [], 'traces': [trace_ref]},
+    })
+    servers = {row['service']: {'spanID': row['span_id']} for row in completed if row['trace_id'] == trace_id}
+    spans = [{'processID': service, 'tags': [{'key': key, 'value': value} for key, value in (
+        ('span.kind', 'server'), ('http.request.method', method), ('http.route', route))]}
+        for service, (method, route) in BUSINESS_ROUTES.items()]
+    decoded = {'data': [{'spans': spans, 'processes': {
+        service: {'serviceName': service} for service in BUSINESS_ROUTES}}]}
+    monkeypatch.setattr(verification, 'decode_v3_trace', lambda *_: decoded)
+    monkeypatch.setattr(verification, 'validate_trace', lambda *args, **kwargs: servers)
     run = dict(run_id=run_id, session_id=group['group_id'], status='completed',
                declared_split='test', dirty_worktree=False, environment='local',
                source_profile=profile, source_commit='a' * 40,
                scenario_id=slot['recipe']['scenario'],
                parameters={**slot['recipe'], 'full_logs_ref': full_ref},
-               source_manifest_ref=manifest_ref, logs_ref=logs_ref,
+               source_manifest_ref=manifest_ref, logs_ref=logs_ref, infrastructure_refs=[],
                request_outcomes_ref=outcomes_ref, started_at=timestamp(START),
                ended_at=timestamp(START + timedelta(minutes=14)))
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -96,12 +111,17 @@ def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(tmp_path, 
     oracle_ref = certificates.write('manifests', certificate)
     receipt = dict(slot_id=slot['slot_id'], run_id=run_id, source_manifest_sha256=manifest_ref[21:-5],
                    oracle_certificate_sha256=oracle_ref[21:-5], raw_refs=[raw_ref])
-    replay = []
-    monkeypatch.setattr(holdout, 'verify_source_replay', lambda store, manifest, document: replay.append(document['run_id']))
     kwargs = dict(group_id=group['group_id'], source_profile=profile,
                   source_commit='a' * 40, certificate_store=certificates)
+    feature_path = serving.root / normalization['feature_refs'][0].removeprefix('artifact://')
+    feature_bytes = feature_path.read_bytes()
+    feature_path.unlink()
+    with pytest.raises(ValueError, match='source lineage is incomplete or malformed'):
+        verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)
+    assert not feature_path.exists()
     assert verify_capture_source(run_path, receipt, slot, **kwargs)['oracle_ref'] == oracle_ref
-    assert replay == [run_id]
+    assert feature_path.read_bytes() == feature_bytes
+    assert verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)['oracle_ref'] == oracle_ref
     with pytest.raises(ValueError, match='predates its registered design'):
         verify_capture_source(run_path, receipt, slot, registered_at=timestamp(START + timedelta(seconds=1)), **kwargs)
     altered = deepcopy(certificate)

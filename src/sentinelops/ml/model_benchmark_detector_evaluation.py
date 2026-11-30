@@ -61,7 +61,8 @@ def _windows(windows, clock):
             if decision is not None and decision != end:
                 raise ValueError('replay decision must equal bucket end')
             decision = end
-        if decision is None or decision < end or available is not None and available < end:
+        source_missing = clock == 'arrival-aware' and row.get('source_missing_reason')
+        if decision is None or decision < end or (available is not None and available < end and not source_missing):
             raise ValueError('invalid detector availability or decision clock')
         eligible, label, healthy = row['eligible'], row['y'], row['healthy']
         reason = row.get('eligibility_reason', row.get('reason'))
@@ -92,6 +93,8 @@ def _windows(windows, clock):
 
 
 def _availability_reason(window):
+    if window['clock'] == 'arrival-aware' and window.get('source_missing_reason'):
+        return window['source_missing_reason']
     relative_minute = window.get('relative_minute')
     warmup = (window['dataset'] == 'alibaba-proxy' and type(relative_minute) is int
               and 259 <= relative_minute < 324)
@@ -121,7 +124,8 @@ def score_detector_windows(frozen, windows, *, clock, measure_inference=False):
     """Score the base models using raw latency in the window's ``value`` field.
 
     Past ineligible anchors may provide predictor history when they carry a valid
-    observation. Arrival-aware replay requires their recorded observation arrival.
+    observation. Arrival-aware replay also requires a valid source bucket and
+    the observation to have arrived by the decision cutoff.
     """
     from sentinelops.ml.model_benchmark_detector import predict_detectors
     from sentinelops.ml.model_benchmark_detector_fit import BASELINE_LOOKBACK, DetectorMinute, project_detector_run
@@ -135,6 +139,7 @@ def score_detector_windows(frozen, windows, *, clock, measure_inference=False):
         run_id, service = series[0]['run_id'], series[0]['service']
         ends = [int(utc_time(row['bucket_end']).timestamp()) for row in series]
         arrivals = [utc_time(row['available_at']) if row['available_at'] is not None else None for row in series]
+        source_missing = [row.get('source_missing_reason') for row in series]
         values = [row.get('value') for row in series]
         if any(value is not None and (not _number(value) or value < 0) for value in values):
             raise ValueError('detector values must be nonnegative finite latency in milliseconds')
@@ -162,8 +167,8 @@ def score_detector_windows(frozen, windows, *, clock, measure_inference=False):
             if reason is None and clock == 'arrival-aware':
                 cutoff = utc_time(window['decision_at'])
                 first = bisect_left(ends, end - lookback, hi=index)
-                minutes = (DetectorMinute(service, ends[pos], values[pos] if arrivals[pos] is not None
-                                          and arrivals[pos] <= cutoff else None)
+                minutes = (DetectorMinute(service, ends[pos], values[pos] if not source_missing[pos]
+                                          and arrivals[pos] is not None and arrivals[pos] <= cutoff else None)
                            for pos in range(first, index + 1))
                 scores = predict(minutes, target_only=True)
             for model in MODELS:

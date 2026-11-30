@@ -34,6 +34,7 @@ _PROXY_LABEL_DISCLOSURE = (
     'The combo directly maximizes positive proxy calibration flags. Alibaba evaluation uses the same '
     '2.0-times-median proxy family, giving models trained with these labels a structural advantage.'
 )
+_SEALED_INFERENCE_TIMING = {'source': 'original-score-run', 'verified_by_verify_report': False}
 
 
 def _json_bytes(value):
@@ -147,9 +148,12 @@ def _verify_report(output, identity, *, scope='development', reevaluate=None):
     import pyarrow.parquet as parquet
 
     manifest = _read_json(output / 'manifest.json')
-    _require_fields(manifest, 'schema_version identity rows groups runs files')
+    fields = 'schema_version identity rows groups runs files'
+    _require_fields(manifest, fields + (' inference_timing' if scope == 'sealed' else ''))
     if manifest['schema_version'] != f'detector-report/{scope}-v1' or manifest['identity'] != identity:
         raise ValueError('Lane B report identity differs from admitted inputs')
+    if scope == 'sealed' and manifest['inference_timing'] != _SEALED_INFERENCE_TIMING:
+        raise ValueError('Lane B report inference timing disclosure differs')
     files = manifest['files']
     expected = {'predictions.parquet', 'events.parquet', 'matches.parquet', 'summary.json', 'detector.csv'}
     if set(files) != expected:
@@ -249,6 +253,8 @@ def _write_report(output, identity, result, *, scope='development'):
                     'rows': {name: len(rows) for name, rows in tables.items()},
                     'groups': groups, 'runs': runs,
                     'files': {path.name: _sha(path) for path in sorted(directory.iterdir())}}
+        if scope == 'sealed':
+            manifest['inference_timing'] = _SEALED_INFERENCE_TIMING
         (directory / 'manifest.json').write_bytes(_json_bytes(manifest))
         try:
             directory.rename(output)

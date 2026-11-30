@@ -34,11 +34,12 @@ class _ReplayVerifier:
         return reference
 
 
-def verify_source_replay(store,manifest: dict,run: dict) -> list[dict]:
+def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> list[dict]:
     """Checksum every referenced object and compare a fresh raw→feature replay.
 
     This verifies captured contents/provenance, not an external source's honesty.
-    Do not silently accept caller-authored features just because their own hash is valid.
+    By default, replay can restore missing derived objects by content hash.
+    Read-only verification requires the original archive to contain those objects.
     """
     try:
         reference = manifest.get("normalization_manifest_ref")
@@ -51,7 +52,8 @@ def verify_source_replay(store,manifest: dict,run: dict) -> list[dict]:
         if not captures:
             raise ValueError("source manifest has no raw captures")
         for capture in captures: reject_truth(capture)
-        replayed = process_captures(captures,_ReplayVerifier(store),environment=run["environment"])
+        replay_store = _ReplayVerifier(store) if read_only else store
+        replayed = process_captures(captures,replay_store,environment=run["environment"])
         if replayed["manifest_ref"]!=reference:
             raise ValueError("raw replay does not reproduce the stored observations/features")
         for kind in ("observation_refs","feature_refs","quarantine_refs"):

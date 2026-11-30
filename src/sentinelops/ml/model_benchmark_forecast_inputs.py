@@ -183,7 +183,8 @@ def load_sealed_inputs(root, *, candidates_sha256, registration_sha256, seal_sha
         seal_sha256=seal_sha256, before_sources=load_estimators)}
 
 
-def load_sealed_capture(root, *, candidates_sha256, registration_sha256, seal_sha256, before_sources=None):
+def load_sealed_capture(root, *, candidates_sha256, registration_sha256, seal_sha256, before_sources=None,
+                        read_only=False):
     """Verify the registered cohort and regenerate its independent request certificates."""
     root = Path(root).resolve()
     frozen = verify_candidate_freeze(root, candidates_sha256)
@@ -225,7 +226,7 @@ def load_sealed_capture(root, *, candidates_sha256, registration_sha256, seal_sh
     verified = verify_frozen_capture_sources(root, matrix, receipts, paths,
         matrix_sha256=registration['matrix_sha256'], candidates_sha256=candidates_sha256,
         capture_commit=registration['capture_commit'], registration_sha256=registration_sha256,
-        certificate_store=ArtifactStore(root))
+        certificate_store=ArtifactStore(root), read_only=read_only)
     ordered = [(group_id, row) for group_id, rows in inventory.items() for row in rows]
     if len(verified) != len(ordered) or len(verified) != seal['slot_count']:
         raise ValueError('verified holdout source count differs from its seal')
