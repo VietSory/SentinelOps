@@ -64,7 +64,8 @@ def test_inventory_preserves_matrix_order_and_rejects_cross_group_run_reuse():
         verify(groups)
 
 
-def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(tmp_path, monkeypatch):
+@pytest.fixture
+def capture_source(tmp_path, monkeypatch):
     group = draft_matrix()['matrix']['groups'][0]
     slot = group['slots'][0]
     run_id = 'run-' + '1' * 32
@@ -113,15 +114,77 @@ def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(tmp_path, 
                    oracle_certificate_sha256=oracle_ref[21:-5], raw_refs=[raw_ref])
     kwargs = dict(group_id=group['group_id'], source_profile=profile,
                   source_commit='a' * 40, certificate_store=certificates)
+    return run_path, receipt, slot, kwargs, serving, normalization
+
+
+def test_read_only_holdout_replays_missing_feature_without_writing(capture_source):
+    run_path, receipt, slot, kwargs, serving, normalization = capture_source
     feature_path = serving.root / normalization['feature_refs'][0].removeprefix('artifact://')
     feature_bytes = feature_path.read_bytes()
     feature_path.unlink()
-    with pytest.raises(ValueError, match='source lineage is incomplete or malformed'):
-        verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)
+    before = {path: path.read_bytes() for path in serving.root.rglob('*') if path.is_file()}
+
+    verified = verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)
+    assert verified['regenerated_derived_objects'] == {'features': 1}
+    assert {path: path.read_bytes() for path in serving.root.rglob('*') if path.is_file()} == before
+
+    run = json.loads(run_path.read_bytes())
+    manifest = serving.read(run['source_manifest_ref'])
+    features = verification.verify_source_replay(serving, manifest, run, read_only=True)
+    assert features[0] == json.loads(feature_bytes)
     assert not feature_path.exists()
-    assert verify_capture_source(run_path, receipt, slot, **kwargs)['oracle_ref'] == oracle_ref
+
+    restored = verify_capture_source(run_path, receipt, slot, read_only=False, **kwargs)
+    assert restored == {key: value for key, value in verified.items() if key != 'regenerated_derived_objects'}
     assert feature_path.read_bytes() == feature_bytes
-    assert verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)['oracle_ref'] == oracle_ref
+    intact = verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)
+    assert intact['regenerated_derived_objects'] == {}
+
+
+def test_read_only_holdout_rejects_corrupt_feature(capture_source):
+    run_path, receipt, slot, kwargs, serving, normalization = capture_source
+    feature_path = serving.root / normalization['feature_refs'][0].removeprefix('artifact://')
+    feature_path.write_bytes(b'{}')
+
+    with pytest.raises(ValueError, match='artifact checksum mismatch'):
+        verify_capture_source(run_path, receipt, slot, read_only=True, **kwargs)
+    assert feature_path.read_bytes() == b'{}'
+
+
+@pytest.mark.parametrize('missing', ['manifest_ref', 'raw_refs'])
+def test_read_only_replay_requires_original_normalization_manifest_and_raw(capture_source, missing):
+    run_path, _, _, _, serving, normalization = capture_source
+    run = json.loads(run_path.read_bytes())
+    manifest = serving.read(run['source_manifest_ref'])
+    ref = normalization['manifest_ref'] if missing == 'manifest_ref' else normalization['raw_refs'][0]
+    path = serving.root / ref.removeprefix('artifact://')
+    path.unlink()
+
+    with pytest.raises(ValueError, match='source lineage is incomplete or malformed'):
+        verification.verify_source_replay(serving, manifest, run, read_only=True)
+    assert not path.exists()
+
+
+def test_read_only_replay_rejects_non_reproducible_normalization_manifest(capture_source):
+    run_path, _, _, _, serving, normalization = capture_source
+    run = json.loads(run_path.read_bytes())
+    manifest = serving.read(run['source_manifest_ref'])
+    altered = serving.read(normalization['manifest_ref'])
+    altered['feature_refs'] = altered['feature_refs'][1:]
+    altered_ref = serving.write('manifests', altered)
+
+    with pytest.raises(ValueError, match='raw replay does not reproduce'):
+        verification.verify_source_replay(serving, {**manifest, **altered, 'normalization_manifest_ref': altered_ref},
+                                          run, read_only=True)
+
+
+def test_holdout_source_rebuilds_request_oracle_and_detects_tampering(capture_source):
+    run_path, receipt, slot, kwargs, serving, normalization = capture_source
+    certificates = kwargs['certificate_store']
+    oracle_ref = f"artifact://manifests/{receipt['oracle_certificate_sha256']}.json"
+    certificate = certificates.read(oracle_ref)
+    raw_ref, = normalization['raw_refs']
+    assert verify_capture_source(run_path, receipt, slot, **kwargs)['oracle_ref'] == oracle_ref
     with pytest.raises(ValueError, match='predates its registered design'):
         verify_capture_source(run_path, receipt, slot, registered_at=timestamp(START + timedelta(seconds=1)), **kwargs)
     altered = deepcopy(certificate)

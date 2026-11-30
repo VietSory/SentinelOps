@@ -155,7 +155,9 @@ def verify_capture_source(run_path, receipt, slot, *, group_id, source_profile, 
         raise ValueError('holdout raw references differ from the source manifest')
     if any(serving.read(ref).get('source_profile') != source_profile for ref in receipt['raw_refs']):
         raise ValueError('holdout raw profile differs from the registered source profile')
-    verify_source_replay(serving, manifest, run, read_only=read_only)
+    regenerated_derived_objects = {}
+    verify_source_replay(serving, manifest, run, read_only=read_only,
+                         regenerated_derived_objects=regenerated_derived_objects)
 
     oracle_ref = f"artifact://manifests/{receipt['oracle_certificate_sha256']}.json"
     certificate = certificate_store.read(oracle_ref)
@@ -177,8 +179,11 @@ def verify_capture_source(run_path, receipt, slot, *, group_id, source_profile, 
                                   started_at=run['started_at'], ended_at=run['ended_at'])
     if oracle != certificate['oracle']:
         raise ValueError('holdout oracle certificate does not reproduce from requests')
-    return {'group_id': group_id, 'run_id': run['run_id'],
-            'source_result_ref': result_ref, 'oracle_ref': oracle_ref}
+    verified = {'group_id': group_id, 'run_id': run['run_id'],
+                'source_result_ref': result_ref, 'oracle_ref': oracle_ref}
+    if read_only:
+        verified['regenerated_derived_objects'] = regenerated_derived_objects
+    return verified
 
 
 def verify_candidate_freeze(root, candidates_sha256):
