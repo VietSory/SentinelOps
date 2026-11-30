@@ -1,6 +1,6 @@
 # ADR-022 — Kết quả holdout Lane A v17: giữ XGBoost
 
-**Trạng thái:** Đề xuất ngày 30/11/2026. `verify-report` đã xác minh report (`verified: true`). Chờ owner duyệt. Thay phần quyết định tạm thời của [ADR-020](ADR-020-ltfp-development.md) đối với Lane A.
+**Trạng thái:** Accepted ngày 30/11/2026, owner duyệt. `verify-report` đã xác minh report (`verified: true`). Thay phần quyết định tạm thời của [ADR-020](ADR-020-ltfp-development.md) đối với Lane A.
 
 **Liên quan:** [kế hoạch v17](../delivery/MODEL_BENCHMARK_V17_PLAN.md), [runbook](../delivery/MODEL_BENCHMARK_RUNBOOK.md), [kết quả Lane A](../delivery/MODEL_BENCHMARK_LANE_A_LOCAL.md), [evidence](../reports/evidence/lane-a-v17-holdout.json).
 

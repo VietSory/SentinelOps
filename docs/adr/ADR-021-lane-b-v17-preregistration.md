@@ -1,6 +1,6 @@
 # ADR-021 — Khai báo trước Lane B v17 (event Alibaba proxy, ứng viên `adsketch_mad_or` và gate)
 
-**Trạng thái:** Proposed (Đề xuất ngày 28/11/2026, cập nhật SPEC v2). Chờ owner duyệt trước khi freeze Lane B v17.
+**Trạng thái:** Accepted ngày 30/11/2026, owner duyệt. Đề xuất ngày 28/11/2026, cập nhật SPEC v2. Lane B được freeze v17 theo các điều kiện bên dưới.
 
 **Liên quan:** [ADR-019](ADR-019-breach-relative-retrain.md), [ADR-020](ADR-020-ltfp-development.md), [kế hoạch v17](../delivery/MODEL_BENCHMARK_V17_PLAN.md), [runbook](../delivery/MODEL_BENCHMARK_RUNBOOK.md), [Lane B local](../delivery/MODEL_BENCHMARK_LANE_B_LOCAL.md).
 
