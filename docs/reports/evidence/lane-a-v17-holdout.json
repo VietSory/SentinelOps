@@ -1,5 +1,6 @@
 {
   "activation_allowed": false,
+  "adr": "docs/adr/ADR-022-lane-a-v17-holdout.md",
   "alibaba_evaluation": {
     "bootstrap": {
       "ltfp_graph_minus_ltfp_self_only": {
