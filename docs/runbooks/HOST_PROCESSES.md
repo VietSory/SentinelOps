@@ -53,6 +53,42 @@ Docker images/bind inputs are a separate scope: use the existing deployment lock
 and `lane_b up --deployment-ref ...` when those must also be pinned. A host release
 is not a DB backup or an approved known-good Payment image ledger.
 
+### Recover or replace a rollback release
+
+Recover the original release directory and its build receipt from the operator's
+backup. Restore it at its recorded absolute path with the pinned Python
+executable and loader prerequisites. On Nix, realise the exact recorded store
+path and retain its GC root. Verify with that interpreter and the full SHA-256
+from the retained receipt:
+
+```sh
+python -m scripts.lane_b_host verify --release-id "$ROLLBACK_ID" \
+  --expected-manifest-sha256 "$ROLLBACK_MANIFEST_SHA256"
+```
+
+A Git SHA alone cannot recreate the release. Each build allocates a fresh UUID
+and records absolute paths, Python identity, loader variables, and the copied
+dependency bytes. If the original directory or receipt is unavailable, have
+the owner approve a replacement source revision for the existing baseline. Use
+the intended operator checkout and a clean environment with the serving extras
+(`.[ml]` for the Alibaba baseline). Record the exact interpreter and platform,
+the build tool versions, and the complete resolved dependency set. Retain the
+dependency wheels with their SHA-256 checksums for future builds.
+
+From the clean, selected revision, run:
+
+```sh
+export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+python -m scripts.lane_b_host build
+```
+
+Build and verify require no running stack or systemd units. `SOURCE_DATE_EPOCH`
+fixes the wheel timestamps. Retain the replacement directory and its own build
+receipt, then verify against that receipt. Before selecting a candidate, rehearse
+restoring the approved rollback release with the existing `de38fc6b` model
+store and exact release ref, stream/epoch, credential profile, and role settings.
+Keep those settings in the rollback record and retain credentials separately.
+
 ## Lifecycle and readiness
 
 ```sh

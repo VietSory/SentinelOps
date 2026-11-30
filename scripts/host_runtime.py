@@ -37,10 +37,13 @@ def inventory(root):
     return result
 
 
-def verify(root):
+def verify(root, *, expected_manifest_sha256=None):
     if (root / 'no-bytecode').exists() or any('__pycache__' in p.parts or p.suffix == '.pyc' for p in root.rglob('*')):
         raise HostGuard('release bytecode cache is not allowed')
-    record = json.loads((root / 'release.json').read_text())
+    manifest = (root / 'release.json').read_bytes()
+    if expected_manifest_sha256 is not None and hashlib.sha256(manifest).hexdigest() != expected_manifest_sha256:
+        raise HostGuard('host release manifest SHA-256 mismatch')
+    record = json.loads(manifest)
     if record.get('credential_profile') not in (None, 'local-operator-read/v1'):
         raise HostGuard('unsupported release credential profile')
     if (record['release_version'] != 'lane-b-host/v2' or record['root'] != str(root.resolve())

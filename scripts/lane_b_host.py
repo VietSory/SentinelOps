@@ -79,11 +79,11 @@ def build():
             'source_commit': commit, 'portable': False, 'model_activation_allowed': False}
 
 
-def release(identifier):
+def release(identifier, *, expected_manifest_sha256=None):
     if not re.fullmatch('[0-9a-f]{32}', identifier): raise HostGuard('invalid release identity')
     root = (lane_b.ROOT / 'host-releases' / identifier).resolve()
     if root.parent != (lane_b.ROOT / 'host-releases').resolve(): raise HostGuard('unowned release')
-    verify(root)
+    verify(root, expected_manifest_sha256=expected_manifest_sha256)
     return root
 
 
@@ -346,6 +346,7 @@ def main():
     parser.add_argument('operation', choices=('build', 'verify', 'start', 'status', 'stop', 'restart'))
     parser.add_argument('--role', choices=ROLES)
     parser.add_argument('--release-id')
+    parser.add_argument('--expected-manifest-sha256', help='Full SHA-256 from the trusted build receipt (verify only)')
     parser.add_argument('--health-stream')
     parser.add_argument('--stream-epoch', help='Explicit B stream and artifact epoch for health and incidents')
     parser.add_argument('--source-profile', choices=('prometheus-increase-60s-5s/v1', 'prometheus-increase-60s-5s/v2'))
@@ -362,10 +363,15 @@ def main():
         parser.error('explicit H1 selection is only valid for API/incident start')
     if args.release_id and args.operation not in ('verify', 'start'):
         parser.error('release identity is only valid for verify/start')
+    if args.expected_manifest_sha256 is not None and (
+        args.operation != 'verify' or not re.fullmatch('[0-9a-f]{64}', args.expected_manifest_sha256)
+    ):
+        parser.error('--expected-manifest-sha256 requires verify and a lowercase 64-digit hex SHA-256')
     try:
         if args.operation == 'build': result = build()
         elif args.operation == 'verify':
-            release(args.release_id or '');result = {'status': 'VERIFIED', 'release_id': args.release_id}
+            release(args.release_id or '', expected_manifest_sha256=args.expected_manifest_sha256)
+            result = {'status': 'VERIFIED', 'release_id': args.release_id}
         elif not args.role: parser.error('role is required')
         elif args.operation == 'status': result = status(args.role)
         elif args.operation == 'start': result = start(args.role, args.release_id or '', args.health_stream,
