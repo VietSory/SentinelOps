@@ -1,6 +1,8 @@
 """Reconstruct serving features from raw artifacts before dataset admission."""
 from __future__ import annotations
 
+from collections import Counter
+
 from sentinelops.contracts import validate_payload
 from sentinelops.telemetry.core import BUSINESS_ROUTES, stable_id
 from sentinelops.telemetry.pipeline import process_captures
@@ -27,19 +29,38 @@ class _ReplayVerifier:
 
     def __init__(self, store):
         self.store = store
+        self.overlay = {}
+        self.regenerated = Counter()
+
+    def read(self, reference):
+        if reference in self.overlay:
+            return self.overlay[reference]
+        return self.store.read(reference)
 
     def write(self, kind, value):
-        reference = f'artifact://{kind}/{stable_id(value)}.json'
-        self.store.read(reference)
+        digest = stable_id(value)
+        reference = f'artifact://{kind}/{digest}.json'
+        try:
+            existing = self.read(reference)
+        except FileNotFoundError:
+            if kind not in {"observations", "features", "quarantine"}:
+                raise
+            self.overlay[reference] = value
+            self.regenerated[kind] += 1
+        else:
+            if stable_id(existing) != digest:
+                raise ValueError("archived artifact differs from raw replay")
         return reference
 
 
-def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> list[dict]:
+def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False,
+                         regenerated_derived_objects: dict[str, int] | None = None) -> list[dict]:
     """Checksum every referenced object and compare a fresh raw→feature replay.
 
     This verifies captured contents/provenance, not an external source's honesty.
     By default, replay can restore missing derived objects by content hash.
-    Read-only verification requires the original archive to contain those objects.
+    Read-only verification keeps missing derived objects in memory for this replay.
+    If supplied, regenerated_derived_objects receives the counts by kind after successful replay.
     """
     try:
         reference = manifest.get("normalization_manifest_ref")
@@ -57,11 +78,11 @@ def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> 
         if replayed["manifest_ref"]!=reference:
             raise ValueError("raw replay does not reproduce the stored observations/features")
         for kind in ("observation_refs","feature_refs","quarantine_refs"):
-            for ref in original[kind]: reject_truth(store.read(ref))
+            for ref in original[kind]: reject_truth(replay_store.read(ref))
         evidence = manifest["evidence_refs"]
         if evidence["logs"]!=run["logs_ref"] or evidence["infrastructure"]!=run["infrastructure_refs"]:
             raise ValueError("source evidence links differ from run truth")
-        logs = store.read(evidence["logs"])
+        logs = replay_store.read(evidence["logs"])
         if logs.get("kind")!="serving-logs":
             raise ValueError("source logs are not a serving evidence capture")
         reject_truth(logs)
@@ -70,7 +91,7 @@ def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> 
         if not isinstance(traces,list) or not traces or len(set(traces))!=len(traces):
             raise ValueError("run needs distinct complete business trace snapshots")
         for ref in traces:
-            raw = store.read(ref)
+            raw = replay_store.read(ref)
             if raw.get("kind")!="trace" or raw["trace_id"] not in trace_ids:
                 raise ValueError("trace snapshot does not link to the run's serving logs")
             decoded = decode_v3_trace(raw["body"],raw["trace_id"])
@@ -103,10 +124,13 @@ def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> 
             if services!=expected:
                 raise ValueError("trace snapshot lacks complete business server routes")
         for ref in evidence["infrastructure"]:
-            item = store.read(ref)
+            item = replay_store.read(ref)
             validate_payload("infrastructure-observation.schema.json",item)
             if item["environment"]!=run["environment"]:
                 raise ValueError("infrastructure source environment differs")
-        return [store.read(reference) for reference in original["feature_refs"]]
+        features = [replay_store.read(ref) for ref in original["feature_refs"]]
+        if read_only and regenerated_derived_objects is not None:
+            regenerated_derived_objects.update(replay_store.regenerated)
+        return features
     except (FileNotFoundError,KeyError,TypeError) as exc:
         raise ValueError("source lineage is incomplete or malformed") from exc
