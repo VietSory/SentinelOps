@@ -325,6 +325,23 @@ def test_combo_ranking_handles_overflow_from_a_finite_normalized_input():
     assert result['models'][COMBO_MODEL]['window_ranking']['average_precision'] == 1.0
 
 
+def test_mad_only_combo_reports_availability_of_enabled_scores():
+    windows = [_window(0), _window(60)]
+    base = [_prediction(window, 'adsketch', 8) for window in windows]
+    base.append(_prediction(windows[0], 'median_mad', 2))
+    point = {'status': 'ready', 'threshold': 1.0, 'thresholds': {'median_mad': 4, 'adsketch': None}}
+    derived = append_combo_predictions(base, point)
+    result = _evaluate(windows, [], derived, combo_threshold=1.0, mad_threshold=4, ads_threshold=None)
+    rows = [row for row in result['predictions'] if row['model_id'] == COMBO_MODEL]
+    assert [(row['score'], row['status'], row['component_availability']) for row in rows] == [
+        (0.5, 'available', 'median_mad_only'), (None, 'unavailable', 'none'),
+    ]
+    assert result['adsketch_increment']['attributable_false_incidents'] == 0
+    forged = [*derived[:-1], {**derived[-1], 'component_availability': 'adsketch_only'}]
+    with pytest.raises(ValueError, match='disagrees with component scores or availability'):
+        _evaluate(windows, [], forged, combo_threshold=1.0, mad_threshold=4, ads_threshold=None)
+
+
 def test_local_false_incident_rate_is_unchanged_by_adding_the_combo():
     windows = [_window(0), _window(60), _window(120),
                _window(60, run='5xx-only', label=0), _window(60, run='quiet', label=0, healthy=True)]
