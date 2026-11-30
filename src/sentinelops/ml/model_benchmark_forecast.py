@@ -3,7 +3,7 @@ import math
 from datetime import timedelta
 
 from sentinelops.contracts import utc_time
-from sentinelops.telemetry.core import stable_id
+from sentinelops.telemetry.core import stable_id, timestamp
 from sentinelops.ml.alibaba_local_evaluation import latency_event_intervals, latency_forecast_labels
 
 MODELS = ('slope', 'xgboost', 'ltfp_self_only', 'ltfp_graph')
@@ -23,6 +23,21 @@ def forecast_state(score, threshold):
     above_degrading = score > degrading if comparison == '>' else score >= degrading
     above_watch = score > watch if comparison == '>' else score >= watch
     return 'degrading' if above_degrading else 'watch' if above_watch else 'normal'
+
+
+def run_score_schedule(run, case, cutoffs):
+    """Select the shared post-warmup schedule with a complete oracle tail."""
+    warmup = utc_time(run['warmup_end_at'])
+    start = warmup.replace(second=0, microsecond=0)
+    if start < warmup:
+        start += timedelta(minutes=1)
+    stop = utc_time(run['ended_at']).replace(second=0, microsecond=0) - timedelta(minutes=1)
+    if stop <= start or run['run_id'] != case['run_id'] or run['session_id'] != case['group_id']:
+        raise ValueError('score schedule differs from the verified run')
+    schedule = {'start': timestamp(start), 'stop': timestamp(stop), 'cadence_seconds': 60,
+                'cutoffs': {end: cutoff for end, cutoff in cutoffs if start <= utc_time(end) < stop}}
+    schedule_cutoffs(schedule)
+    return schedule
 
 
 def schedule_cutoffs(schedule):

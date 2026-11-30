@@ -9,7 +9,7 @@ import sentinelops
 from sentinelops.contracts import utc_time
 from sentinelops.experiments.local_corpus import clean_source
 from sentinelops.ml.alibaba_local_evaluation import latency_forecast_labels
-from sentinelops.ml.model_benchmark_forecast import MODELS, project_latency_truth, schedule_cutoffs
+from sentinelops.ml.model_benchmark_forecast import MODELS, project_latency_truth, run_score_schedule
 from sentinelops.ml.model_benchmark_forecast_inputs import (
     index_recorded_captures, load_sealed_inputs, source_health_policy, source_topology,
 )
@@ -59,20 +59,9 @@ async def replay_batches(index, *, output_root, policy, environment='local'):
 
 def score_batches(store, batches, *, case, run, graph, models, oracle, policy):
     """Score every scheduled run/service minute, retaining unavailable rows."""
-    warmup = utc_time(run['warmup_end_at'])
-    start = warmup.replace(second=0, microsecond=0)
-    if start < warmup:
-        start += timedelta(minutes=1)
-    # The independent oracle needs one complete minute beyond the exclusive
-    # score schedule to certify a no-breach timeline.
-    stop = utc_time(run['ended_at']).replace(second=0, microsecond=0) - timedelta(minutes=1)
-    if stop <= start or run['run_id'] != case['run_id'] or run['session_id'] != case['group_id']:
-        raise ValueError('forecast score schedule differs from the verified run')
-    selected = [row for row in batches if start <= utc_time(row['bucket_end']) < stop]
-    schedule = {'start': timestamp(start), 'stop': timestamp(stop), 'cadence_seconds': 60,
-                'cutoffs': {row['bucket_end']: row['prediction_cutoff'] for row in selected}}
-    expected = schedule_cutoffs(schedule)
-    if len(selected) != len(expected):
+    schedule = run_score_schedule(run, case, ((row['bucket_end'], row['prediction_cutoff']) for row in batches))
+    selected = [row for row in batches if row['bucket_end'] in schedule['cutoffs']]
+    if len(selected) != len(schedule['cutoffs']):
         raise ValueError('replay batches duplicate or omit a scheduled minute')
     rows = []
     for batch in selected:

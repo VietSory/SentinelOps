@@ -130,7 +130,7 @@ def verify_capture_order(root, matrix, group_id, slot_id, *, matrix_sha256, cand
 
 
 def verify_capture_source(run_path, receipt, slot, *, group_id, source_profile, source_commit, certificate_store,
-                          registered_at=None):
+                          registered_at=None, read_only=False):
     """Rebuild one inventoried slot's serving and truth artifacts from archived inputs."""
     run_path = Path(run_path)
     run = json.loads(run_path.read_bytes())
@@ -155,7 +155,7 @@ def verify_capture_source(run_path, receipt, slot, *, group_id, source_profile, 
         raise ValueError('holdout raw references differ from the source manifest')
     if any(serving.read(ref).get('source_profile') != source_profile for ref in receipt['raw_refs']):
         raise ValueError('holdout raw profile differs from the registered source profile')
-    verify_source_replay(serving, manifest, run)
+    verify_source_replay(serving, manifest, run, read_only=read_only)
 
     oracle_ref = f"artifact://manifests/{receipt['oracle_certificate_sha256']}.json"
     certificate = certificate_store.read(oracle_ref)
@@ -309,7 +309,7 @@ def verify_holdout_execution(project, config, session_id, output, authorization)
 
 
 def verify_frozen_capture_sources(root, matrix, receipts, run_paths, *, matrix_sha256, candidates_sha256,
-                                  capture_commit, registration_sha256, certificate_store):
+                                  capture_commit, registration_sha256, certificate_store, read_only=False):
     """Check freezes, prospective registration and complete inventory before source reads."""
     root = Path(root).resolve()
     frozen = verify_candidate_freeze(root, candidates_sha256)
@@ -334,5 +334,5 @@ def verify_frozen_capture_sources(root, matrix, receipts, run_paths, *, matrix_s
             verified.append(verify_capture_source(
                 run_paths[receipt['slot_id']], receipt, slot, group_id=group_id,
                 source_profile=matrix['source_profile'], source_commit=capture_commit,
-                certificate_store=certificate_store, registered_at=registration['registered_at']))
+                certificate_store=certificate_store, registered_at=registration['registered_at'], read_only=read_only))
     return verified

@@ -34,6 +34,7 @@ _PROXY_LABEL_DISCLOSURE = (
     'The combo directly maximizes positive proxy calibration flags. Alibaba evaluation uses the same '
     '2.0-times-median proxy family, giving models trained with these labels a structural advantage.'
 )
+_SEALED_INFERENCE_TIMING = {'source': 'original-score-run', 'verified_by_verify_report': False}
 
 
 def _json_bytes(value):
@@ -143,13 +144,16 @@ def _calibrate(root, spec):
             'calibration': fit.calibration, 'persistence': fit.persistence}
 
 
-def _verify_report(output, identity, *, reevaluate=None):
+def _verify_report(output, identity, *, scope='development', reevaluate=None):
     import pyarrow.parquet as parquet
 
     manifest = _read_json(output / 'manifest.json')
-    _require_fields(manifest, 'schema_version identity rows groups runs files')
-    if manifest['schema_version'] != 'detector-report/development-v1' or manifest['identity'] != identity:
+    fields = 'schema_version identity rows groups runs files'
+    _require_fields(manifest, fields + (' inference_timing' if scope == 'sealed' else ''))
+    if manifest['schema_version'] != f'detector-report/{scope}-v1' or manifest['identity'] != identity:
         raise ValueError('Lane B report identity differs from admitted inputs')
+    if scope == 'sealed' and manifest['inference_timing'] != _SEALED_INFERENCE_TIMING:
+        raise ValueError('Lane B report inference timing disclosure differs')
     files = manifest['files']
     expected = {'predictions.parquet', 'events.parquet', 'matches.parquet', 'summary.json', 'detector.csv'}
     if set(files) != expected:
@@ -175,7 +179,7 @@ def _verify_report(output, identity, *, reevaluate=None):
                 or _detector_csv(result) != (output / 'detector.csv').read_bytes()
                 or _counts(tables['predictions']) != (manifest['groups'], manifest['runs'])):
             raise ValueError('Lane B report does not reconcile with the pinned inputs and ledgers')
-    return {'status': 'ready', 'scope': 'development', 'report_directory': str(output),
+    return {'status': 'ready', 'scope': scope, 'report_directory': str(output),
             'manifest_sha256': _sha(output / 'manifest.json')}
 
 
@@ -231,7 +235,7 @@ def _detector_csv(result):
     return output.getvalue().encode()
 
 
-def _write_report(output, identity, result):
+def _write_report(output, identity, result, *, scope='development'):
     import pyarrow.parquet as parquet
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -245,10 +249,12 @@ def _write_report(output, identity, result):
         (directory / 'summary.json').write_bytes(_json_bytes(summary))
         (directory / 'detector.csv').write_bytes(_detector_csv(result))
         groups, runs = _counts(tables['predictions'])
-        manifest = {'schema_version': 'detector-report/development-v1', 'identity': identity,
+        manifest = {'schema_version': f'detector-report/{scope}-v1', 'identity': identity,
                     'rows': {name: len(rows) for name, rows in tables.items()},
                     'groups': groups, 'runs': runs,
                     'files': {path.name: _sha(path) for path in sorted(directory.iterdir())}}
+        if scope == 'sealed':
+            manifest['inference_timing'] = _SEALED_INFERENCE_TIMING
         (directory / 'manifest.json').write_bytes(_json_bytes(manifest))
         try:
             directory.rename(output)
@@ -256,7 +262,44 @@ def _write_report(output, identity, result):
             # Another invocation may already have published the same immutable report.
             if not output.is_dir():
                 raise
-    return _verify_report(output, identity)
+    return _verify_report(output, identity, scope=scope)
+
+
+def _evaluate_frozen(fit, windows, events, predictions, *, clock, event_kind):
+    from sentinelops.ml.model_benchmark_detector_combo import COMBO_MODEL, append_combo_predictions
+    from sentinelops.ml.model_benchmark_detector_evaluation import evaluate_detectors
+
+    combined = append_combo_predictions(predictions, fit.calibration[COMBO_MODEL])
+    result = evaluate_detectors(
+        windows, events, combined, clock=clock, thresholds={
+            model: operating['threshold'] for model, operating in fit.calibration.items()
+        }, policy_identity=fit.fit_sha256,
+        component_thresholds=fit.calibration[COMBO_MODEL]['thresholds'],
+        persistence={'step_seconds': 60, 'entry_windows': fit.persistence, 'exit_windows': fit.persistence},
+        event_kind=event_kind,
+    )
+    result['model_names'] = dict(_MODEL_NAMES)
+    result['novel_pattern'] = {'status': 'NA', 'reason': 'insufficient-support'}
+    for metrics in result['models'].values():
+        metrics['patterns']['novel'].update(status='NA', reason='insufficient-support',
+                                            recall=None, missing_reason='insufficient-support')
+    result['proxy_label_disclosure'] = _PROXY_LABEL_DISCLOSURE
+    result['combo_selection_rule_id'] = fit.calibration[COMBO_MODEL]['selection_rule']
+    return result
+
+
+def _verify_inference(output, identity, replayed, evaluate, *, scope='development'):
+    from sentinelops.ml.model_benchmark_detector_combo import COMBO_MODEL
+
+    def verify_scores(saved):
+        if len(saved) != len(replayed) or any(
+            any(row.get(key) != value for key, value in expected.items() if key != 'inference_seconds')
+            for row, expected in zip(saved, replayed)
+        ):
+            raise ValueError('Lane B report predictions differ from the pinned model and windows')
+        return evaluate([row for row in saved if row['model_id'] != COMBO_MODEL])
+
+    return _verify_report(output, identity, scope=scope, reevaluate=verify_scores)
 
 
 def _score(command, root, spec):
@@ -323,7 +366,7 @@ def _score(command, root, spec):
 
     import pyarrow.parquet as parquet
     from sentinelops.ml.model_benchmark_detector_combo import COMBO_MODEL, append_combo_predictions
-    from sentinelops.ml.model_benchmark_detector_evaluation import evaluate_detectors, score_detector_windows
+    from sentinelops.ml.model_benchmark_detector_evaluation import score_detector_windows
     from sentinelops.ml.model_benchmark_reports import lane_b_recommendation
 
     windows = parquet.read_table(windows_path).to_pylist()
@@ -340,22 +383,8 @@ def _score(command, root, spec):
 
         verify_alibaba_projection(windows, events)
     def evaluate(predictions):
-        combined = append_combo_predictions(predictions, fit.calibration[COMBO_MODEL])
-        result = evaluate_detectors(
-            windows, events, combined, clock=clock, thresholds={
-                model: operating['threshold'] for model, operating in fit.calibration.items()
-            }, policy_identity=fit.fit_sha256,
-            component_thresholds=fit.calibration[COMBO_MODEL]['thresholds'],
-            persistence={'step_seconds': 60, 'entry_windows': fit.persistence, 'exit_windows': fit.persistence},
-            event_kind='alibaba-proxy' if dataset == 'alibaba-proxy' else 'latency',
-        )
-        result['model_names'] = dict(_MODEL_NAMES)
-        result['novel_pattern'] = {'status': 'NA', 'reason': 'insufficient-support'}
-        for metrics in result['models'].values():
-            metrics['patterns']['novel'].update(status='NA', reason='insufficient-support',
-                                                recall=None, missing_reason='insufficient-support')
-        result['proxy_label_disclosure'] = _PROXY_LABEL_DISCLOSURE
-        result['combo_selection_rule_id'] = fit.calibration[COMBO_MODEL]['selection_rule']
+        result = _evaluate_frozen(fit, windows, events, predictions, clock=clock,
+                                  event_kind='alibaba-proxy' if dataset == 'alibaba-proxy' else 'latency')
         if dataset == 'alibaba-proxy':
             result['event_rule_id'] = event_rule_id
             result['recommendation'] = lane_b_recommendation(result, protocol['reporting'].get('lane_b', {}))
@@ -365,15 +394,7 @@ def _score(command, root, spec):
         replayed = append_combo_predictions(score_detector_windows(fit.model, windows, clock=clock),
                                             fit.calibration[COMBO_MODEL])
 
-        def verify_scores(saved):
-            if len(saved) != len(replayed) or any(
-                any(row.get(key) != value for key, value in expected.items() if key != 'inference_seconds')
-                for row, expected in zip(saved, replayed)
-            ):
-                raise ValueError('Lane B report predictions differ from the pinned model and windows')
-            return evaluate([row for row in saved if row['model_id'] != COMBO_MODEL])
-
-        return _verify_report(output, identity, reevaluate=verify_scores)
+        return _verify_inference(output, identity, replayed, evaluate)
     predictions = score_detector_windows(fit.model, windows, clock=clock, measure_inference=True)
     return _write_report(output, identity, evaluate(predictions))
 

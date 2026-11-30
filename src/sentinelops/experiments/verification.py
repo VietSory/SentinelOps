@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from sentinelops.contracts import validate_payload
-from sentinelops.telemetry.core import BUSINESS_ROUTES
+from sentinelops.telemetry.core import BUSINESS_ROUTES, stable_id
 from sentinelops.telemetry.pipeline import process_captures
 from sentinelops.trace_query import decode_v3_trace
 from sentinelops.trace_evidence import validate_trace
@@ -22,11 +22,24 @@ def reject_truth(value):
         for item in value: reject_truth(item)
 
 
-def verify_source_replay(store,manifest: dict,run: dict) -> list[dict]:
+class _ReplayVerifier:
+    """Resolve regenerated objects by content without creating archive files."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def write(self, kind, value):
+        reference = f'artifact://{kind}/{stable_id(value)}.json'
+        self.store.read(reference)
+        return reference
+
+
+def verify_source_replay(store,manifest: dict,run: dict, *, read_only=False) -> list[dict]:
     """Checksum every referenced object and compare a fresh raw→feature replay.
 
     This verifies captured contents/provenance, not an external source's honesty.
-    Do not silently accept caller-authored features just because their own hash is valid.
+    By default, replay can restore missing derived objects by content hash.
+    Read-only verification requires the original archive to contain those objects.
     """
     try:
         reference = manifest.get("normalization_manifest_ref")
@@ -39,7 +52,8 @@ def verify_source_replay(store,manifest: dict,run: dict) -> list[dict]:
         if not captures:
             raise ValueError("source manifest has no raw captures")
         for capture in captures: reject_truth(capture)
-        replayed = process_captures(captures,store,environment=run["environment"])
+        replay_store = _ReplayVerifier(store) if read_only else store
+        replayed = process_captures(captures,replay_store,environment=run["environment"])
         if replayed["manifest_ref"]!=reference:
             raise ValueError("raw replay does not reproduce the stored observations/features")
         for kind in ("observation_refs","feature_refs","quarantine_refs"):
