@@ -53,9 +53,10 @@ def _unavailable(bucket_end):
 
 
 class RiskScorer:
-    def __init__(self, health_store, scratch_store, registry):
+    def __init__(self, health_store, scratch_store, registry, *, lane_b_detector=None):
         self.store = ReadThroughStore(health_store, scratch_store)
         self.health_store, self.registry = health_store, registry
+        self.lane_b_detector = lane_b_detector
 
     def score(self, batch_ref, *, now):
         batch = self.health_store.read(batch_ref)
@@ -71,6 +72,11 @@ class RiskScorer:
             results[signal['service']] = {'state': value['state'], 'risk_score': value['risk_score'],
                 'anomaly_score': inference['detection']['anomaly_score'], 'bucket_end': batch['bucket_end'],
                 'model_version': inference['model_version']}
+        if self.lane_b_detector is not None:
+            reference, detections = self.lane_b_detector.score_batch(self.health_store, batch_ref,
+                                                                    self.store.scratch, now=now)
+            for service, result in results.items():
+                result.update(anomaly_score=detections[service]['score'], detector_ref=reference)
         return results
 
 

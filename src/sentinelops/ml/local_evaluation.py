@@ -32,39 +32,47 @@ def load_protocol(project=PROJECT):
     return value
 
 
-def persistent_states(records, field, protocol):
-    """Only past flags/closed minute IDs enter persistence, never outcome labels."""
-    active = False
-    entry = exit_count = 0
-    previous = previous_decision = None
-    result = []
-    for row in sorted(records, key=lambda r: utc_time(r["window_end"])):
-        anchor, decision = utc_time(row["window_end"]), utc_time(row["decision_at"])
-        if (decision < anchor or previous is not None and anchor <= previous
-            or previous_decision is not None and decision < previous_decision):
+class DetectorPersistence:
+    """Apply the replay entry and exit rules to one chronological flag stream."""
+
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.active = False
+        self.entry = self.exit_count = 0
+        self.previous = self.previous_decision = None
+
+    def update(self, window_end, decision_at, flag):
+        anchor, decision = utc_time(window_end), utc_time(decision_at)
+        if (decision < anchor or self.previous is not None and anchor <= self.previous
+            or self.previous_decision is not None and decision < self.previous_decision):
             raise ValueError("duplicate/inverted feature clocks")
-        if previous is None or (anchor - previous).total_seconds() != protocol["step_seconds"]:
-            entry = exit_count = 0
-        flag = row[field]
+        if self.previous is None or (anchor - self.previous).total_seconds() != self.protocol["step_seconds"]:
+            self.entry = self.exit_count = 0
         if flag is None:
-            entry = exit_count = 0
+            self.entry = self.exit_count = 0
         elif type(flag) is not bool:
             raise ValueError("persistence needs boolean or unavailable flags")
         elif flag:
-            entry += 1
-            exit_count = 0
+            self.entry += 1
+            self.exit_count = 0
         else:
-            exit_count += 1
-            entry = 0
-        emitted = False
-        if flag is True and not active and entry >= protocol["entry_windows"]:
-            active, emitted = True, True
-        elif flag is False and exit_count >= protocol["exit_windows"]:
-            active = False
-        result.append({"active": active, "available": flag is not None, "entered": emitted,
-                       "decision_at": row["decision_at"]})
-        previous, previous_decision = anchor, decision
-    return result
+            self.exit_count += 1
+            self.entry = 0
+        entered = flag is True and not self.active and self.entry >= self.protocol["entry_windows"]
+        if entered:
+            self.active = True
+        elif flag is False and self.exit_count >= self.protocol["exit_windows"]:
+            self.active = False
+        self.previous, self.previous_decision = anchor, decision
+        return {"active": self.active, "available": flag is not None, "entered": entered,
+                "decision_at": decision_at}
+
+
+def persistent_states(records, field, protocol):
+    """Only past flags/closed minute IDs enter persistence, never outcome labels."""
+    state = DetectorPersistence(protocol)
+    return [state.update(row["window_end"], row["decision_at"], row[field])
+            for row in sorted(records, key=lambda row: utc_time(row["window_end"]))]
 
 
 def risk_curve(labels, scores):

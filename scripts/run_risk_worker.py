@@ -16,7 +16,7 @@ import signal
 
 import asyncpg
 
-from sentinelops.ml.registry import ModelRegistry
+from sentinelops.ml.registry import ModelRegistry, ModelUnavailable
 from sentinelops.telemetry.store import ArtifactStore
 from sentinelops.remediation.pod_memory_metrics import metrics_endpoint  # local or in-cluster Collector only
 from sentinelops.workers.risk import EpisodeTracker, RiskMetrics, RiskScorer, RiskWorker, release_thresholds
@@ -30,12 +30,23 @@ async def run(args):
         raise ValueError('a selected health stream identity is required')
     if args.scratch_store.resolve() == args.source_store.resolve():
         raise ValueError('scratch store must be separate from the health store')
+    if args.lane_b_detector is not None or args.lane_b_fit_sha256 is not None:
+        from sentinelops.ml.lane_b_runtime import LaneBDetector
+
+        try:
+            lane_b_detector = LaneBDetector.load(args.model_store, model_id=args.lane_b_detector,
+                                                 fit_sha256=args.lane_b_fit_sha256)
+        except ModelUnavailable as exc:
+            raise SystemExit('risk worker failed: ' + str(exc)) from None
+    else:
+        lane_b_detector = None
     registry = ModelRegistry.load(ArtifactStore(args.model_store), args.model_release_ref)
     thresholds = release_thresholds(registry)
     metrics = RiskMetrics.otlp(metrics_endpoint(args.metrics_otlp_endpoint), thresholds=thresholds)
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=2, command_timeout=10, **options)
     try:
-        scorer = RiskScorer(ArtifactStore(args.source_store), ArtifactStore(args.scratch_store), registry)
+        scorer = RiskScorer(ArtifactStore(args.source_store), ArtifactStore(args.scratch_store), registry,
+                            lane_b_detector=lane_b_detector)
         worker = RiskWorker(pool, args.health_stream, scorer, EpisodeTracker(), metrics)
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -57,6 +68,8 @@ def main():
     parser.add_argument('--scratch-store', type=Path, required=True, help='Separate writable store for derived artifacts')
     parser.add_argument('--model-store', type=Path, required=True)
     parser.add_argument('--model-release-ref', required=True)
+    parser.add_argument('--lane-b-detector', help='Explicit Lane B detector ID (adsketch or adsketch_mad_or)')
+    parser.add_argument('--lane-b-fit-sha256', help='SHA-256 of fit/b/fit.json in the model store')
     parser.add_argument('--metrics-otlp-endpoint', required=True)
     parser.add_argument('--poll-seconds', type=float, default=5.)
     args = parser.parse_args()
