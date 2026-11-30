@@ -149,12 +149,10 @@ def project_alibaba_proxy_events(windows) -> tuple[list[dict], set[tuple]]:
             reason = None
             if onset < first:
                 reason = 'onset-before-scoring-range'
-            elif onset - _HISTORY * _MINUTE < min(labels):
+            elif onset - _HISTORY * _MINUTE < min(labels) or 1 in history:
                 reason = 'insufficient-pre-onset-history'
             elif None in history:
                 reason = 'unknown-pre-onset-history'
-            elif any(history):
-                reason = 'insufficient-pre-onset-history'
             elif onset + _DEADLINE > last:
                 reason = 'insufficient-follow-up'
 
