@@ -53,9 +53,10 @@ def _unavailable(bucket_end):
 
 
 class RiskScorer:
-    def __init__(self, health_store, scratch_store, registry):
+    def __init__(self, health_store, scratch_store, registry, *, lane_b_detector=None):
         self.store = ReadThroughStore(health_store, scratch_store)
         self.health_store, self.registry = health_store, registry
+        self.lane_b_detector = lane_b_detector
 
     def score(self, batch_ref, *, now):
         batch = self.health_store.read(batch_ref)
@@ -71,6 +72,11 @@ class RiskScorer:
             results[signal['service']] = {'state': value['state'], 'risk_score': value['risk_score'],
                 'anomaly_score': inference['detection']['anomaly_score'], 'bucket_end': batch['bucket_end'],
                 'model_version': inference['model_version']}
+        if self.lane_b_detector is not None:
+            reference, detections = self.lane_b_detector.score_batch(self.health_store, batch_ref,
+                                                                    self.store.scratch, now=now)
+            for service, result in results.items():
+                result.update(anomaly_score=detections[service]['score'], detector_ref=reference)
         return results
 
 
@@ -174,10 +180,18 @@ class RiskWorker:
 
     async def poll_once(self):
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("""SELECT bucket_end, manifest_ref FROM sentinel_control.health_batches
-                WHERE stream_id=$1 ORDER BY bucket_end DESC LIMIT 1""", self.stream_id)
-        if row is None or (self.last is not None and row['bucket_end'] <= self.last):
-            return None
+            if self.last is not None and getattr(self.scorer, 'lane_b_detector', None) is not None:
+                rows = await conn.fetch("""SELECT bucket_end, manifest_ref FROM sentinel_control.health_batches
+                    WHERE stream_id=$1 AND bucket_end > $2 ORDER BY bucket_end ASC""", self.stream_id, self.last)
+            else:
+                row = await conn.fetchrow("""SELECT bucket_end, manifest_ref FROM sentinel_control.health_batches
+                    WHERE stream_id=$1 ORDER BY bucket_end DESC LIMIT 1""", self.stream_id)
+                rows = (row,) if row is not None and (self.last is None or row['bucket_end'] > self.last) else ()
+        for row in rows:
+            await self._score_bucket(row)
+        return self.last if rows else None
+
+    async def _score_bucket(self, row):
         bucket_end, now = row['bucket_end'], self.clock()
         try:
             results = await asyncio.to_thread(self.scorer.score, row['manifest_ref'], now=now)
@@ -192,7 +206,6 @@ class RiskWorker:
                 logger.info('risk episode %s service=%s started_at=%s', episode['event'], service, episode['started_at'])
             self.metrics.publish(service, result, episode, scored_at=now.timestamp())
         self.last = bucket_end
-        return bucket_end
 
     async def run(self, stop, *, poll_seconds=5.):
         while not stop.is_set():

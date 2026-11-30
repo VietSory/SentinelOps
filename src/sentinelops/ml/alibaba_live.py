@@ -14,12 +14,12 @@ def project_relative_window(store, batch_ref, service, *, as_of, config):
     """Project the final window only; missing or late observations never become zeros."""
     if service not in BUSINESS_ROUTES:
         raise ValueError("relative projection requires a registered business service")
-    history = _accepted_minutes(store, batch_ref, as_of=as_of, config=config)
+    window = config["window_minutes"]
+    history = _accepted_minutes(store, batch_ref, as_of=as_of, count=window + config["baseline"]["max_minutes"])
     if history is None:
         return None
     end, _, rows = history
     rows = rows[service]
-    window = config["window_minutes"]
     anchor_minute = int(end.timestamp()) // 60
     values = relative_feature_values({minute: (rt, rate) for minute, (rt, rate, _) in rows.items()},
                                      anchor_minute, config)
@@ -34,7 +34,7 @@ def project_relative_window(store, batch_ref, service, *, as_of, config):
     }
 
 
-def _accepted_minutes(store, batch_ref, *, as_of, config, extra_minutes=0):
+def _accepted_minutes(store, batch_ref, *, as_of, count, allow_zero=False):
     """Decode the bounded accepted history once for all registered services."""
     anchor = store.read(batch_ref)
     identity = anchor["identity"]
@@ -48,8 +48,6 @@ def _accepted_minutes(store, batch_ref, *, as_of, config, extra_minutes=0):
     if end > as_of or utc_time(anchor["evaluated_at"]) > as_of:
         return None
 
-    window = config["window_minutes"]
-    count = window + config["baseline"]["max_minutes"] + extra_minutes
     rows = {service: {} for service in BUSINESS_ROUTES}
     batch = anchor
     for offset in range(count):
@@ -73,7 +71,7 @@ def _accepted_minutes(store, batch_ref, *, as_of, config, extra_minutes=0):
                 except (ValueError, KeyError, TypeError):
                     continue
                 if (observation["quality"]["eligible_for_inference"] and mean is not None
-                    and math.isfinite(mean) and mean > 0):
+                    and math.isfinite(mean) and (mean > 0 or allow_zero and mean == 0)):
                     rows[raw["service"]][int(bucket_end.timestamp()) // 60] = (
                         mean, observation["measurements"]["request_count"], ref)
         if not batch["previous_batch_ref"] or offset == count - 1:
@@ -83,11 +81,17 @@ def _accepted_minutes(store, batch_ref, *, as_of, config, extra_minutes=0):
     return end, identity, rows
 
 
+def accepted_detector_minutes(store, batch_ref, *, as_of, count):
+    """Read accepted v2 mean latency for the frozen Lane B transform."""
+    return _accepted_minutes(store, batch_ref, as_of=as_of, count=count, allow_zero=True)
+
+
 def project_graph_window(store, batch_ref, *, node_ids, topology, as_of, config, self_only=False):
     """Project development graph inputs; this does not select or activate an estimator."""
     from sentinelops.ml.ltfp_graph import build_graph_input
 
-    history = _accepted_minutes(store, batch_ref, as_of=as_of, config=config, extra_minutes=4)
+    count = config["window_minutes"] + config["baseline"]["max_minutes"] + 4
+    history = _accepted_minutes(store, batch_ref, as_of=as_of, count=count)
     if history is None:
         return None
     end, identity, rows = history

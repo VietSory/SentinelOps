@@ -47,6 +47,24 @@ The Alibaba bundle runs in the incident worker on accepted Prometheus v2 history
 Consumers read its available detection and risk signals from the pinned incident
 revision. Missing history leaves the corresponding signal unavailable.
 
+The risk worker can run a frozen Lane B detector for runtime parity. Give
+`scripts/run_risk_worker.py` both `--lane-b-detector adsketch` (or
+`adsketch_mad_or`) and `--lane-b-fit-sha256 SHA`. Place the frozen checkpoint at
+`fit/b/fit.json` under `--model-store`. Use the fit file SHA-256 from the Lane B
+freeze. The risk worker exits with `model_unavailable` if the pair is incomplete,
+the fit is missing or invalid, or the selected operating point is unavailable.
+Omit both flags to run the default validated release.
+
+For each consumed bucket, look in `--scratch-store/signals` for the
+`lane-b-detector/v1` receipt. It pins the fit digest, accepted batch and decision
+time and records per-service scores, threshold flags and persistence. A missing
+Lane B score is stored as `null`. Replay the same accepted mean latencies with
+the recorded decision times and compare raw scores within `1e-6`. Start replay
+at the worker session's first consumed bucket because persistence is in memory.
+The validated Alibaba release still supplies the risk forecast and the
+incident worker's model signals. Lane B release approval remains a separate
+decision under ADR-021.
+
 For EKS delivery of `de38fc6b`, see the
 [modelwire runbook](../../scripts/aws_demo/MODELWIRE.md): exact release-store
 layout, checksum-verified local/S3-to-PVC Jobs, worker/controller selection and
