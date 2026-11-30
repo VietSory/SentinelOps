@@ -16,7 +16,7 @@ from sentinelops.telemetry.core import BUSINESS_ROUTES, timestamp
 from sentinelops.telemetry.prometheus import SOURCE_PROFILE_V2
 from sentinelops.telemetry.store import ArtifactStore
 from sentinelops.workers.health import HealthWorker
-from sentinelops.workers.risk import RiskScorer
+from sentinelops.workers.risk import EpisodeTracker, RiskScorer, RiskWorker
 from test_health_source import POLICY, START, capture
 from test_model_benchmark_detector_fit import _series, _service_names
 
@@ -72,13 +72,13 @@ def test_risk_worker_invalid_selection_exits_before_loading_baseline(tmp_path, f
         asyncio.run(run_risk_worker.run(args))
 
 
-def _health_history(store, values):
+def _health_history(store, values, *, start=START):
     worker = HealthWorker(None, store, POLICY, endpoint='http://127.0.0.1:9090', environment='fixture',
                           configuration_hash='a' * 64, source_profile=SOURCE_PROFILE_V2)
     normalization = store.write('manifests', {'feature_refs': []})
     refs, windows, previous = [], [], None
     for index, value in enumerate(values):
-        end = START + timedelta(minutes=index)
+        end = start + timedelta(minutes=index)
         now = end + timedelta(seconds=40)
         raw_refs = []
         for service in BUSINESS_ROUTES:
@@ -140,3 +140,71 @@ def test_risk_worker_score_and_persistence_match_replay(tmp_path, fit_pin, model
             assert got['component_availability'] == row['component_availability']
             assert (got['pattern_kind'], got['pattern_id']) == (row['pattern_kind'], row['pattern_id'])
             assert got['emitted'] == (row['emitted_at'] is not None)
+
+
+@pytest.mark.parametrize('model_id', [COMBO_MODEL, None], ids=['lane-b', 'baseline'])
+def test_poll_once_with_two_new_committed_buckets(tmp_path, fit_pin, model_id):
+    root, digest = fit_pin
+    health, scratch = ArtifactStore(tmp_path / 'health'), ArtifactStore(tmp_path / 'scratch')
+    first = START.replace(hour=12)
+    timeline, windows = _health_history(health, [10.0] * 10 + [10_000_000.0] * 2,
+                                        start=first - timedelta(minutes=9))
+    stream_id = windows[0]['run_id']
+    detector = LaneBDetector.load(root, model_id=model_id, fit_sha256=digest) if model_id else None
+    scorer = RiskScorer(health, scratch, ModelRegistry(), lane_b_detector=detector)
+
+    class Pool:
+        committed = timeline[:-2]
+
+        def acquire(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def fetchrow(self, query, stream):
+            assert stream == stream_id and 'ORDER BY bucket_end DESC LIMIT 1' in query
+            ref, end, _ = self.committed[-1]
+            return {'manifest_ref': ref, 'bucket_end': end}
+
+        async def fetch(self, query, stream, last):
+            assert stream == stream_id and 'bucket_end > $2 ORDER BY bucket_end ASC' in query
+            return [{'manifest_ref': ref, 'bucket_end': end} for ref, end, _ in self.committed if end > last]
+
+    service = next(iter(BUSINESS_ROUTES))
+    seen = []
+
+    def publish(name, result, episode, *, scored_at):
+        if name == service:
+            seen.append(result)
+
+    async def poll():
+        pool = Pool()
+        worker = RiskWorker(pool, stream_id, scorer, EpisodeTracker(), SimpleNamespace(publish=publish),
+                            clock=lambda: pool.committed[-1][2])
+        assert await worker.poll_once() == first
+        pool.committed = timeline
+        assert await worker.poll_once() == first + timedelta(minutes=2)
+        assert await worker.poll_once() is None
+
+    asyncio.run(poll())
+    if detector is None:
+        assert [row['bucket_end'] for row in seen] == [timestamp(first), timestamp(first + timedelta(minutes=2))]
+        return
+
+    assert [row['bucket_end'] for row in seen] == [timestamp(end) for _, end, _ in timeline[-3:]]
+    actual = [scratch.read(row['detector_ref'])['detections'][service] for row in seen]
+    assert [row['flag'] for row in actual] == [False, True, True]
+    assert [row['is_anomalous'] for row in actual] == [False, False, True]
+    assert [row['emitted'] for row in actual] == [False, False, True]
+
+    base = score_detector_windows(detector.fit.model, windows, clock='replay')
+    replay = [row for row in append_combo_predictions(base, detector.operating_point)
+              if row['service'] == service and row['model_id'] == COMBO_MODEL and row['bucket_end'] >= timestamp(first)]
+    protocol = {'step_seconds': 60, 'entry_windows': 2, 'exit_windows': 2}
+    alerts = _episodes(replay, detector.operating_point['threshold'], protocol)
+    assert [row['bucket_end'] for row in alerts] == [seen[-1]['bucket_end']]
+    assert [row['score'] for row in actual] == pytest.approx([row['score'] for row in replay], rel=0, abs=1e-6)
