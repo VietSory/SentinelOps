@@ -1,5 +1,7 @@
 # Lane B benchmark và nghiệm thu local
 
+> Cập nhật 30-11-2026: xếp hạng Alibaba v17 trả **KEEP** (`higher-false-incident-cost`), release giữ IF `de38fc6b` và gate local Q-04..Q-06 chờ code chấm capture đã seal được review và merge. [ADR-023](../adr/ADR-023-lane-b-v17-result.md)
+>
 > Cập nhật 27-11-2026: tiêu chí non-inferiority và việc cần làm trước freeze v17 nằm trong [kế hoạch v17](MODEL_BENCHMARK_V17_PLAN.md).
 >
 > Cập nhật 28-11-2026: khai báo trước Lane B v17 theo SPEC v2 (rule event Alibaba proxy D1 nhãn `> 2,0×` median với warmup từ phút 259, ứng viên `adsketch_mad_or` D2, 9 nhánh gate đối xứng D3 tách `scope='alibaba-proxy-ranking'`, tên hàng "ADSketch, biến thể tìm kiếm giới hạn" và trạng thái B-1..B-8) nằm trong [mục 5 kế hoạch v17](MODEL_BENCHMARK_V17_PLAN.md#5-lane-b-khai-báo-trước-v17) và [ADR-021](../adr/ADR-021-lane-b-v17-preregistration.md).
