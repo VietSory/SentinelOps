@@ -117,9 +117,9 @@ def driver_command(mode, demo):
             '--server', 'https://kubernetes.default.svc', '--environment', 'dev',
             '--source-store', '/artifacts/health', '--review-store', '/artifacts/review',
             '--store', '/artifacts/remediation', '--deployment-change-store', '/artifacts/deployment-changes',
-            '--target', '/etc/sentinelops/remediation/target.json', '--token-file', '/credentials/payment/token',
-            '--ca-file', '/credentials/payment/ca.crt', '--observer-token-file', '/credentials/observer/token',
-            '--observer-ca-file', '/credentials/observer/ca.crt', '--kill-switch', '/artifacts/remediation/KILL_SWITCH',
+            '--target', '/etc/sentinelops/remediation/target.json', '--token-file', '/tmp/console-credentials/payment/token',
+            '--ca-file', '/tmp/console-credentials/payment/ca.crt', '--observer-token-file', '/tmp/console-credentials/observer/token',
+            '--observer-ca-file', '/tmp/console-credentials/observer/ca.crt', '--kill-switch', '/artifacts/remediation/KILL_SWITCH',
             '--output', '/tmp/console-' + uuid4().hex] + parameters + (
                 ['--require-quiet-baseline'] if mode in ('abrupt', 'gradual') else [])
 
@@ -139,9 +139,17 @@ def main():
             reset(deployment, index, images)
             return
         # Fixed Python launcher binds secrets from pod env without reflecting them in argv/logs.
-        launcher = '''import fcntl, os, subprocess, sys
+        launcher = '''import fcntl, os, shutil, subprocess, sys
 with open('/tmp/console-driver.lock', 'w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # The driver requires owned 0600 regular files; copy the kubelet-rotated tokens fresh per run.
+    os.umask(0o077)
+    for part in ('payment', 'observer'):
+        target = os.path.join('/tmp/console-credentials', part)
+        os.makedirs(target, mode=0o700, exist_ok=True)
+        for name in ('token', 'ca.crt'):
+            shutil.copyfile(os.path.join('/credentials', part, name), os.path.join(target, name) + '.new')
+            os.replace(os.path.join(target, name) + '.new', os.path.join(target, name))
     command = sys.argv[1:] + ['--health-stream', os.environ['HEALTH_STREAM'],
         '--ledger-ref', os.environ['SENTINELOPS_KNOWN_GOOD_LEDGER_REF'],
         '--approved-by', os.environ['SENTINELOPS_KNOWN_GOOD_APPROVED_BY']]

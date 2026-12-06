@@ -76,3 +76,10 @@ def test_stale_cluster_uid_blocks_before_any_mutation(tmp_path):
         with pytest.raises(AssertionError):
             adapter.preflight()
         run.assert_not_called()
+
+
+def test_driver_reads_private_token_copies_not_the_projected_symlinks():
+    # LocalKubernetes rejects the kubelet's projected symlinks; the launcher copies them per run.
+    command = adapter.driver_command('abrupt', DEMO)
+    for flag in ('--token-file', '--ca-file', '--observer-token-file', '--observer-ca-file'):
+        assert command[command.index(flag) + 1].startswith('/tmp/console-credentials/')
