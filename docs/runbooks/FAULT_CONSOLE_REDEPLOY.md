@@ -156,15 +156,16 @@ visible when a later manual recovery adds its own provenance.
 
 Use [the source idle Job](../../scripts/aws_demo/demo-runner.yaml) and
 [`run_runbook_demo.py`](../../scripts/run_runbook_demo.py), rather than a copied
-runner with dated cluster/PVC/health values. Before preparing the idle Job:
+runner with dated cluster/PVC/health values. `prepare_console_runner` renders that
+template as a single-replica runner Deployment. Before preparing it:
 
 1. Read `--health-stream` and `--source-store` from the live remediation controller.
    The stream must equal `SENTINELOPS_HEALTH_STREAM` in
    `sentinelops-workers-runtime`. The root can be `/artifacts/health` itself or a
    reviewed subdirectory; do not require a dated suffix.
-2. Bind the Job's `HEALTH_ROOT`, `HEALTH_STREAM`, target ConfigMap, known-good
+2. Bind the runner's `HEALTH_ROOT`, `HEALTH_STREAM`, target ConfigMap, known-good
    registry and PVC names to that same current runtime. Pin its image digest and
-   record its actual Pod UID. Creating the idle Job must not invoke the driver.
+   record its Deployment UID. Creating the idle runner must not invoke the driver.
 3. Configure abrupt and gradual wrappers to invoke the source driver only after a
    console click. Use `--rounds 1`, the matching `--scenario`, and no `--approve-as`.
    For the standard gradual image, record
@@ -174,9 +175,11 @@ runner with dated cluster/PVC/health values. Before preparing the idle Job:
    that restores an image after timeout. A driver timeout is not recovery; inspect
    current state before any explicit operator reset.
 
-The idle Job has a four-hour active deadline and copies credentials during init.
-Check its creation time and Pod readiness before starting a regression. Expiry or
-missing mounts require a newly reviewed idle Job, never an automatic scenario retry.
+The idle runner has no active deadline and mounts the kubelet-rotated
+ServiceAccount token directly, so it does not expire during a demo day. Each
+adapter call resolves the single running Pod by label. Check Pod readiness before
+starting a regression; missing mounts require a newly reviewed runner, never an
+automatic scenario retry.
 When adding the OOM sidecar, preserve the updated desired controller manifest;
 reapplying a pre-OOM workers manifest would remove the sidecar.
 
@@ -206,7 +209,7 @@ Inventory project workloads with `k get deployments` and the expected current
 manifest. Do not assert a fixed project count against `kubectl get deployments -A`:
 that includes EKS system workloads. Check PVCs and model pins independently.
 
-At demo end, stop only its console/forward processes and remove its idle Job,
+At demo end, stop only its console/forward processes and remove its idle runner Deployment,
 temporary ConfigMap and optional operator node binding. Preserve PVCs and model
 artifacts. Existing deployment fixes for risk CLI arguments and public UI asset
 permissions are in commits `2cb8495` and `ff89e65`; use their successful CI evidence

@@ -40,13 +40,39 @@ def render(name, images, runtime):
             volume['persistentVolumeClaim']['claimName'] = claims[volume['persistentVolumeClaim']['claimName']]
         if volume['name'] == 'driver':
             volume['configMap']['name'] = config['metadata']['name']
-    return [config, job], hashlib.sha256(driver.encode()).hexdigest()
+    return [config, deployment(name, job)], hashlib.sha256(driver.encode()).hexdigest()
+
+
+def deployment(name, job):
+    """A Job dies at its 4h deadline and its init-copied token expires with it.
+
+    The console runner is a single-replica Deployment instead: no deadline, and the
+    containers read the kubelet-rotated projected token directly.
+    """
+    pod = job['spec']['template']
+    spec = pod['spec']
+    labels = {**pod['metadata'].get('labels', {}), 'app': name}
+    pod['metadata']['labels'] = labels
+    spec.pop('activeDeadlineSeconds', None)
+    spec.pop('initContainers', None)
+    spec['restartPolicy'] = 'Always'
+    runner = spec['containers'][0]
+    runner['command'] = ['sleep', 'infinity']
+    runner['volumeMounts'] = [m for m in runner['volumeMounts'] if m['name'] != 'credentials'] + [
+        {'name': 'payment-token', 'mountPath': '/credentials/payment', 'readOnly': True},
+        {'name': 'observer-token', 'mountPath': '/credentials/observer', 'readOnly': True}]
+    spec['volumes'] = [v for v in spec['volumes'] if v['name'] != 'credentials']
+    metadata = {k: job['metadata'][k] for k in ('name', 'namespace')}
+    metadata['labels'] = labels
+    return {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': metadata,
+            'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'},
+                     'selector': {'matchLabels': {'app': name}}, 'template': pod}}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--name', default=os.environ.get('SENTINELOPS_CONSOLE_RUNNER_NAME'),
-                        help='new explicit Job name; an existing Job is never replaced')
+                        help='new explicit runner Deployment name; an existing one is never replaced')
     args = parser.parse_args()
     if not args.name:
         parser.error('--name or SENTINELOPS_CONSOLE_RUNNER_NAME is required')
@@ -64,18 +90,13 @@ def main():
     subprocess.run(['kubeconform', '-strict', '-summary', '-kubernetes-version', '1.34.0', str(path)], check=True)
     kube = kube_args()
     subprocess.run(kube + ['create', '-f', str(path)], check=True)
-    subprocess.run(kube + ['wait', '--for=condition=Ready', 'pod', '-l',
-        'job-name=' + args.name, '--timeout=300s'], check=True)
-    pods = json.loads(subprocess.check_output(kube + ['get', 'pods', '-l',
-        'job-name=' + args.name, '-o', 'json'], text=True))['items']
-    assert len(pods) == 1
-    (work / 'console-runner.json').write_text(json.dumps({'job': args.name,
-        'pod': pods[0]['metadata']['name'], 'pod_uid': pods[0]['metadata']['uid'],
+    subprocess.run(kube + ['rollout', 'status', 'deployment/' + args.name, '--timeout=300s'], check=True)
+    runner = json.loads(subprocess.check_output(kube + ['get', 'deployment', args.name, '-o', 'json'], text=True))
+    (work / 'console-runner.json').write_text(json.dumps({'deployment': args.name,
+        'deployment_uid': runner['metadata']['uid'],
         'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo_root(), text=True).strip(),
-        'driver_sha256': driver_hash, 'timeout_seconds': documents[1]['spec']['activeDeadlineSeconds'],
-        'fault_started': False, 'automatic_approval': False}, indent=2))
+        'driver_sha256': driver_hash, 'fault_started': False, 'automatic_approval': False}, indent=2))
     print('IDLE_CONSOLE_RUNNER_READY; no driver, fault or approval invoked', flush=True)
-
 
 if __name__ == '__main__':
     main()

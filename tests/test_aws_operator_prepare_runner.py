@@ -15,16 +15,25 @@ RUNTIME = {'health_store_claim': 'health-current', 'known_good_store_claim': 're
 def test_render_binds_current_source_and_claims_without_starting_driver(monkeypatch):
     monkeypatch.setenv('SENTINELOPS_AWS_NAMESPACE', 'reviewed-namespace')
     documents, digest = prepare.render('reviewed-idle-runner', {'control-plane': IMAGE}, RUNTIME)
-    config, job = documents
+    config, runner = documents
     assert config['metadata'] == {'name': 'reviewed-idle-runner-script', 'namespace': 'reviewed-namespace'}
-    assert job['metadata']['namespace'] == 'reviewed-namespace'
+    assert runner['kind'] == 'Deployment' and runner['spec']['replicas'] == 1
+    assert runner['metadata']['namespace'] == 'reviewed-namespace'
+    assert runner['spec']['selector']['matchLabels'] == {'app': 'reviewed-idle-runner'}
+    assert runner['spec']['template']['metadata']['labels']['app'] == 'reviewed-idle-runner'
     assert set(config['data']) == {'run_runbook_demo.py', 'check_risk_quiet.py'}
     assert digest == hashlib.sha256(config['data']['run_runbook_demo.py'].encode()).hexdigest()
-    pod = job['spec']['template']['spec']
-    assert pod['containers'][0]['command'] == ['sleep', '14400']
-    assert job['spec']['activeDeadlineSeconds'] == 14400
+    pod = runner['spec']['template']['spec']
+    # No 4h deadline and no one-time token copy: the runner outlives a demo day.
+    assert pod['containers'][0]['command'] == ['sleep', 'infinity']
+    assert 'activeDeadlineSeconds' not in pod and 'activeDeadlineSeconds' not in runner['spec']
+    assert 'initContainers' not in pod and pod['restartPolicy'] == 'Always'
     assert pod['automountServiceAccountToken'] is False
-    assert all(container['image'] == IMAGE for container in pod['containers'] + pod['initContainers'])
+    assert all(container['image'] == IMAGE for container in pod['containers'])
+    mounts = {m['mountPath']: m['name'] for m in pod['containers'][0]['volumeMounts']}
+    assert mounts['/credentials/payment'] == 'payment-token'
+    assert mounts['/credentials/observer'] == 'observer-token'
+    assert 'credentials' not in {v['name'] for v in pod['volumes']}
     assert {v['persistentVolumeClaim']['claimName'] for v in pod['volumes']
             if 'persistentVolumeClaim' in v} == set(RUNTIME.values())
     driver = next(v for v in pod['volumes'] if v['name'] == 'driver')['configMap']

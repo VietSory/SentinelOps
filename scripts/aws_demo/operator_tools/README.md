@@ -68,8 +68,10 @@ python -m scripts.aws_demo.operator_tools.console_runner gradual --check
 
 Preparation creates an idle runner and mounts the checked-out driver and quiet
 checker. It does not start a fault, choose a new model, or approve a proposal.
-Keep its `console-runner.json` binding; it records the Pod UID and source/hash.
-Replace an expired runner with a new name. Do not reuse an old Pod binding.
+The runner is a single-replica Deployment without a deadline; its containers read
+the kubelet-rotated ServiceAccount token directly, so it stays usable across a
+demo day. Keep its `console-runner.json` binding; it records the Deployment UID
+and source/hash, and each adapter call resolves the one running Pod by label.
 
 Forward Payment and Inventory HTTP ports to `127.0.0.1:18081` and
 `127.0.0.1:18082`; forward Prometheus to `127.0.0.1:19090`. Use the ports in the

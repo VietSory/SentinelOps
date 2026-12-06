@@ -50,9 +50,14 @@ def preflight(require_good=True):
     assert args[args.index('--health-stream') + 1] == runtime['health_stream']
     assert args[args.index('--source-store') + 1] == '/artifacts/health'
     assert '--policy-enabled' in args
-    pod = get('pod', runner['pod'])
-    assert pod['metadata']['uid'] == runner['pod_uid']
-    assert pod['metadata'].get('deletionTimestamp') is None
+    # The runner Deployment may replace its Pod; resolve the single live Pod on every call.
+    assert get('deployment', runner['deployment'])['metadata']['uid'] == runner['deployment_uid']
+    pods = [pod for pod in json.loads(call(['-n', NS, 'get', 'pods', '-l', 'app=' + runner['deployment'],
+                                            '-o', 'json']))['items']
+            if pod['metadata'].get('deletionTimestamp') is None and pod['status'].get('phase') == 'Running']
+    assert len(pods) == 1, 'expected exactly one running console runner Pod'
+    pod = pods[0]
+    runner['pod'] = pod['metadata']['name']
     assert any(c['type'] == 'Ready' and c['status'] == 'True' for c in pod['status']['conditions'])
     assert pod['spec']['containers'][0]['image'] == images['control-plane']
     env = {e['name']: e for e in pod['spec']['containers'][0]['env']}
