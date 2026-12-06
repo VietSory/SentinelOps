@@ -443,7 +443,10 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
                                                             'optional': False}}}
               for variable, secret, key in (
                 ('CONTROL_DATABASE_URL', 'control-runtime', 'database-url'),
-                ('UI_DATABASE_PASSWORD', 'control-runtime', 'password'))]]
+                ('UI_DATABASE_PASSWORD', 'control-runtime', 'password'))],
+            # Execution log / action history: SELECT-only login, same optional Secret as the notifier.
+            {'name': 'SENTINELOPS_ACTION_READ_DATABASE_URL', 'valueFrom': {'secretKeyRef': {
+                'name': 'remediation-read', 'key': 'action-read-database-url', 'optional': True}}}]
         probe = {'exec': {'command': ['python', '-c',
             'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health",timeout=2).read()']},
             'periodSeconds': 10, 'timeoutSeconds': 3}

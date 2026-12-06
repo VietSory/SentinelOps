@@ -67,7 +67,7 @@ def test_early_warning_risk_sidecar_arguments_match_cli(monkeypatch):
     assert parsed == [True]
 
 
-def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_action_credentials():
+def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_action_write_credentials():
     documents = worker.render(IMAGE, **PARAMETERS, demo_ui=True)
     assert not any(d['kind'] in ('Service', 'Ingress') for d in documents)
     pod = controller(documents)['spec']['template']['spec']
@@ -85,7 +85,11 @@ def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_a
     env = {e['name']: e for e in ui['env']}
     assert env['SENTINELOPS_ENV']['value'] == 'aws-dev'
     assert env['SENTINELOPS_ENABLE_DEMO']['value'] == 'false'
-    assert not any('ACTION' in name or 'TOKEN' in name for name in env)
+    # Only the SELECT-only action journal login (execution log); never write credentials or tokens.
+    assert env['SENTINELOPS_ACTION_READ_DATABASE_URL']['valueFrom'] == {'secretKeyRef': {
+        'name': 'remediation-read', 'key': 'action-read-database-url', 'optional': True}}
+    assert not any(('ACTION' in name and name != 'SENTINELOPS_ACTION_READ_DATABASE_URL') or 'TOKEN' in name
+                   for name in env)
     assert '0.0.0.0' in ui['command'][2] and 'access_log=False' in ui['command'][2]
     assert ui['securityContext']['readOnlyRootFilesystem']
     assert len(controller(worker.render(IMAGE, **PARAMETERS))['spec']['template']['spec']['containers']) == 1
@@ -106,6 +110,8 @@ def test_ui_bootstrap_uses_nonlocal_oidc_and_urlencodes_database_password(monkey
                      ('control-runtime', 'password'): 'space @:/?#%'}
     for item in ui['env']:
         ref = item.get('valueFrom', {}).get('secretKeyRef')
+        if ref is not None and ref.get('optional') and (ref['name'], ref['key']) not in secret_values:
+            continue  # an absent optional Secret leaves the variable unset, as in Kubernetes
         monkeypatch.setenv(item['name'], item['value'] if ref is None else secret_values[ref['name'], ref['key']])
     seen = []
     for name, value in {'SENTINELOPS_OIDC_ISSUER': 'https://identity.invalid/pool',
