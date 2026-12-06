@@ -108,10 +108,21 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
            incident_metrics_instance: str = 'incidents-0',
            early_warning: bool = False, alerts_topic_arn: str | None = None,
            ui_url: str | None = None, alerts_otlp_endpoint: str | None = None,
-           demo_ui_image: str | None = None) -> list[dict]:
+           demo_ui_image: str | None = None,
+           lane_b_detector: str | None = None, lane_b_fit_sha256: str | None = None) -> list[dict]:
     image_digest(image)
     if type(early_warning) is not bool:
         raise ValueError('early_warning must be an explicit boolean')
+    if (lane_b_detector is None) != (lane_b_fit_sha256 is None):
+        raise ValueError('a Lane B detector needs both its ID and the fit SHA-256')
+    if lane_b_detector is not None:
+        # The frozen fit lives at fit/b/fit.json on the same model PVC; see MODEL_PIPELINE.md.
+        if not early_warning:
+            raise ValueError('a Lane B detector runs in the risk worker and requires early warning')
+        if lane_b_detector not in ('adsketch', 'adsketch_mad_or'):
+            raise ValueError('Lane B detector must be adsketch or adsketch_mad_or')
+        if not isinstance(lane_b_fit_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', lane_b_fit_sha256):
+            raise ValueError('Lane B fit SHA-256 must be 64 lowercase hex characters')
     if early_warning:
         # The risk worker scores with the deployed release and exports to the in-cluster Collector only.
         if not model_claim or not model_release_ref:
@@ -276,7 +287,9 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
                 'args': common_args + ['--health-stream', '$(SENTINELOPS_HEALTH_STREAM)',
                     '--source-store', HEALTH_ROOT, '--scratch-store', '/risk-scratch',
                     '--model-store', '/models', '--model-release-ref', model_release_ref,
-                    '--metrics-otlp-endpoint', alerts_otlp_endpoint],
+                    '--metrics-otlp-endpoint', alerts_otlp_endpoint] + (
+                    ['--lane-b-detector', lane_b_detector, '--lane-b-fit-sha256', lane_b_fit_sha256]
+                    if lane_b_detector is not None else []),
                 'envFrom': [{'configMapRef': {'name': CONFIG}}], 'env': [
                     {'name': 'CONTROL_DATABASE_URL', 'valueFrom': {'secretKeyRef': {
                         'name': 'control-runtime', 'key': 'database-url', 'optional': False}}},

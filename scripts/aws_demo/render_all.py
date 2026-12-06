@@ -106,7 +106,8 @@ def render(images, tf, runtime):
         trace_sampling_percentage=bindings['trace_sampling_percentage'])
     api_options = {}
     worker_options = {key: runtime[key] for key in ('remediation_store_claim', 'known_good_store_claim',
-        'deployment_change_store_claim', 'model_claim', 'model_release_ref', 'policy_enabled') if key in runtime}
+        'deployment_change_store_claim', 'model_claim', 'model_release_ref', 'policy_enabled',
+        'lane_b_detector', 'lane_b_fit_sha256') if key in runtime}
     if early_warning:
         if images['operator-ui'] == images['control-plane']:
             raise ValueError('operator-ui must be the distinct live overlay digest')

@@ -889,3 +889,46 @@ def test_operator_ui_sees_the_controller_model_release():
     plain = controller(worker.render(IMAGE, **PARAMETERS, demo_ui=True))['spec']['template']['spec']
     ui = next(c for c in plain['containers'] if c['name'] == 'operator-ui')
     assert not any('MODEL' in e['name'] for e in ui['env'])
+
+
+EARLY = dict(early_warning=True, model_claim='model-artifacts', model_release_ref=RELEASE,
+             alerts_otlp_endpoint='http://otel-collector.sentinelops-b-actions.svc.cluster.local:4317',
+             ui_url='https://demo.example.invalid/ui/')
+FIT = 'ab' * 32
+
+
+def risk_args(documents):
+    incident = next(d for d in documents if d['kind'] == 'Deployment'
+                    and d['metadata']['name'] == 'sentinelops-incident-worker')
+    return next(c for c in incident['spec']['template']['spec']['containers'] if c['name'] == 'risk-worker')['args']
+
+
+def test_lane_b_detector_is_rendered_into_the_risk_worker_and_parses(monkeypatch):
+    pytest.importorskip('numpy')
+    from scripts import run_risk_worker
+    args = risk_args(worker.render(IMAGE, **PARAMETERS, **EARLY, lane_b_detector='adsketch', lane_b_fit_sha256=FIT))
+    assert args[-4:] == ['--lane-b-detector', 'adsketch', '--lane-b-fit-sha256', FIT]
+    assert '--lane-b-detector' not in risk_args(worker.render(IMAGE, **PARAMETERS, **EARLY))
+    seen = []
+    monkeypatch.setattr(sys, 'argv', ['run_risk_worker.py', *[a if not a.startswith('$(') else 'x' for a in args]])
+    monkeypatch.setattr(run_risk_worker.asyncio, 'run', lambda coroutine: (seen.append(True), coroutine.close()))
+    try:
+        run_risk_worker.main()
+    except SystemExit as exc:
+        assert exc.code != 2, 'argparse rejected the rendered risk-worker arguments'
+
+
+@pytest.mark.parametrize('options, message', [
+    ({'lane_b_detector': 'adsketch'}, 'both its ID and the fit'),
+    ({'lane_b_fit_sha256': FIT}, 'both its ID and the fit'),
+    ({'lane_b_detector': 'isolation_forest', 'lane_b_fit_sha256': FIT}, 'adsketch or adsketch_mad_or'),
+    ({'lane_b_detector': 'adsketch', 'lane_b_fit_sha256': 'XYZ'}, '64 lowercase hex'),
+])
+def test_lane_b_detector_options_are_validated(options, message):
+    with pytest.raises(ValueError, match=message):
+        worker.render(IMAGE, **PARAMETERS, **EARLY, **options)
+
+
+def test_lane_b_detector_requires_the_early_warning_risk_worker():
+    with pytest.raises(ValueError, match='requires early warning'):
+        worker.render(IMAGE, **PARAMETERS, lane_b_detector='adsketch', lane_b_fit_sha256=FIT)

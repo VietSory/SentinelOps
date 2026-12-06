@@ -108,7 +108,15 @@ Thêm vào các bước trên, theo [DEMO_UPGRADE_PLAN](../../docs/delivery/DEMO
    và push vào cùng repo `sentinelops/application`.
 3. **Render demo đầy đủ.** Sau bootstrap model và edge, đặt
    `"early_warning": true` trong runtime JSON đã có `model_claim` và
-   `model_release_ref`. Chạy lại `render_all.sh` với Terraform outputs của
+   `model_release_ref`. Tạo Secret `remediation-read` bằng
+   `python scripts/aws_demo/control.py action-read … --execute` **trước** khi apply
+   `40-workers.yaml`: `operator-ui` và `notifier` tham chiếu Secret này dạng optional,
+   nên pod khởi động trước khi có Secret sẽ chạy với biến rỗng (UI báo "Action
+   history is unavailable") cho tới khi restart. Muốn risk-worker chấm bằng ADSketch
+   Lane B, chép fit đã freeze vào `fit/b/fit.json` trên PVC model rồi thêm
+   `"lane_b_detector": "adsketch"` và `"lane_b_fit_sha256": "<sha256 của fit.json>"`
+   vào runtime JSON (xem [MODEL_PIPELINE](../../docs/runbooks/MODEL_PIPELINE.md));
+   incident worker vẫn dùng release đã chọn. Chạy lại `render_all.sh` với Terraform outputs của
    work-dir mới và `images.json` có cả hai digest. `30-api.yaml` tạo OIDC
    ConfigMap và NodePort cho controller. `40-workers.yaml` thêm `risk-worker`
    vào incident-worker, `operator-ui` và `notifier` vào controller. Chờ

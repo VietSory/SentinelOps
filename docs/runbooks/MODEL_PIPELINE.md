@@ -53,7 +53,10 @@ The risk worker can run a frozen Lane B detector for runtime parity. Give
 `fit/b/fit.json` under `--model-store`. Use the fit file SHA-256 from the Lane B
 freeze. The risk worker exits with `model_unavailable` if the pair is incomplete,
 the fit is missing or invalid, or the selected operating point is unavailable.
-Omit both flags to run the default validated release.
+Omit both flags to run the default validated release. On EKS, set
+`lane_b_detector` and `lane_b_fit_sha256` in the runtime JSON passed to
+`scripts/aws_demo/render_all.sh`; the renderer adds both flags to the
+`risk-worker` sidecar and rejects a half-configured pair.
 
 For each consumed bucket, look in `--scratch-store/signals` for the
 `lane-b-detector/v1` receipt. It pins the fit digest, accepted batch and decision
