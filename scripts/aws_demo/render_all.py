@@ -70,6 +70,42 @@ def traffic(image):
     ]
 
 
+def jaeger_compat(image):
+    # The API trace endpoints read Jaeger v1 JSON; this Jaeger release only
+    # serves v3. A read-only facade bridges the two inside the cluster.
+    code = (Path(__file__).with_name('jaeger_compat.py')).read_text()
+    labels = {'app': 'jaeger-grafana-compat', 'app.kubernetes.io/part-of': 'sentinelops'}
+    metadata = {'name': 'jaeger-grafana-compat', 'namespace': testbed.NAMESPACE, 'labels': labels}
+    import hashlib
+    checksum = hashlib.sha256(code.encode()).hexdigest()
+    return [
+        {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': metadata, 'data': {'jaeger_compat.py': code}},
+        {'apiVersion': 'v1', 'kind': 'Service', 'metadata': metadata, 'spec': {
+            'type': 'ClusterIP', 'selector': {'app': 'jaeger-grafana-compat'},
+            'ports': [{'name': 'http', 'port': 16687, 'protocol': 'TCP', 'targetPort': 16687}]}},
+        {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': metadata, 'spec': {
+            'replicas': 1, 'selector': {'matchLabels': {'app': 'jaeger-grafana-compat'}},
+            'template': {'metadata': {'labels': labels, 'annotations': {
+                'sentinelops.io/config-sha256': checksum}}, 'spec': {
+                'automountServiceAccountToken': False,
+                'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001,
+                                    'seccompProfile': {'type': 'RuntimeDefault'}},
+                'containers': [{'name': 'compat', 'image': image, 'imagePullPolicy': 'IfNotPresent',
+                    'command': ['python', '-m', 'uvicorn', 'jaeger_compat:app', '--app-dir', '/bridge',
+                                '--host', '0.0.0.0', '--port', '16687', '--no-access-log'],
+                    'ports': [{'containerPort': 16687}],
+                    'readinessProbe': {'httpGet': {'path': '/health', 'port': 16687}, 'periodSeconds': 10},
+                    'resources': {'requests': {'cpu': '50m', 'memory': '64Mi'},
+                                  'limits': {'cpu': '500m', 'memory': '256Mi'}},
+                    'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
+                                        'capabilities': {'drop': ['ALL']}},
+                    'volumeMounts': [{'name': 'bridge', 'mountPath': '/bridge', 'readOnly': True},
+                                     {'name': 'tmp', 'mountPath': '/tmp'}]}],
+                'volumes': [{'name': 'bridge', 'configMap': {'name': 'jaeger-grafana-compat'}},
+                            {'name': 'tmp', 'emptyDir': {'sizeLimit': '64Mi'}}]}}}},
+    ]
+
+
 def endpoint_with_port(value):
     parsed = urlsplit(value)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
@@ -135,7 +171,8 @@ def render(images, tf, runtime):
         cluster_uid=runtime['cluster_uid'], namespace_uid=runtime['namespace_uid'],
         deployment_uids=runtime['deployment_uids'], observer_secret=runtime['observer_secret'], **worker_options)
     groups = {'10-testbed.yaml': business, '20-collector.yaml': aws,
-              '30-api.yaml': api_docs, '40-workers.yaml': worker_docs, '50-traffic.yaml': traffic(images['application'])}
+              '30-api.yaml': api_docs, '35-traces.yaml': jaeger_compat(images['control-plane']),
+              '40-workers.yaml': worker_docs, '50-traffic.yaml': traffic(images['application'])}
     # One Namespace definition per namespace; keep dependencies in numbered files.
     namespaces = {}
     for documents in groups.values():

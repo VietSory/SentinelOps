@@ -60,6 +60,9 @@ Không chạy các bước dưới đây trong tác vụ render này.
 3. `10-testbed.yaml`, chờ PostgreSQL và ba service, Prometheus/Jaeger sẵn sàng;
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
    `30-api.yaml` sau khi OIDC/DB/Secret đã sẵn sàng.
+   `35-traces.yaml` cùng lúc với API: cầu nối chỉ đọc `jaeger-grafana-compat`
+   dịch Jaeger v3 sang JSON v1 cho các endpoint trace của API. Thiếu nó, trang
+   RCA/Evidence báo trace không khả dụng (HTTP 503).
 4. `50-traffic.yaml`: bắt đầu traffic trước health history. Deployment dùng image
    application đã có httpx/sentinelops, mount ConfigMap chứa đúng hàm `drive()`
    từ `scripts/run_s2_h4.py` và wrapper nhỏ. Không import/chạy harness kind/Docker,

@@ -137,3 +137,15 @@ def test_schema_failure_does_not_publish_output(tmp_path, monkeypatch):
         pipeline.main()
     assert not output.exists()
     assert not list(output.parent.iterdir())
+
+
+def test_render_includes_trace_facade_the_api_reads():
+    from web.deployment import observability_api
+    groups = pipeline.render(*inputs())
+    config, service, deployment = groups['35-traces.yaml']
+    assert config['data']['jaeger_compat.py'] == (pipeline.ROOT / "scripts/aws_demo/jaeger_compat.py").read_text()
+    host = f"{service['metadata']['name']}.{service['metadata']['namespace']}.svc.cluster.local:{service['spec']['ports'][0]['port']}"
+    assert observability_api.TRACES == 'http://' + host
+    container = deployment['spec']['template']['spec']['containers'][0]
+    assert container['image'] == inputs()[0]['control-plane']
+    assert container['securityContext']['readOnlyRootFilesystem'] is True
