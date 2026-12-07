@@ -132,9 +132,9 @@ Ngày 05/12/2026 owner quyết định thay Isolation Forest bằng ADSketch + M
 
 **Trạng thái chạy ngày 07/12/2026.**
 
-- Container `risk-worker` của `sentinelops-incident-worker` chạy `--lane-b-detector adsketch --lane-b-fit-sha256 113e847de028b371cb47f5470c26a9b3cd9578bfcd396b8ae2d7987a124ab076`. Fit lấy từ handoff Lane B v17, trùng SHA `fit/b/fit.json` ở bảng freeze. Loader kiểm digest và cấu hình đăng ký trước, ngưỡng ADSketch 0,313, persistence 2.
+- Container `risk-worker` của `sentinelops-incident-worker` chạy `--lane-b-detector adsketch_mad_or --lane-b-fit-sha256 113e847de028b371cb47f5470c26a9b3cd9578bfcd396b8ae2d7987a124ab076`. Fit lấy từ handoff Lane B v17, trùng SHA `fit/b/fit.json` ở bảng freeze. Loader kiểm digest, cấu hình đăng ký trước và operating point `ready`; persistence 2.
 - Renderer EKS nhận `lane_b_detector` và `lane_b_fit_sha256` từ runtime JSON (e4bcae1), nên render lại không làm mất cấu hình.
 - Container `incident-worker` vẫn mở incident bằng release IF/MAD `de38fc6b`. Cảnh báo sớm XGBoost không đổi.
-- Demo đang chạy `adsketch` đơn, chưa phải `adsketch_mad_or`. Theo calibration, combo có `t_ads = null` nên cho cùng cờ với Median/MAD. Muốn chạy đúng combo thì đặt `lane_b_detector = "adsketch_mad_or"` rồi render lại.
+- Ngày 07/12/2026 demo chuyển từ `adsketch` đơn sang `adsketch_mad_or` theo đúng quyết định. Receipt `lane-b-detector/v1` đầu tiên của combo có bucket 07:59Z với ngưỡng thành phần `adsketch = null`, `median_mad = 25,618397`. Theo calibration, combo vì thế cho cùng cờ với Median/MAD.
 
 **Rollback.** Bỏ hai khóa `lane_b_*` khỏi runtime JSON rồi render lại, hoặc gỡ hai cờ trên khỏi container `risk-worker`. Release `de38fc6b` không bị thay nên không cần khôi phục model.
