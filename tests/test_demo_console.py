@@ -160,7 +160,8 @@ def test_status_reports_unavailable_without_fabricated_healthy(kind):
             assert "ALLOW_DEV_FAULT_INJECTION=true" in payment["error"]
         if kind in {"connect", "timeout"}:
             assert "port-forward" in payment["error"] and "http://payment.test" in payment["error"]
-        assert len(calls) == 2
+        # A dropped connection gets exactly one idempotent read retry.
+        assert len(calls) == (3 if kind == "connect" else 2)
 
 
 def test_wrong_service_identity_blocks_post():

@@ -288,3 +288,26 @@ def test_slow_port_forward_reports_timeout_not_connection_failure():
     assert services["inventory"]["ok"] is True
     assert services["payment"]["ok"] is False
     assert "timed out after 10 s" in services["payment"]["error"]
+
+
+def test_single_dropped_connection_is_retried_before_reporting_unavailable():
+    attempts = {"payment": 0}
+    def flaky_payment(request, _state):
+        if request.url.host.startswith("payment"):
+            attempts["payment"] += 1
+            if attempts["payment"] == 1:
+                raise httpx.RemoteProtocolError("Server disconnected", request=request)
+    with console(upstream=flaky_payment) as (client, _state, _calls):
+        services = client.get("/api/status").json()["services"]
+    assert services["payment"]["ok"] is True
+    assert attempts["payment"] == 2
+
+
+def test_repeated_connection_failure_still_reports_unavailable():
+    def down_payment(request, _state):
+        if request.url.host.startswith("payment"):
+            raise httpx.ConnectError("refused", request=request)
+    with console(upstream=down_payment) as (client, _state, _calls):
+        services = client.get("/api/status").json()["services"]
+    assert services["payment"]["ok"] is False
+    assert "could not connect" in services["payment"]["error"]

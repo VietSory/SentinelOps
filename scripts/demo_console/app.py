@@ -287,7 +287,15 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
     if journal:
         journal.add(action_id, command, "running", "Reading the actual fault mode.")
     try:
-        response = await client.get(endpoint)
+        try:
+            response = await client.get(endpoint)
+        except httpx.TimeoutException:
+            raise
+        except httpx.RequestError as exc:
+            # A port-forward can drop one connection while the next one works.
+            # This read is idempotent, so retry once before reporting Unavailable.
+            print(f"fault console: {service} read failed once ({type(exc).__name__}); retrying", file=sys.stderr)
+            response = await client.get(endpoint)
         response.raise_for_status()
         snapshot = Snapshot.model_validate(response.json())
         if snapshot.service != SERVICE_NAMES[service]:
@@ -302,7 +310,8 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
             error += " The fault endpoint may be disabled. Check ENABLE_FAULT_INJECTION=true, DEPLOYMENT_ENVIRONMENT=dev and ALLOW_DEV_FAULT_INJECTION=true on the service."
     except httpx.TimeoutException:
         error = f"GET {endpoint} timed out after {UPSTREAM_TIMEOUT_SECONDS:g} s. Check the port-forward and cluster latency."
-    except httpx.RequestError:
+    except httpx.RequestError as exc:
+        print(f"fault console: {service} read failed ({type(exc).__name__})", file=sys.stderr)
         error = f"GET {endpoint} could not connect. Check the configured address and port-forward."
     except (ValidationError, ValueError):
         error = f"GET {endpoint}: Invalid fault status or unexpected service name."
