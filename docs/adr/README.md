@@ -32,6 +32,6 @@ Breaking changes require a new ADR before code is merged.
 | [020](ADR-020-ltfp-development.md) | Proposed 2026-11-26 | Keep the verified baseline pending heldout and runtime evidence for LTFP. |
 | [021](ADR-021-lane-b-v17-preregistration.md) | Accepted 2026-11-30 — explicit owner approval | Lane B v17 pre-registration: Alibaba proxy event rule, `adsketch_mad_or` candidate and gate. |
 | [022](ADR-022-lane-a-v17-holdout.md) | Accepted 2026-11-30 — explicit owner approval | Lane A v17 holdout: Q-07 FAIL for all forecasts; keep XGBoost `de38fc6b`, do not replace with LTFP; graph effect inconclusive. |
-| [023](ADR-023-lane-b-v17-result.md) | Accepted 2026-12-07 | Lane B v17 Alibaba proxy ranking returns KEEP Isolation Forest `de38fc6b`; the owner switches the EKS dev demo risk worker to ADSketch. Release and gates unchanged. |
+| [023](ADR-023-lane-b-v17-result.md) | Accepted 2026-12-07 | Lane B v17 Alibaba proxy ranking returns KEEP Isolation Forest `de38fc6b`; the owner switches EKS dev demo live anomaly scoring to ADSketch + MAD; Isolation Forest remains in RCA ranking. Release and gates unchanged. |
 
 ADR-001…005 remain current. ADR-007 supersedes the contradictory unknown-field rule and example wire formats in historical PRODUCT_SPEC v1.0; that source is archived. Numeric thresholds/performance targets are not automatically accepted or measured by these ADRs.
