@@ -1,6 +1,6 @@
-# ADR-023 — Kết quả Lane B v17 trên Alibaba: giữ Isolation Forest
+# ADR-023 — Kết quả Lane B v17 trên Alibaba và quyết định chuyển demo EKS sang ADSketch
 
-**Trạng thái** **Proposed** ngày 30/11/2026, chờ owner duyệt. `verify-report` trả `status: ready` cho report Alibaba.
+**Trạng thái** **Accepted** ngày 07/12/2026, owner duyệt. Đề xuất ngày 30/11/2026. `verify-report` trả `status: ready` cho report Alibaba. Owner giữ kết quả benchmark bên dưới và quyết định chuyển detector của demo EKS dev sang ADSketch, xem [Quyết định của owner](#quyết-định-của-owner-chuyển-demo-eks-sang-adsketch).
 
 **Liên quan** [ADR-021](ADR-021-lane-b-v17-preregistration.md), [kế hoạch v17](../delivery/MODEL_BENCHMARK_V17_PLAN.md), [runbook](../delivery/MODEL_BENCHMARK_RUNBOOK.md), [Lane B local](../delivery/MODEL_BENCHMARK_LANE_B_LOCAL.md).
 
@@ -123,3 +123,18 @@ Lần chạy thử Python 3.11 bị từ chối **trước khi chấm**: replay 
 | B-6 | Loader đã merge, parity image thật **NOT_RUN** | #110 có loader kiểm digest và kiểm thử parity tổng hợp. Cần receipt parity từ đúng image phục vụ và fit đã freeze. [Runbook runtime](../runbooks/MODEL_PIPELINE.md) |
 | B-7 | Chờ owner chốt rollback | #111 thêm verify bằng SHA-256 ghim. Cần khôi phục artifact gốc hoặc chốt bản thay thế và xác minh trên máy phục vụ. [Runbook host](../runbooks/HOST_PROCESSES.md) |
 | B-8 | **NOT_RUN** | Runbook đã merge (#113). Image `766dd5f5…` là regression đổi bậc. Rehearsal cần cặp Payment gradual có provenance được owner duyệt, receipt API/UI/Grafana và CI đúng SHA. [Runbook rehearsal](../runbooks/LANE_B_V17_REHEARSAL.md) |
+
+## Quyết định của owner: chuyển demo EKS sang ADSketch
+
+Ngày 05/12/2026 owner quyết định thay Isolation Forest bằng ADSketch + MAD cho demo. Căn cứ là Δ event F1 của combo so với IF trên Alibaba, CI 95% [+0,241606 đến +0,361619], và gate local nơi IF có F1 = 0 còn ADSketch + MAD có F1 = 0,102564. Quyết định này vượt kết quả `KEEP` của xếp hạng đã khóa. Kết quả đó do luật thứ tự ưu tiên chi phí false incident (51 so với 50, CI của Δ rate chứa 0). Số liệu và trạng thái gate ở trên giữ nguyên.
+
+**Phạm vi.** Chỉ áp cho demo EKS dev. Release `de38fc6b` không đổi: `activation_allowed = false`, Q-04 vẫn FAIL cho cả bốn model, B-5..B-8 vẫn mở. Không dùng quyết định này làm bằng chứng đạt gate.
+
+**Trạng thái chạy ngày 07/12/2026.**
+
+- Container `risk-worker` của `sentinelops-incident-worker` chạy `--lane-b-detector adsketch --lane-b-fit-sha256 113e847de028b371cb47f5470c26a9b3cd9578bfcd396b8ae2d7987a124ab076`. Fit lấy từ handoff Lane B v17, trùng SHA `fit/b/fit.json` ở bảng freeze. Loader kiểm digest và cấu hình đăng ký trước, ngưỡng ADSketch 0,313, persistence 2.
+- Renderer EKS nhận `lane_b_detector` và `lane_b_fit_sha256` từ runtime JSON (e4bcae1), nên render lại không làm mất cấu hình.
+- Container `incident-worker` vẫn mở incident bằng release IF/MAD `de38fc6b`. Cảnh báo sớm XGBoost không đổi.
+- Demo đang chạy `adsketch` đơn, chưa phải `adsketch_mad_or`. Theo calibration, combo có `t_ads = null` nên cho cùng cờ với Median/MAD. Muốn chạy đúng combo thì đặt `lane_b_detector = "adsketch_mad_or"` rồi render lại.
+
+**Rollback.** Bỏ hai khóa `lane_b_*` khỏi runtime JSON rồi render lại, hoặc gỡ hai cờ trên khỏi container `risk-worker`. Release `de38fc6b` không bị thay nên không cần khôi phục model.
