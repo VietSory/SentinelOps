@@ -300,6 +300,8 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
         error = f"GET {endpoint}: HTTP {status}."
         if status == 404:
             error += " The fault endpoint may be disabled. Check ENABLE_FAULT_INJECTION=true, DEPLOYMENT_ENVIRONMENT=dev and ALLOW_DEV_FAULT_INJECTION=true on the service."
+    except httpx.TimeoutException:
+        error = f"GET {endpoint} timed out after {UPSTREAM_TIMEOUT_SECONDS:g} s. Check the port-forward and cluster latency."
     except httpx.RequestError:
         error = f"GET {endpoint} could not connect. Check the configured address and port-forward."
     except (ValidationError, ValueError):
@@ -309,6 +311,9 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
     return {"ok": False, "mode": None, "delay_ms": None, "observed_at": None,
             "error": error}
 
+
+# kubectl port-forward to EKS adds 1-2 s spikes; 3 s produced false Unavailable states.
+UPSTREAM_TIMEOUT_SECONDS = 10.0
 
 SCRIPT_ACTIONS = {"deploy-bad-image": "deployment", "oom": "oom", "payment-gradual-fault": "gradual_fault",
                   "deploy-gradual-image": "gradual_image", "reset-demo": "reset"}
@@ -339,7 +344,7 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(
-            timeout=3.0, follow_redirects=False, trust_env=False, transport=transport,
+            timeout=UPSTREAM_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport,
         ) as client:
             app.state.upstream = client
             yield

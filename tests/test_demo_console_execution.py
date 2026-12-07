@@ -277,3 +277,14 @@ def test_journal_is_thread_safe_and_bounded():
     # The caller cannot mutate retained entries by editing a status response.
     rows[-1]["detail"] = "changed"
     assert journal.snapshot()[-1]["detail"] != "changed"
+
+
+def test_slow_port_forward_reports_timeout_not_connection_failure():
+    def slow_payment(request, _state):
+        if request.url.host.startswith("payment"):
+            raise httpx.ReadTimeout("slow tunnel", request=request)
+    with console(upstream=slow_payment) as (client, _state, _calls):
+        services = client.get("/api/status").json()["services"]
+    assert services["inventory"]["ok"] is True
+    assert services["payment"]["ok"] is False
+    assert "timed out after 10 s" in services["payment"]["error"]
