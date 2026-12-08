@@ -392,7 +392,7 @@ export function ReportsView({
                     >
                       {formatNumber(inc.timingsMin.mttd,1,locale)}{shortMin} · {formatNumber(inc.timingsMin.mtti,1,locale)}{shortMin} ·{' '}
                       {inc.timingsMin.mttr !== null
-                        ? `${inc.timingsMin.mttr}${shortMin}`
+                        ? `${formatNumber(inc.timingsMin.mttr,1,locale)}${shortMin}`
                         : isEn ? 'Open' : 'Đang mở'}
                     </td>
                     <td
