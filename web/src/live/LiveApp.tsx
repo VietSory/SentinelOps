@@ -1,7 +1,7 @@
 import * as React from 'react';
 import {LogIn,LogOut} from 'lucide-react';
 import App from '@/App';
-import {dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
+import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
 import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,warningLead,type RiskCard} from './demoLogic';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -395,16 +395,7 @@ export default function LiveApp() {
     const activeClient=client.current;
     const controller=hydrationControllerRef.current;
     if(!state.session || !activeClient || !controller || !loadedRows.length) return;
-    const sorted=[...loadedRows].sort((left,right)=>
-      incidentTime(right.detected_at,right.started_at)-incidentTime(left.detected_at,left.started_at)||
-      left.incident_id.localeCompare(right.incident_id));
-    const pending=sorted.filter((row,index)=>{
-      if(index>=CONTEXT_HYDRATE_LIMIT && row.state==='recovered') return false;
-      if(Array.isArray(row.root_cause_ranking)) return false;
-      if(contextsRef.current[row.incident_id]?.revision>=row.revision) return false;
-      const key=explanationKey(row.incident_id,row.revision);
-      return !hydratedContextsRef.current.has(key);
-    });
+    const pending=contextsToHydrate(loadedRows,contextsRef.current,hydratedContextsRef.current,CONTEXT_HYDRATE_LIMIT);
     if(!pending.length) return;
     pending.forEach(row=>hydratedContextsRef.current.add(explanationKey(row.incident_id,row.revision)));
     const signal=controller.signal;

@@ -9,7 +9,7 @@ const server = await createServer({
   server:{middlewareMode:true,hmr:false,watch:null},appType:'custom',logLevel:'error',
 });
 test.after(async()=>{ await server.close(); });
-const {dataset,incidentTimings} = await server.ssrLoadModule('/src/live/adapters.ts');
+const {contextsToHydrate,dataset,incidentTimings} = await server.ssrLoadModule('/src/live/adapters.ts');
 
 // Clocks shaped like a recorded gradual Payment incident on EKS dev.
 const detected='2026-12-07T13:24:32.063280Z';
@@ -73,4 +73,18 @@ test('live incidents count their recorded trigger signals as alerts', ()=>{
   assert.equal(dataset([row],contexts,null,{},[],[],true).incidents[0].alertCount,2);
   // Until the context loads the count is unknown, never zero.
   assert.ok(Number.isNaN(dataset([row],{},null,{},[],[],true).incidents[0].alertCount));
+});
+
+test('contexts load for recent incidents even when the list row already has an RCA ranking', ()=>{
+  const row=(id,at,state='recovered')=>({incident_id:id,revision:2,state,detected_at:at,
+    root_cause_ranking:[{service:'payment-service',score:.8,evidence_refs:[]}]});
+  const rows=[row('INC-OLD','2026-12-01T00:00:00Z'),row('INC-NEW','2026-12-08T03:30:00Z'),
+    row('INC-MID','2026-12-07T13:24:00Z'),row('INC-OPEN','2026-11-30T00:00:00Z','incident')];
+  const ids=list=>list.map(r=>r.incident_id);
+  assert.deepEqual(ids(contextsToHydrate(rows,{},new Set(),2)),['INC-NEW','INC-MID','INC-OPEN']);
+  const loaded={'INC-NEW':{revision:2}};
+  const requested=new Set([JSON.stringify(['INC-MID',2])]);
+  assert.deepEqual(ids(contextsToHydrate(rows,loaded,requested,2)),['INC-OPEN']);
+  // A newer revision than the loaded context is fetched again.
+  assert.deepEqual(ids(contextsToHydrate([{...rows[1],revision:3}],loaded,new Set(),2)),['INC-NEW']);
 });

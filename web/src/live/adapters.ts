@@ -54,6 +54,17 @@ export function incidentTimings(detectedAt:string,state:string,evidence:Row[],ev
   const detected=Date.parse(detectedAt),resolved=span(detected,Number.isFinite(recovered)?recovered:closed);
   return {mttd:span(onset,detected),mtti:span(detected,stage('RCA_READY')),mttr:Number.isFinite(resolved)?resolved:null};
 }
+// Rows whose context (evidence, lifecycle events, trigger signals) still has to load: the newest `limit`
+// rows and every unrecovered one. List rows already carry an RCA ranking, but MTTD/MTTI/MTTR and the
+// alert count need the context, so a ranking does not exempt a row.
+export function contextsToHydrate(rows:Row[],contexts:Record<string,Row>,requested:Set<string>,limit:number):Row[] {
+  return [...rows].sort((left,right)=>
+    incidentTime(right.detected_at,right.started_at)-incidentTime(left.detected_at,left.started_at)||
+    left.incident_id.localeCompare(right.incident_id))
+    .filter((row,index)=>(index<limit||row.state!=='recovered')
+      &&!(contexts[row.incident_id]?.revision>=row.revision)
+      &&!requested.has(explanationKey(row.incident_id,row.revision)));
+}
 export function traceRecord(trace:Row,association:string,isEn:boolean):TraceRecord {
   const raw:Row[]=trace.spans||[];if(!Array.isArray(raw)||!raw.length||raw.length>2000||raw.some(s=>!Number.isFinite(s.startTime)||!Number.isFinite(s.duration)||s.duration<0))throw new Error('Invalid recorded spans');const start=Math.min(...raw.map(s=>s.startTime));
   const lookup=new Map<string,Row>(raw.map(s=>[s.spanID,s]));
