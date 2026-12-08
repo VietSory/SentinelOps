@@ -450,6 +450,8 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
         ui_env = [{'name': 'SENTINELOPS_ENV', 'value': environment},
             {'name': 'SENTINELOPS_ENABLE_DEMO', 'value': 'false'},
             {'name': 'SENTINELOPS_RUNBOOK_PROPOSAL_STORE', 'value': '/artifacts/remediation'},
+            # Durable incident-time trace captures; Jaeger keeps only recent traces in memory.
+            {'name': 'SENTINELOPS_INCIDENT_ARTIFACT_STORE', 'value': INCIDENT_ROOT},
             {'name': 'SSL_CERT_FILE', 'value': '/etc/sentinelops/tls/ca-bundle.crt'},
             {'name': 'PGSSLROOTCERT', 'value': '/etc/sentinelops/tls/ca-bundle.crt'},
             *[{'name': variable, 'valueFrom': {'secretKeyRef': {'name': secret, 'key': key,
@@ -465,7 +467,8 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
             'periodSeconds': 10, 'timeoutSeconds': 3}
         ui_mounts = [{'name': 'tmp', 'mountPath': '/tmp'},
             {'name': 'database-ca', 'mountPath': '/etc/sentinelops/tls', 'readOnly': True},
-            {'name': 'remediation-artifacts', 'mountPath': '/artifacts/remediation'}]
+            {'name': 'remediation-artifacts', 'mountPath': '/artifacts/remediation'},
+            {'name': 'incident-artifacts', 'mountPath': INCIDENT_ROOT, 'readOnly': True}]
         if model_claim:
             # The API reports model availability from the same release the controller
             # uses (api_settings reads SENTINELOPS_MODEL_STORE/_RELEASE_REF).

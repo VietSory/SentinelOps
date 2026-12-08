@@ -557,10 +557,12 @@ export default function LiveApp() {
     const run=++traceRun.current,id=value.incident_id,rev=value.revision;
     const current=()=>run===traceRun.current&&active===client.current&&engine.current?.state.detail?.incident_id===id&&engine.current?.state.detail?.revision===rev;
     try{
-      const ids=[...new Set<string>((value.payload.evidence||[]).filter((e:Row)=>e.type==='trace').flatMap((e:Row)=>/^Trace ([0-9a-f]{32}): /.exec(e.fact)?.[1]||[]))].slice(0,3);
+      // The incident worker keeps an immutable copy of each trace (source_ref); Jaeger only holds recent ones.
+      const refs=new Map<string,string>();(value.payload.evidence||[]).filter((e:Row)=>e.type==='trace').forEach((e:Row)=>{const trace=/^Trace ([0-9a-f]{32}): /.exec(e.fact)?.[1];if(trace&&!refs.get(trace))refs.set(trace,typeof e.source_ref==='string'&&/^artifact:\/\/raw\/[0-9a-f]{64}\.json$/.test(e.source_ref)?e.source_ref:'');});
+      const ids=[...refs.keys()].slice(0,3);
       let result:Row={items:[],association:'recorded'};
       if(!recent&&ids.length){
-        const replies=await Promise.allSettled(ids.map(trace=>active.get('/v1/observability/traces/'+trace)));
+        const replies=await Promise.allSettled(ids.map(trace=>active.get('/v1/observability/traces/'+trace+(refs.get(trace)?'?ref='+encodeURIComponent(refs.get(trace)!):''))));
         result.items=replies.flatMap(r=>r.status==='fulfilled'?r.value.items:[]);
       }
       if(!result.items.length){

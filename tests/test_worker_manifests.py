@@ -77,7 +77,8 @@ def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_a
     assert ui['ports'] == [{'name': 'http', 'containerPort': 8000}]
     assert ui['envFrom'] == [{'configMapRef': {'name': 'sentinelops-api-runtime', 'optional': False}}]
     mounts = {m['name']: m for m in ui['volumeMounts']}
-    assert set(mounts) == {'tmp', 'database-ca', 'remediation-artifacts'}
+    assert set(mounts) == {'tmp', 'database-ca', 'remediation-artifacts', 'incident-artifacts'}
+    assert mounts['incident-artifacts'] == {'name': 'incident-artifacts', 'mountPath': '/artifacts/incidents', 'readOnly': True}
     shared = next(m for m in main['volumeMounts'] if m['name'] == 'remediation-artifacts')
     assert mounts['remediation-artifacts'] == shared == {'name': 'remediation-artifacts', 'mountPath': '/artifacts/remediation'}
     volume = next(v for v in pod['volumes'] if v['name'] == 'remediation-artifacts')
@@ -85,6 +86,7 @@ def test_oidc_ui_sidecar_shares_controller_rwo_store_without_public_service_or_a
     env = {e['name']: e for e in ui['env']}
     assert env['SENTINELOPS_ENV']['value'] == 'aws-dev'
     assert env['SENTINELOPS_ENABLE_DEMO']['value'] == 'false'
+    assert env['SENTINELOPS_INCIDENT_ARTIFACT_STORE']['value'] == '/artifacts/incidents'
     # Only the SELECT-only action journal login (execution log); never write credentials or tokens.
     assert env['SENTINELOPS_ACTION_READ_DATABASE_URL']['valueFrom'] == {'secretKeyRef': {
         'name': 'remediation-read', 'key': 'action-read-database-url', 'optional': True}}

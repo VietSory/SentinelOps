@@ -3,11 +3,15 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import math
+import os
 import re
 import time
 
 from fastapi import Depends, HTTPException, Query
 import httpx
+
+from sentinelops.telemetry.store import ArtifactStore
+from sentinelops.trace_query import decode_v3_trace
 
 PROM='http://prometheus.sentinelops-b-actions.svc.cluster.local:9090'
 TRACES='http://jaeger-grafana-compat.sentinelops-b-actions.svc.cluster.local:16687'
@@ -40,7 +44,37 @@ def finite(value):
         return number if math.isfinite(number) else None
     except (ValueError,TypeError):return None
 
-def install_routes(app,authorize_operator,environment='unknown',transport=None):
+def snapshot(root,ref,trace_id):
+    """Return the trace the incident worker captured at detection time, in Jaeger v1 shape.
+
+    Jaeger keeps traces in memory only; the immutable capture on the incident store is the
+    durable copy. Any unreadable or mismatched capture returns None so the caller can fall back.
+    """
+    if not root:return None
+    try:
+        value=ArtifactStore(root).read(ref)
+        if value.get('kind')!='trace' or value.get('trace_id','').zfill(32)!=trace_id.zfill(32):return None
+        body=value['body'];decode_v3_trace(body,trace_id.zfill(32))
+        processes,spans={},[]
+        for line in filter(str.strip,body.splitlines()):
+            for resource in json.loads(line)['result'].get('resourceSpans',[]):
+                service=next(a['value']['stringValue'] for a in resource['resource']['attributes'] if a['key']=='service.name')
+                pid=next((k for k,v in processes.items() if v['serviceName']==service),'p'+str(len(processes)+1))
+                processes[pid]={'serviceName':service}
+                for scope in resource.get('scopeSpans',[]):
+                    for span in scope.get('spans',[]):
+                        tags=[{'key':a['key'],'value':next(iter(a['value'].values()),'')} for a in span.get('attributes',[])]
+                        if span.get('status',{}).get('code') in (2,'STATUS_CODE_ERROR'):tags.append({'key':'error','value':True})
+                        start,end=int(span['startTimeUnixNano']),int(span['endTimeUnixNano'])
+                        parent=span.get('parentSpanId')
+                        spans.append({'traceID':trace_id,'spanID':span['spanId'].lower(),'operationName':span.get('name',''),
+                            'references':[{'refType':'CHILD_OF','traceID':trace_id,'spanID':parent.lower()}] if parent else [],
+                            'startTime':start//1000,'duration':(end-start)//1000,'tags':tags,'processID':pid})
+        return {'traceID':trace_id,'spans':spans,'processes':processes}
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,StopIteration):return None
+
+def install_routes(app,authorize_operator,environment='unknown',transport=None,snapshot_root=None):
+    snapshot_root=snapshot_root or os.getenv('SENTINELOPS_INCIDENT_ARTIFACT_STORE')
     @app.get('/v1/observability/overview',dependencies=[Depends(authorize_operator)])
     async def overview():
         now=int(time.time())
@@ -112,8 +146,10 @@ def install_routes(app,authorize_operator,environment='unknown',transport=None):
         return {'service':service,'episodes':[datetime.fromtimestamp(v,timezone.utc).isoformat().replace('+00:00','Z') for v in values]}
 
     @app.get('/v1/observability/traces/{trace_id}',dependencies=[Depends(authorize_operator)])
-    async def trace(trace_id:str):
+    async def trace(trace_id:str,ref:str|None=Query(None,pattern=r'^artifact://raw/[0-9a-f]{64}\.json$')):
         if not re.fullmatch(r'(?:[0-9a-f]{16}|[0-9a-f]{32})',trace_id) or not int(trace_id,16):raise HTTPException(422,'Invalid trace ID')
+        if ref and (item:=snapshot(snapshot_root,ref,trace_id)):
+            return {'schema_version':'live-traces/v1','association':'recorded','source':'incident-snapshot','items':[item]}
         async with httpx.AsyncClient(timeout=8,trust_env=False,follow_redirects=False,transport=transport) as client:
             body=await read(client,TRACES,'/api/traces/'+trace_id)
         if not isinstance(body.get('data'),list) or len(body['data'])!=1 or body['data'][0].get('traceID','').zfill(32)!=trace_id.zfill(32):raise HTTPException(502,'Invalid trace response')

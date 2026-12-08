@@ -1,6 +1,7 @@
 """Real chart/trace transport keeps existing operator auth and read-only limits."""
 import importlib.util
 from pathlib import Path
+import json
 import time
 
 from fastapi import FastAPI, Header, HTTPException
@@ -85,3 +86,37 @@ def test_time_window_is_preserved_in_trace_search():
     with client(upstream) as c:
         result=c.get(f'/v1/observability/trace-search?start={now-60000000}&end={now}',headers={'Authorization':'Bearer fixture-read'})
         assert result.status_code==200 and result.json()['association']=='window' and result.json()['items']==[]
+
+def test_incident_snapshot_survives_jaeger_eviction(tmp_path):
+    from sentinelops.telemetry.store import ArtifactStore
+    attr=lambda k,v:{'key':k,'value':v}
+    span=lambda sid,parent,name,start,end,code,error=False:{'traceId':TRACE,'spanId':sid,'name':name,
+        'startTimeUnixNano':str(start),'endTimeUnixNano':str(end),'kind':2,
+        **({'parentSpanId':parent} if parent else {}),'status':{'code':2} if error else {},
+        'attributes':[attr('http.status_code',{'intValue':str(code)})]}
+    frame={'result':{'resourceSpans':[
+        {'resource':{'attributes':[attr('service.name',{'stringValue':'checkout-service'})]},
+         'scopeSpans':[{'spans':[span('1'*16,None,'POST /checkout',1_000_000_000,1_960_000_000,502,True)]}]},
+        {'resource':{'attributes':[attr('service.name',{'stringValue':'payment-service'})]},
+         'scopeSpans':[{'spans':[span('2'*16,'1'*16,'POST /pay',1_005_000_000,1_955_000_000,503,True)]}]}]}}
+    store=ArtifactStore(tmp_path)
+    ref=store.write('raw',{'kind':'trace','trace_id':TRACE,'request_entry_service':'checkout-service',
+                           'body':json.dumps(frame)+'\n','collected_at':'2026-12-06T16:54:00Z'})
+    other=store.write('raw',{'kind':'trace','trace_id':'b'*32,'body':'','collected_at':'x'})
+    app=FastAPI()
+    async def authorize():pass
+    api.install_routes(app,authorize,'dev',httpx.MockTransport(lambda r:httpx.Response(404)),snapshot_root=str(tmp_path))
+    with TestClient(app) as c:
+        body=c.get(f'/v1/observability/traces/{TRACE}?ref={ref}').json()
+        assert body['source']=='incident-snapshot' and body['association']=='recorded'
+        item=body['items'][0];spans={s['spanID']:s for s in item['spans']}
+        assert item['traceID']==TRACE and {p['serviceName'] for p in item['processes'].values()}=={'checkout-service','payment-service'}
+        child=spans['2'*16]
+        assert child['references']==[{'refType':'CHILD_OF','traceID':TRACE,'spanID':'1'*16}]
+        assert child['startTime']==1_005_000 and child['duration']==950_000 and child['operationName']=='POST /pay'
+        assert {'key':'error','value':True} in child['tags'] and {'key':'http.status_code','value':'503'} in child['tags']
+        # A capture of another trace or a missing file is never shown; Jaeger's 404 stands.
+        assert c.get(f'/v1/observability/traces/{TRACE}?ref={other}').status_code==404
+        assert c.get(f'/v1/observability/traces/{TRACE}?ref=artifact://raw/{"c"*64}.json').status_code==404
+        assert c.get(f'/v1/observability/traces/{TRACE}?ref=artifact://manifests/{"c"*64}.json').status_code==422
+        assert c.get(f'/v1/observability/traces/{TRACE}?ref=../../etc/passwd').status_code==422
