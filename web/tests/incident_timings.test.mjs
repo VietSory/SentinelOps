@@ -23,20 +23,30 @@ const events=[['OPEN','2026-12-07T13:24:32.102290Z'],['RCA_READY','2026-12-07T13
 const minutes=(from,to)=>(Date.parse(to)-Date.parse(from))/60000;
 
 test('timings come from the recorded onset, opening, RCA_READY and RECOVERED clocks', ()=>{
-  const value=incidentTimings(detected,[clock,onset],events);
+  const value=incidentTimings(detected,'recovered',[clock,onset],events);
   assert.equal(value.mttd,minutes(onset.observed_at,detected));
   assert.equal(value.mtti,minutes(detected,events[1].recorded_at));
   assert.equal(value.mttr,minutes(detected,events[3].recorded_at));
 });
 
 test('missing clocks stay unavailable instead of being inferred', ()=>{
-  const open=incidentTimings(detected,[clock],events.slice(0,2));
+  const open=incidentTimings(detected,'incident',[clock],events.slice(0,2));
   assert.ok(Number.isNaN(open.mttd));
   assert.equal(open.mttr,null);
-  const empty=incidentTimings(detected,[],[]);
+  const empty=incidentTimings(detected,'incident',[],[]);
   assert.ok(Number.isNaN(empty.mttd) && Number.isNaN(empty.mtti) && empty.mttr===null);
-  const backwards=incidentTimings(detected,[{...onset,observed_at:'2026-12-07T13:30:00Z'}],[]);
+  const backwards=incidentTimings(detected,'incident',[{...onset,observed_at:'2026-12-07T13:30:00Z'}],[]);
   assert.ok(Number.isNaN(backwards.mttd));
+});
+
+test('an escalated incident closed as recovered ends MTTR at CLOSED', ()=>{
+  const escalated=[['OPEN','2026-12-06T17:45:31.023790Z'],['RCA_READY','2026-12-06T17:45:35.560362Z'],
+    ['ESCALATED','2026-12-06T17:45:39.105325Z'],['CLOSED','2026-12-06T17:52:33.858617Z']]
+    .map(([lifecycle_stage,recorded_at],i)=>({revision:i+1,lifecycle_stage,recorded_at}));
+  const opened='2026-12-06T17:45:31.000000Z';
+  assert.equal(incidentTimings(opened,'recovered',[],escalated).mttr,minutes(opened,escalated[3].recorded_at));
+  // Closed without recovery (for example escalated and closed by an operator) is not a resolution time.
+  assert.equal(incidentTimings(opened,'escalated',[],escalated).mttr,null);
 });
 
 test('live dataset exposes the timings of a hydrated incident', ()=>{

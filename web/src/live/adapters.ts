@@ -41,15 +41,17 @@ export function incidentTime(detectedAt:string,startedAt?:string):number {
   return Number.isFinite(started)?started:Number.NEGATIVE_INFINITY;
 }
 // Lifecycle timings in minutes from recorded clocks only. MTTD runs from the verified SLO onset to the
-// incident opening, MTTI from opening to RCA_READY and MTTR from opening to RECOVERED. A missing clock stays
-// NaN (MTTR null), so no value is inferred.
-export function incidentTimings(detectedAt:string,evidence:Row[],events:Row[]):{mttd:number;mtti:number;mttr:number|null} {
+// incident opening, MTTI from opening to RCA_READY and MTTR from opening to RECOVERED. An escalated incident
+// that recovers naturally goes straight to CLOSED with state recovered, so that CLOSED clock ends MTTR.
+// A missing clock stays NaN (MTTR null), so no value is inferred.
+export function incidentTimings(detectedAt:string,state:string,evidence:Row[],events:Row[]):{mttd:number;mtti:number;mttr:number|null} {
   const earliest=(values:number[])=>{const finite=values.filter(Number.isFinite);return finite.length?Math.min(...finite):Number.NaN;};
   const onset=earliest(evidence.filter(e=>e?.type==='timeline'&&typeof e.fact==='string'&&e.fact.startsWith('Verified SLO onset '))
     .map(e=>Date.parse(e.observed_at)));
   const stage=(name:string)=>earliest(events.filter(e=>e?.lifecycle_stage===name).map(e=>Date.parse(e.recorded_at)));
   const span=(from:number,to:number)=>Number.isFinite(from)&&Number.isFinite(to)&&to>=from?(to-from)/60000:Number.NaN;
-  const detected=Date.parse(detectedAt),resolved=span(detected,stage('RECOVERED'));
+  const recovered=stage('RECOVERED'),closed=state==='recovered'?stage('CLOSED'):Number.NaN;
+  const detected=Date.parse(detectedAt),resolved=span(detected,Number.isFinite(recovered)?recovered:closed);
   return {mttd:span(onset,detected),mtti:span(detected,stage('RCA_READY')),mttr:Number.isFinite(resolved)?resolved:null};
 }
 export function traceRecord(trace:Row,association:string,isEn:boolean):TraceRecord {
@@ -154,7 +156,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
         supportingEvidenceIds:r.evidence_refs||[],signalsUsed:[]})),
       reasoningTimeline:history.map((e:Row,i:number)=>({step:i+1,time:e.recorded_at,stage:e.lifecycle_stage,summaryVi:e.reason,status:e.lifecycle_stage==='ESCALATED'?'warning':'verified'})),
       updateHistory:history.map(e=>({id:e.event_id,revision:e.revision,stage:e.lifecycle_stage,time:e.recorded_at,actor:e.actor,summaryVi:e.reason})),
-      timingsMin:incidentTimings(detectedAt,payload.evidence||[],history),source:'live'};
+      timingsMin:incidentTimings(detectedAt,payload.state,payload.evidence||[],history),source:'live'};
   }).sort((left,right)=>incidentTime(right.detectedAt,right.startedAt)-incidentTime(left.detectedAt,left.startedAt)||left.id.localeCompare(right.id));
   const bins=new Map<number,any>();
   const end=Date.now(),start=end-86400000;
