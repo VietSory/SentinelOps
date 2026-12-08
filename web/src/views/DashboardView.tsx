@@ -75,9 +75,12 @@ export function DashboardView({
     ? Math.round((successRemediations.length / completedRemediations.length) * 100)
     : live ? NaN : 100;
 
-  const incidents24h = incidents.filter(
+  const recent24h = incidents.filter(
     (inc) => Date.now() - Date.parse(inc.detectedAt || inc.startedAt) <= 24 * 3_600_000,
-  ).length;
+  );
+  const incidents24h = recent24h.length;
+  // Live alerts are the recorded trigger signals behind each incident; unknown until every context loads.
+  const alerts24h = recent24h.reduce((sum, inc) => sum + (inc.alertCount ?? Number.NaN), 0);
 
   const highestLatency = services.length ? Math.max(...services.map((s) => s.p95LatencyMs)) : NaN;
   const avgErrorRate =
@@ -232,13 +235,13 @@ export function DashboardView({
             Alerts / Incidents (24h)
           </p>
           <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-3xl font-bold text-slate-900">{live?'—':34}</span>
+            <span className="text-3xl font-bold text-slate-900">{live?formatNumber(alerts24h,0,locale):34}</span>
             <span className="text-sm font-semibold text-orange-600">
               / {incidents24h} {isEn ? 'incidents' : 'sự cố'}
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-500">
-            {live ? (isEn?'Recorded incidents in loaded feed; alert totals unavailable.':'Incident trong danh sách đã tải; chưa có tổng số alert.') : isEn ? (
+            {live ? (isEn?'Recorded SLO/Kubernetes trigger signals grouped into incidents.':'Tín hiệu SLO/Kubernetes đã ghi nhận, gom thành incident.') : isEn ? (
               <>
                 <strong className="text-slate-700">88%</strong> noise reduction via correlation
               </>

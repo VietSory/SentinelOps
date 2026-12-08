@@ -199,7 +199,8 @@ export interface Incident {
     mttd: number;
     mtti: number;
     mttr: number | null;
-  };
+  };  /** Live only: trigger signals (SLO episodes, Kubernetes OOM) grouped into this incident; NaN until loaded. */
+  alertCount?: number;
 }
 
 export interface ServiceHealthOverview {

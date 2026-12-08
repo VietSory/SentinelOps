@@ -156,7 +156,8 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
         supportingEvidenceIds:r.evidence_refs||[],signalsUsed:[]})),
       reasoningTimeline:history.map((e:Row,i:number)=>({step:i+1,time:e.recorded_at,stage:e.lifecycle_stage,summaryVi:e.reason,status:e.lifecycle_stage==='ESCALATED'?'warning':'verified'})),
       updateHistory:history.map(e=>({id:e.event_id,revision:e.revision,stage:e.lifecycle_stage,time:e.recorded_at,actor:e.actor,summaryVi:e.reason})),
-      timingsMin:incidentTimings(detectedAt,payload.state,payload.evidence||[],history),source:'live'};
+      timingsMin:incidentTimings(detectedAt,payload.state,payload.evidence||[],history),
+      alertCount:Array.isArray(context?.context?.trigger_sources)?context.context.trigger_sources.length:Number.NaN,source:'live'};
   }).sort((left,right)=>incidentTime(right.detectedAt,right.startedAt)-incidentTime(left.detectedAt,left.startedAt)||left.id.localeCompare(right.id));
   const bins=new Map<number,any>();
   const end=Date.now(),start=end-86400000;

@@ -61,3 +61,16 @@ test('live dataset exposes the timings of a hydrated incident', ()=>{
   const listOnly=dataset([listRow],{},null,{},[],[],true).incidents[0].timingsMin;
   assert.ok(Number.isNaN(listOnly.mttd) && listOnly.mttr===null);
 });
+
+test('live incidents count their recorded trigger signals as alerts', ()=>{
+  const payload={schema_version:'1.0',incident_id:'INC-ALERTS',detected_at:detected,severity:'high',
+    state:'recovered',affected_services:['checkout-service','payment-service'],service_signals:[],root_cause_ranking:[],evidence:[]};
+  const trigger=service=>({source:'slo',signal_id:service,emitted_at:detected,source_ref:'artifact://signals/'+service+'.json'});
+  const contexts={'INC-ALERTS':{incident_id:'INC-ALERTS',revision:2,payload,timeline:{events:[]},
+    context:{lifecycle_stage:'RCA_READY',trigger_sources:[trigger('checkout'),trigger('payment')]}}};
+  const row={incident_id:'INC-ALERTS',revision:2,state:'recovered',severity:'high',detected_at:detected,
+    affected_services:payload.affected_services,root_cause_ranking:[]};
+  assert.equal(dataset([row],contexts,null,{},[],[],true).incidents[0].alertCount,2);
+  // Until the context loads the count is unknown, never zero.
+  assert.ok(Number.isNaN(dataset([row],{},null,{},[],[],true).incidents[0].alertCount));
+});
