@@ -18,6 +18,7 @@ import { INCIDENTS_PER_PAGE, Pagination } from '@/components/ui/pagination';
 import { cn, formatDateTime, formatNumber, formatRelativeMinutes } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
 import { getDashboardTrend } from '@/data';
+import { remediationSummary } from '@/live/demoLogic';
 import type {
   Incident,
   NavSection,
@@ -67,13 +68,8 @@ export function DashboardView({
   const resolvedCount = incidents.length - openIncidents.length;
   const pendingRemediations = remediations.filter((r) => r.status === 'pending');
 
-  const completedRemediations = remediations.filter(
-    (r) => r.status === 'success' || r.status === 'failed',
-  );
-  const successRemediations = completedRemediations.filter((r) => r.status === 'success');
-  const remediationSuccessRate = completedRemediations.length
-    ? Math.round((successRemediations.length / completedRemediations.length) * 100)
-    : live ? NaN : 100;
+  const executionSummary = remediationSummary(remediations);
+  const remediationSuccessRate = executionSummary.completed ? executionSummary.rate : live ? NaN : 100;
 
   const recent24h = incidents.filter(
     (inc) => Date.now() - Date.parse(inc.detectedAt || inc.startedAt) <= 24 * 3_600_000,
@@ -309,7 +305,7 @@ export function DashboardView({
           <div className="mt-2 flex items-baseline gap-2 tabular-nums">
             <span className="text-3xl font-bold text-emerald-700">{formatNumber(remediationSuccessRate,0,locale)}%</span>
             <span className="text-xs font-medium text-slate-500">
-              ({successRemediations.length}/{completedRemediations.length})
+              ({executionSummary.successful}/{executionSummary.completed})
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-500">

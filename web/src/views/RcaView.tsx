@@ -39,6 +39,8 @@ export function RcaView({
   }, [incidentId, topHypothesisId]);
 
   if (!incident) return null;
+  const rcaUnknown = incident.source === 'live' && incident.rcaAbstained == null;
+  const rcaWithheld = rcaUnknown || incident.rcaAbstained === true;
 
   const activeHypothesis =
     incident.hypotheses.find((h) => h.id === selectedHypothesisId) ??
@@ -67,7 +69,7 @@ export function RcaView({
             >
               {orderedIncidents.map((inc) => (
                 <option key={inc.id} value={inc.id}>
-                  {inc.id} · {inc.primaryService} ({inc.rcaAbstained ? 'ABSTAIN' : scoreValue(incidentConfidence(inc).value, locale)})
+                  {inc.id} · {inc.primaryService} ({inc.source==='live'&&inc.rcaAbstained==null?'UNKNOWN':inc.rcaAbstained?'ABSTAIN':scoreValue(incidentConfidence(inc).value, locale)})
                 </option>
               ))}
             </select>
@@ -78,15 +80,16 @@ export function RcaView({
 
       <AiRcaPanel incident={incident} onEvidence={() => onNavigate('evidence', incident.id)} />
 
-      <Card accent={incident.rcaAbstained ? 'none' : 'orange'}>
+      <Card accent={rcaWithheld ? 'none' : 'orange'}>
         <div className="p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 space-y-2 max-w-3xl">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={incident.rcaAbstained ? 'neutral' : 'orange'}>
-                  {incident.rcaAbstained
+                <Badge tone={rcaWithheld ? 'neutral' : 'orange'}>
+                  {rcaWithheld
                     ? incident.resourceEvidence ? (isEn ? 'OOM RCA not established' : 'Chưa xác lập RCA OOM')
-                      : isEn ? 'RCA Abstained · Safety Guard' : 'RCA Abstained · Chế độ bảo vệ an toàn'
+                      : rcaUnknown ? (isEn ? 'RCA qualification unknown' : 'Chưa xác minh điều kiện kết luận RCA')
+                        : isEn ? 'RCA Abstained · Safety Guard' : 'RCA Abstained · Chế độ bảo vệ an toàn'
                     : incident.resourceEvidence?.verifiedOOM
                       ? (isEn ? 'Kubernetes OOM rule evidence' : 'Bằng chứng quy tắc OOM Kubernetes')
                       : isEn ? 'Primary Suspected Root Cause (#1)' : 'Root Cause nghi ngờ chính (#1)'}
@@ -103,7 +106,7 @@ export function RcaView({
               </h2>
 
               <p className="text-sm leading-relaxed text-slate-700 break-words [overflow-wrap:anywhere]">
-                {incident.rcaAbstained
+                {rcaWithheld
                   ? incident.rcaAbstainReasonVi
                   : incident.hypotheses[0]?.descriptionVi || incident.shortSummaryVi}
               </p>
@@ -141,36 +144,10 @@ export function RcaView({
             </div>
           ) : <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-orange-200/60">
             <div className="rounded-xl bg-white border border-slate-200/80 p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="text-slate-600">
-                  {isEn ? 'Confidence Score' : 'Mức độ tin cậy (Confidence Score)'}
-                </span>
-                <span
-                  className={cn(
-                    'text-base font-bold tabular-nums',
-                    incident.rcaConfidence >= 75 ? 'text-orange-600' : 'text-slate-600',
-                  )}
-                >
-                  {formatNumber(incident.rcaConfidence,1,locale)}%
-                </span>
-              </div>
-              <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                <motion.div
-                  key={`conf-${incident.id}`}
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.max(0, Math.min(100, Number.isFinite(incident.rcaConfidence) ? incident.rcaConfidence : 0))}%` }}
-                  transition={{ duration: 0.45, ease: 'easeOut' }}
-                  className={cn(
-                    'h-full rounded-full',
-                    incident.rcaConfidence >= 75
-                      ? 'bg-gradient-to-r from-orange-500 to-orange-600'
-                      : 'bg-slate-400',
-                  )}
-                />
-              </div>
+              <ConfidenceBadge {...incidentConfidence(incident)} />
               <p className="text-[11px] text-slate-500">
-                {isEn ? 'Remediation eligibility gate: ' : 'Ngưỡng mở khóa đề xuất tự động: '}
-                <strong>≥ 75%</strong>
+                {isEn ? 'RCA qualification and runbook approval are checked separately.'
+                  : 'Điều kiện kết luận RCA và phê duyệt runbook được kiểm tra riêng.'}
               </p>
             </div>
 

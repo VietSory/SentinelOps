@@ -3,10 +3,8 @@
 from sentinelops.contracts import validate_payload
 
 
-def rca_coverage(store, snapshot):
+def rca_assessment(store, snapshot):
     ranking = snapshot["payload"]["root_cause_ranking"]
-    if not ranking:
-        return {}
     pinned = set(snapshot["context"]["source_refs"])
     references = {
         fact["source_ref"] for fact in snapshot["payload"]["evidence"]
@@ -14,18 +12,21 @@ def rca_coverage(store, snapshot):
         and fact["fact"].startswith("Source-verified continuous RCA hypotheses;")
     }
     if len(references) != 1:
-        return {}
+        return None
     try:
         result = store.read(references.pop())
         validate_payload("rca-result.schema.json", result)
         candidates = {candidate["service"]: candidate for candidate in result["candidates"]}
         expected = [{key: candidates[service][key] for key in ("service", "score", "evidence_refs")}
                     for service in result["ranking"]]
-        if not result["abstained"] and ranking == expected:
-            return {row["service"]: candidates[row["service"]]["coverage"] for row in ranking}
+        facts = {fact["id"]: fact for fact in snapshot["payload"]["evidence"] if "id" in fact}
+        if (snapshot["incident_id"] == "INC-" + result["group_id"] and ranking == expected
+                and all(facts.get(fact["id"]) == fact for fact in result["evidence"])):
+            return {"abstained": result["abstained"], "reasons": result["abstention_reasons"],
+                    "coverage": {row["service"]: candidates[row["service"]]["coverage"] for row in ranking}}
     except (OSError, KeyError, ValueError, TypeError):
         pass
-    return {}
+    return None
 
 
 def action_verification(state, store):

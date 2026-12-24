@@ -99,10 +99,15 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
       version:'—',noteVi:overview?`${isEn?'Observed':'Đo lúc'} ${formatVietnamStamp(overview.as_of,isEn?'en':'vi')}`:(isEn?'Waiting for Prometheus':'Đang chờ Prometheus')};
   });
   const remediations:RemediationProposal[]=proposals.map(row=>{
-    const p=row.proposal;const action=actions.find(a=>a.incident_id===p.incident_id&&a.incident_revision===p.incident_revision);
+    const p=row.proposal, memory=p.executor_runbook==='pod-memory-limit-demo/v1';
+    const action=memory?row.memory_action:actions.find(a=>a.incident_id===p.incident_id&&a.incident_revision===p.incident_revision);
+    const attempted=memory?action?.dispatches===1:(action?.history||[]).some((event:Row)=>['dispatching','verifying','recovered'].includes(event.phase));
+    const executionOutcome=attempted?(action.phase==='recovered'?'success':action.phase==='escalated'?'failed':'running'):null;
+    const target=p.target?.deployment??(p.target==null&&p.executor_runbook==='payment-rollback-known-good/v1'?'payment-service':undefined);
+    const service=names[target]??(target==='sentinelops-oom-demo'?target:'Unknown');
     const verification=action?.verification;
     const locale=isEn?'en':'vi';
-    const verified=action?.phase==='recovered' && verification?.status==='telemetry_verified';
+    const verified=!memory && action?.phase==='recovered' && verification?.status==='telemetry_verified';
     const reading=(value:unknown,unit:string)=>Number.isFinite(number(value))
       ? `${formatNumber(number(value),2,locale)}${unit}` : '—';
     const checks=verified&&Number.isFinite(verification.p95_latency_ms)&&Number.isFinite(verification.error_rate)?[
@@ -115,7 +120,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
     if(action?.phase==='recovered')status='success';else if(action?.phase==='blocked'||action?.phase==='escalated')status='engineer';
     else if(action?.phase==='dispatching'||action?.phase==='verifying')status='running';
     if(row.approval?.decision==='reject')status='rejected';
-    return {id:p.proposal_id,incidentId:p.incident_id,incidentTitle:p.incident_id,service:'Payment',
+    return {id:p.proposal_id,incidentId:p.incident_id,incidentTitle:p.incident_id,service,executionOutcome,
       runbookId:p.runbook_id,runbookName:p.runbook_id,summaryVi:row.outcome?.reason||p.reasons?.join(', ')||p.runbook_id,
       riskLevel:'unknown',status,confidence:Math.round(p.score*100),createdAt:p.created_at,expiresAt:p.expires_at??null,
       currentImage:row.review_images?.current_image,rollbackImage:row.review_images?.rollback_image,
@@ -132,14 +137,18 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
     const payload=context?.payload??row;
     const listRca=revision===row.revision?row:undefined;
     const ranking:Row[]=context?.payload?.root_cause_ranking??listRca?.root_cause_ranking??[];
-    const rcaAbstained=context?.payload?.rca_abstained??listRca?.rca_abstained??!ranking.length;
+    const resourceEvidence=memoryIncident(payload);
+    const assessment=context?.rca_assessment;
+    const rcaAbstained=typeof assessment?.abstained==='boolean'?assessment.abstained
+      :resourceEvidence?.verifiedOOM?false:null;
     const detectedAt=payload.detected_at??row.detected_at;
     const startedAt=payload.started_at??row.started_at??detectedAt;
     const rawPrimary=ranking[0]?.service,primary=names[rawPrimary]||'Unknown';
+    const metricService=names[rawPrimary]?rawPrimary:payload.affected_services.find((service:string)=>Boolean(names[service]));
     const detected=incidentTime(detectedAt,startedAt),history:Row[]=context?.timeline?.events||[];
-    const allSeries: [number,number|null][]=overview?.series?.p95_ms?.[rawPrimary]||[];
+    const allSeries: [number,number|null][]=overview?.series?.p95_ms?.[metricService]||[];
     const points=allSeries.filter(([t])=>t*1000>=detected-600000&&t*1000<=detected+1200000);
-    const errors=new Map<number,number>(overview?.series?.error_pct?.[rawPrimary]||[]);
+    const errors=new Map<number,number>(overview?.series?.error_pct?.[metricService]||[]);
     const prior=allSeries.filter(([t,v])=>t*1000<detected&&t*1000>=detected-600000&&v!==null);
     const baseline=prior.length?prior.reduce((sum,[,v])=>sum+number(v),0)/prior.length:NaN;
     const peak=points.length?Math.max(...points.map(([,v])=>number(v)).filter(Number.isFinite)):NaN;
@@ -150,20 +159,22 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
       impactVi:payload.affected_services.join(', '),severity:payload.severity,status:payload.state,
       services:payload.affected_services.map((s:string)=>names[s]).filter(Boolean),primaryService:primary,
       environment:overview?.environment||'Unknown',startedAt,detectedAt,
-      suspectedRootCause:(!rcaAbstained&&rawPrimary)||(isEn?'Not yet concluded':'Chưa có kết luận'),rcaConfidence:number(ranking[0]?.score)*100,
-      rcaCoverage:number(context?.rca_coverage?.[rawPrimary]??payload.rca_coverage)*100,rcaAbstained,
-      resourceEvidence:memoryIncident(payload),
-      rcaAbstainReasonVi:context?.reason|| (isEn?'Insufficient recorded RCA evidence':'Chưa đủ bằng chứng RCA được ghi nhận'),
+      suspectedRootCause:(rcaAbstained===false&&rawPrimary)||(isEn?'Not yet concluded':'Chưa có kết luận'),rcaConfidence:number(ranking[0]?.score)*100,
+      rcaCoverage:number(assessment?.coverage?.[rawPrimary]??context?.rca_coverage?.[rawPrimary]??payload.rca_coverage)*100,rcaAbstained,
+      resourceEvidence,
+      rcaAbstainReasonVi:rcaAbstained===null
+        ?(isEn?'RCA qualification has not been verified for this revision.':'Chưa xác minh điều kiện kết luận RCA cho revision này.')
+        :(assessment?.reasons||[]).join(', ')||context?.reason|| (isEn?'Insufficient recorded RCA evidence':'Chưa đủ bằng chứng RCA được ghi nhận'),
       ...explanations[explanationKey(row.incident_id,revision)],
       hasRemediation:Boolean(linked),remediationId:linked?.id,
-      metricsSnapshot:{p95LatencyMs:peak,baselineLatencyMs:baseline,errorRatePct:errorRate,sloHealthPct:100-errorRate,affectedRequestsPct:NaN},
+      metricService:names[metricService],metricsSnapshot:{p95LatencyMs:peak,baselineLatencyMs:baseline,errorRatePct:errorRate,sloHealthPct:100-errorRate,affectedRequestsPct:NaN},
       metricSeries:points.map(([t,v])=>({time:when(t),p95Ms:number(v),baselineMs:baseline,errorRate:number(errors.get(t))})),
       evidence:(payload.evidence||[]).map((e:Row)=>({id:e.id,category:({metric:'metrics',log:'logs',trace:'traces',change:'deployments',deployment:'deployments',model:'signals',timeline:'signals'} as Record<string,string>)[e.type]||'signals',
         service:names[e.service]||e.service,title:e.type+' · '+e.service,annotationVi:e.fact,detail:e.fact,
         severity:'normal',observedAt:e.observed_at,sourceRef:e.source_ref,highlight:ranking[0]?.evidence_refs?.includes(e.id)})),
       traces:traces[row.incident_id]||[],hypotheses:ranking.map((r:Row,i:number)=>({id:r.service,rank:i+1,service:r.service,title:r.service,
         descriptionVi:(isEn?'Recorded RCA hypothesis: ':'Giả thuyết RCA đã ghi nhận: ')+r.service,
-        confidence:number(r.score)*100,score:r.score,coverage:number(context?.rca_coverage?.[r.service]??r.coverage)*100,isPrimary:i===0,
+        confidence:number(r.score)*100,score:r.score,coverage:number(assessment?.coverage?.[r.service]??context?.rca_coverage?.[r.service]??r.coverage)*100,isPrimary:i===0,
         supportingEvidenceIds:r.evidence_refs||[],signalsUsed:[]})),
       reasoningTimeline:history.map((e:Row,i:number)=>({step:i+1,time:e.recorded_at,stage:e.lifecycle_stage,summaryVi:e.reason,status:e.lifecycle_stage==='ESCALATED'?'warning':'verified'})),
       updateHistory:history.map(e=>({id:e.event_id,revision:e.revision,stage:e.lifecycle_stage,time:e.recorded_at,actor:e.actor,summaryVi:e.reason})),

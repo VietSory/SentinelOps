@@ -76,6 +76,22 @@
       "maxProperties": 100,
       "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}
     },
+    "rca_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["abstained", "reasons", "coverage"],
+      "properties": {
+        "abstained": {"type": "boolean"},
+        "reasons": {
+          "$ref": "https://sentinelops.local/contracts/rca-result.schema.json#/properties/abstention_reasons"
+        },
+        "coverage": {
+          "type": "object",
+          "maxProperties": 100,
+          "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    },
     "reason": {
       "type": "string",
       "minLength": 1,

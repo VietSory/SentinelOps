@@ -337,8 +337,8 @@ export function EvidenceTraceView({
                     <div>
                       <h4 className="text-sm font-semibold text-slate-900">
                         {isEn
-                          ? `${live?'Recorded latency p95':'Latency p95 vs. Baseline'} — ${incident.primaryService}`
-                          : `${live?'Biểu đồ Latency p95 đã ghi nhận':'Biểu đồ Latency p95 so với mức nền (Baseline)'} — ${incident.primaryService}`}
+                          ? `${live?'Recorded latency p95':'Latency p95 vs. Baseline'} — ${incident.metricService??incident.primaryService}`
+                          : `${live?'Biểu đồ Latency p95 đã ghi nhận':'Biểu đồ Latency p95 so với mức nền (Baseline)'} — ${incident.metricService??incident.primaryService}`}
                       </h4>
                       <p className="text-xs text-slate-500">
                         {isEn

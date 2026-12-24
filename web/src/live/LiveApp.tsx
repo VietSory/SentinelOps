@@ -44,14 +44,19 @@ function Facts({items}: {items: [string, any][]}) {
 function Raw({value}: {value:any}) {return <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs">{JSON.stringify(value,null,2)}</pre>;}
 function Notice({children,error=false}: {children:React.ReactNode,error?:boolean}) {return <div role={error?'alert':'status'} className={cn('min-w-0 rounded-xl border p-4 text-sm break-words [overflow-wrap:anywhere]',error?'border-red-200 bg-red-50 text-red-800':'border-orange-200 bg-orange-50 text-orange-900')}>{children}</div>;}
 
-function RiskBanner({cards,isEn}:{cards:RiskCard[],isEn:boolean}) {
-  if(!cards.length)return null;
-  const label=(state:string)=>state==='degrading'?(isEn?'Likely SLO breach':'Sắp vi phạm SLO'):state==='watch'?(isEn?'Watch':'Theo dõi'):(isEn?'No forecast yet':'Chưa có dự báo');
+export function RiskBanner({cards,isEn,loading=false,unavailable=false}:{cards:RiskCard[],isEn:boolean,loading?:boolean,unavailable?:boolean}) {
+  if(unavailable||loading||!cards.length)return <div role="status" data-testid="forecast-status" className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+    <strong>{unavailable?(isEn?'Forecast unavailable':'Không đọc được dự báo'):loading?(isEn?'Loading forecast…':'Đang tải dự báo…'):(isEn?'Forecast normal':'Dự báo bình thường')}</strong>
+    {unavailable&&<p className="mt-1">{isEn?'Could not read a current forecast. Retrying automatically; check the connection if this continues.':'Không đọc được dự báo hiện tại. Hệ thống tự thử lại; kiểm tra kết nối nếu lỗi tiếp diễn.'}</p>}
+  </div>;
+  const label=(state:string)=>state==='degrading'?(isEn?'Likely SLO breach':'Sắp vi phạm SLO'):state==='watch'?(isEn?'Watch':'Theo dõi'):(isEn?'Forecast unavailable':'Không đọc được dự báo');
   return <div className="space-y-2" data-testid="early-warning">{cards.map(card=>{
     const width=(value:number|null)=>`${Math.max(0,Math.min(100,(value??0)*100))}%`;
     return <div key={card.service} role="status" className={cn('min-w-0 rounded-xl border p-4 text-sm break-words',card.muted?'border-slate-200 bg-slate-50 text-slate-500':card.state==='degrading'?'border-red-300 bg-red-50 text-red-900':'border-amber-200 bg-amber-50 text-amber-900')}>
       <div className="flex flex-wrap items-center justify-between gap-2"><strong>{isEn?'Early warning':'Cảnh báo sớm'} · {card.service}</strong><Badge tone={card.state==='degrading'?'critical':card.muted?'neutral':'medium'}>{label(card.state)}</Badge></div>
       {!card.muted&&<p className="mt-1">{isEn?'Forecast: risk of an SLO breach within about 5 minutes. This is a prediction, not an incident; no action is taken.':'Dự báo: có nguy cơ vi phạm SLO trong khoảng 5 phút tới. Đây là dự báo, chưa phải sự cố; hệ thống chưa thực hiện hành động nào.'}{card.startedAt?` ${isEn?'Since':'Từ'} ${formatVietnamStamp(card.startedAt)}.`:''}</p>}
+      {card.muted&&<p className="mt-1">{isEn?'A current forecast is unavailable. Check the source or allow the model history to warm up.':'Chưa có dự báo hiện tại. Kiểm tra nguồn dữ liệu hoặc chờ đủ lịch sử cho model.'}</p>}
+      {card.lastScoredAt&&<p className="mt-1 text-xs">{isEn?'Last scored':'Chấm lần cuối'}: {stamp(card.lastScoredAt,isEn?'en':'vi')}</p>}
       {card.score!==null&&<div className="mt-2"><div className="relative h-2 w-full rounded-full bg-white/70 overflow-hidden" aria-label={`${isEn?'Risk score':'Điểm rủi ro'} ${card.score.toFixed(2)}`}>
         <div className={cn('h-full rounded-full',card.state==='degrading'?'bg-red-500':'bg-amber-500')} style={{width:width(card.score)}}/>
         {card.thresholds.watch!==null&&<div className="absolute top-0 h-2 w-0.5 bg-amber-700" style={{left:width(card.thresholds.watch)}}/>}
@@ -143,6 +148,7 @@ export default function LiveApp() {
   const explanationSession=React.useRef<ExplanationSession|null>(null);
   const [overview,setOverview]=React.useState<Row|null>(null),[telemetryError,setTelemetryError]=React.useState('');
   const [risk,setRisk]=React.useState<Row|null>(null),[episodes,setEpisodes]=React.useState<{key:string,values:string[]}|null>(null);
+  const [riskError,setRiskError]=React.useState(false);
   const [traceData,setTraceData]=React.useState<Record<string,Row>>({}),[traceError,setTraceError]=React.useState('');
   const traceRun=React.useRef(0);
   const [allProposals,setAllProposals]=React.useState<Row|null>(null), [watchError,setWatchError]=React.useState('');
@@ -522,13 +528,24 @@ export default function LiveApp() {
     return()=>{cancelled=true;abort.abort();clearInterval(timer);};
   },[state.session,disconnect]);
   React.useEffect(()=>{
-    // Early warning: refresh every 15 s; failures only hide the cards (no guessed values).
-    if(!state.session){setRisk(null);return;}
+    // Early warning: keep source failures distinct from a normal forecast.
+    if(!state.session){setRisk(null);setRiskError(false);return;}
     let cancelled=false;const abort=new AbortController();const activeClient=client.current;
-    const read=async()=>{try{const value=await activeClient.get('/v1/observability/risk',abort.signal,{timeoutMs:15000});if(!cancelled)setRisk(value);}catch{if(!cancelled)setRisk(null);}};
+    const read=async()=>{
+      try{
+        const value=await activeClient.get('/v1/observability/risk',abort.signal,{timeoutMs:15000});
+        if(cancelled||activeClient!==client.current)return;
+        if(value?.schema_version!=='live-risk/v1'||!value.services||typeof value.services!=='object'||Array.isArray(value.services))throw new Error('Invalid forecast response');
+        setRisk(value);setRiskError(false);
+      }catch(e:any){
+        if(cancelled||activeClient!==client.current)return;
+        if(e.status===401||e.status===403){disconnect();return;}
+        setRisk(null);setRiskError(true);
+      }
+    };
     void read();const timer=setInterval(()=>void read(),15000);
     return()=>{cancelled=true;abort.abort();clearInterval(timer);};
-  },[state.session]);
+  },[state.session,disconnect]);
   const detailPayload=state.detail?.payload;
   const leadService=detailPayload?.root_cause_ranking?.[0]?.service as string|undefined;
   // SLO breach onset of the root service, as recorded in the incident (never the later publish time).
@@ -600,7 +617,7 @@ export default function LiveApp() {
   const approvedAt=(state.proposals??[]).map((r:Row)=>r.approval?.decision==='approve'?r.approval.approved_at:null).find(Boolean)??null;
   const steps=state.detail&&lead!==null?incidentTimeline({warning:new Date(Date.parse(leadOnset as string)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:leadOnset??null,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
-  const notices=<div className="space-y-3 mb-5"><RiskBanner cards={riskCards(risk)} isEn={isEn}/>{state.detail&&<WarningLead lead={lead} steps={steps} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
+  const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
   return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,

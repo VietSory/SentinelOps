@@ -15,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge, SeverityBadge, StatusBadge } from '@/components/ui/badge';
 import { INCIDENTS_PER_PAGE, Pagination } from '@/components/ui/pagination';
 import { getReportTrends } from '@/data';
+import { remediationSummary } from '@/live/demoLogic';
 import { formatDateTime, formatNumber } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
 import type {
@@ -79,13 +80,8 @@ export function ReportsView({
   const scopedRemediations = remediations.filter(
     (r) => !serviceFilter || r.service === serviceFilter,
   );
-  const completedRem = scopedRemediations.filter(
-    (r) => r.status === 'success' || r.status === 'failed',
-  );
-  const successRem = completedRem.filter((r) => r.status === 'success').length;
-  const successRate = completedRem.length
-    ? Math.round((successRem / completedRem.length) * 100)
-    : live ? NaN : 100;
+  const executionSummary = remediationSummary(scopedRemediations);
+  const successRate = executionSummary.completed ? executionSummary.rate : live ? NaN : 100;
 
   const topServicesData = React.useMemo(() => {
     const counts: Record<ServiceName, number> = {
@@ -216,8 +212,8 @@ export function ReportsView({
           <p className="mt-2 text-3xl font-bold tabular-nums text-emerald-700">{formatNumber(successRate,0,locale)}%</p>
           <p className="mt-1.5 text-xs text-slate-600 tabular-nums">
             {isEn
-              ? `${successRem}/${completedRem.length} executions passed SLO verification`
-              : `${successRem}/${completedRem.length} lượt khắc phục vượt qua bước Verify SLO`}
+              ? `${executionSummary.successful}/${executionSummary.completed} completed execution attempts verified recovery`
+              : `${executionSummary.successful}/${executionSummary.completed} lần thực thi đã kết thúc được xác minh hồi phục`}
           </p>
         </Card>
       </div>

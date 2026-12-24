@@ -7,7 +7,7 @@ export interface ConfidenceBadgeProps {
   /** RCA ranking score scaled to 0-100, or null when unavailable. Not a probability. */
   value: number | null;
   /** Score provenance: explanation, fallback, abstention, RCA ranking or the fixed OOM rule. */
-  source: AiExplanationState | 'ranking' | 'rule';
+  source: AiExplanationState | 'ranking' | 'rule' | 'unavailable';
   size?: 'sm' | 'lg';
   className?: string;
 }
@@ -16,6 +16,9 @@ export function incidentConfidence(incident: Incident): Pick<ConfidenceBadgeProp
   if (incident.resourceEvidence) return {
     value: incident.resourceEvidence.verifiedOOM ? incident.rcaConfidence : null,
     source: incident.resourceEvidence.verifiedOOM ? 'rule' : 'ranking',
+  };
+  if (incident.source === 'live' && incident.rcaAbstained !== false) return {
+    value: null, source: incident.rcaAbstained === true ? 'abstained' : 'unavailable',
   };
   const score = incident.aiExplanation?.score;
   return {
@@ -37,6 +40,7 @@ export function ConfidenceBadge({ value, source, size = 'sm', className }: Confi
     abstained: null,
     ranking: isEn ? 'RCA ranking' : 'Xếp hạng RCA',
     rule: isEn ? 'Kubernetes evidence' : 'Bằng chứng Kubernetes',
+    unavailable: isEn ? 'Qualification unknown' : 'Chưa xác minh điều kiện kết luận',
   }[source];
   const score = source === 'abstained' || !Number.isFinite(value) ? null : value;
   const result = score === null

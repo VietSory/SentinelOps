@@ -31,6 +31,8 @@ export function IncidentDetailView({
 }: IncidentDetailViewProps) {
   const { locale, isEn } = useLocale();
   const resource = incident.resourceEvidence;
+  const rcaUnknown = incident.source === 'live' && incident.rcaAbstained == null;
+  const rcaWithheld = rcaUnknown || incident.rcaAbstained === true;
   const reading = (value: number, digits: number, unit: string) => Number.isFinite(value)
     ? `${formatNumber(value, digits, locale)}${unit}` : (isEn ? 'Not measured' : 'Chưa đo');
 
@@ -141,10 +143,11 @@ export function IncidentDetailView({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="orange">Root Cause Analysis</Badge>
-                {incident.rcaAbstained ? (
+                {rcaWithheld ? (
                   <Badge tone="neutral">
                     {resource ? (isEn ? 'OOM RCA not established' : 'Chưa xác lập RCA OOM')
-                      : (isEn ? 'Abstained · Low Coverage' : 'Abstain · Thiếu bằng chứng')}
+                      : rcaUnknown ? (isEn ? 'RCA qualification unknown' : 'Chưa xác minh điều kiện kết luận RCA')
+                      : (isEn ? 'RCA abstained' : 'RCA chưa kết luận')}
                   </Badge>
                 ) : !resource && Number.isFinite(incident.rcaCoverage) ? (
                   <span className="text-xs font-semibold text-orange-700 tabular-nums">
@@ -161,7 +164,7 @@ export function IncidentDetailView({
             </Button>
           </CardHeader>
           <CardContent className="space-y-4">
-            {incident.rcaAbstained ? (
+            {rcaWithheld ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-sm text-amber-950 break-words [overflow-wrap:anywhere]">
                 {incident.rcaAbstainReasonVi}
               </div>
@@ -186,6 +189,7 @@ export function IncidentDetailView({
                 {resource
                   ? (isEn ? 'Recorded Kubernetes evidence and proposed resource change' : 'Bằng chứng Kubernetes và thay đổi tài nguyên được đề xuất')
                   : (isEn ? 'Observed metrics during the incident window' : 'Số liệu đo thực tế tại cửa sổ sự cố')}
+                {!resource && incident.metricService && ` · ${incident.metricService}`}
               </CardDescription>
             </div>
           </CardHeader>

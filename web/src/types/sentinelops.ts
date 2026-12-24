@@ -126,12 +126,14 @@ export interface RemediationProposal {
   id: string;
   incidentId: string;
   incidentTitle: string;
-  service: ServiceName;
+  service: ServiceName | 'sentinelops-oom-demo' | 'Unknown';
   runbookId: string;
   runbookName: string;
   summaryVi: string;
   riskLevel: 'low' | 'medium' | 'high' | 'unknown';
   status: RemediationStatus;
+  /** Observed execution result; null until an execution attempt is recorded. */
+  executionOutcome?: 'success' | 'failed' | 'running' | null;
   confidence: number;
   createdAt: string;
   /** Absent for v2 proposals, which wait for a decision without a deadline. */
@@ -174,7 +176,8 @@ export interface Incident {
   suspectedRootCause: string;
   rcaConfidence: number; // 0-100
   rcaCoverage: number; // 0-100
-  rcaAbstained?: boolean;
+  /** Null means this revision's RCA qualification has not been verified. */
+  rcaAbstained?: boolean | null;
   rcaAbstainReasonVi?: string;
   resourceEvidence?: { verifiedOOM: boolean; facts: string[] };
   aiExplanation?: AiExplanation;
@@ -189,6 +192,8 @@ export interface Incident {
     sloHealthPct: number;
     affectedRequestsPct: number;
   };
+  /** Service whose HTTP measurements are shown; separate from the RCA hypothesis. */
+  metricService?: ServiceName;
   metricSeries: MetricEvidencePoint[];
   evidence: EvidenceItem[];
   traces: TraceRecord[];

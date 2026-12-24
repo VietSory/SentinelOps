@@ -16,6 +16,9 @@ def validate_wrapper(name: str,payload: dict) -> None:
         provenance = {key:value for key,value in context.items() if key!="lifecycle_stage"}
         IncidentWrite(payload["payload"],stage,1,"schema-validation",payload.get("actor","schema-validator"),payload["reason"],provenance).validate()
         if name=="incident-envelope.schema.json":
+            assessment = payload.get("rca_assessment")
+            if assessment is not None and assessment["abstained"] != bool(assessment["reasons"]):
+                raise ValueError("RCA qualification disagrees with its abstention reasons")
             if payload["incident_id"]!=payload["payload"]["incident_id"]:
                 raise ValueError("incident envelope identity differs from IER")
             recorded = utc_time(payload["recorded_at"])

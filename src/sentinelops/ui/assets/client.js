@@ -283,6 +283,14 @@ export class IncidentClient {
     const query = new URLSearchParams({limit:'20',after_revision:String(after)});
     if (revision !== null) query.set('revision',String(revision));
     const body = await this.get(`/v1/incidents/${encodeURIComponent(id)}/context?${query}`,signal);
+    const assessment = body.rca_assessment;
+    if (assessment !== undefined && (!assessment || typeof assessment.abstained !== 'boolean' ||
+        !Array.isArray(assessment.reasons) || assessment.reasons.some(reason => typeof reason !== 'string') ||
+        assessment.abstained !== Boolean(assessment.reasons.length) ||
+        !assessment.coverage || typeof assessment.coverage !== 'object' || Array.isArray(assessment.coverage) ||
+        Object.values(assessment.coverage).some(value => !Number.isFinite(value) || value < 0 || value > 1))) {
+      throw new ApiFailure(200,'invalid_response');
+    }
     if (body.incident_id !== id || !Number.isSafeInteger(body.revision) || body.revision < 1 ||
         (revision !== null && body.revision !== revision) || body.payload?.incident_id !== id ||
         !['ELIGIBLE','UNKNOWN'].includes(body.context?.availability) || !body.context.lifecycle_stage ||

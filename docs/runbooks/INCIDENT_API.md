@@ -170,6 +170,8 @@ Stored IDs are bounded URI-safe ASCII identifiers (`A–Z`, `a–z`, digits, `.`
 
 Limits are 1–100. Incident ordering uses immutable creation time plus ID; cursors bind filters and use keyset pagination. It is a live current-state view: concurrent updates can change which records match a filter; it is not a database snapshot across HTTP pages. Historical context never includes events from later revisions.
 
+Context may include supplemental `rca_assessment: {abstained, reasons, coverage}` when the pinned continuous RCA artifact validates and matches the requested revision's incident, ranking and recorded evidence. A nonempty ranking can still abstain. Missing assessment means qualification is unknown; clients must not infer qualification from ranking or an explanation score. Existing `rca_coverage` remains available for qualified results. Neither field changes the stored IER or authorizes remediation.
+
 Explanation uses the same bearer authentication and repository as incident reads.
 Omitting `revision` resolves current once and pins subsequent history/provider
 work to that immutable revision. Response `X-Incident-Revision` identifies it.

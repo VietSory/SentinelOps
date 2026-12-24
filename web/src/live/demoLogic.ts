@@ -43,19 +43,32 @@ export type RiskCard = {service: string; state: string; score: number | null; st
   lastScoredAt: string | null; thresholds: {watch: number | null; degrading: number | null}; muted: boolean};
 
 /** Cards only for services at watch/degrading; unavailable forecasts are shown muted. */
-export function riskCards(body: Row): RiskCard[] {
+export function riskCards(body: Row, now?: number): RiskCard[] {
   if (!body || body.schema_version !== 'live-risk/v1' || typeof body.services !== 'object' || !body.services) return [];
   const order = ['degrading', 'watch', 'unavailable'];
   const cards: RiskCard[] = [];
-  for (const [service, value] of Object.entries<Row>(body.services)) {
-    if (!value || !order.includes(value.state)) continue;
-    cards.push({service, state: value.state, score: typeof value.score === 'number' ? value.score : null,
+  for (const service of ['checkout-service', 'payment-service', 'inventory-service']) {
+    const value = body.services[service] ?? {};
+    const scored = ms(value.last_scored_at);
+    const stale = now !== undefined && (!Number.isFinite(scored) || scored > now + 60000 || now - scored >= 180000);
+    const state = body.unavailable || stale || !Number.isFinite(value.score) || value.score < 0 || value.score > 1 || !['normal', 'watch', 'degrading', 'unavailable'].includes(value.state)
+      ? 'unavailable' : value.state;
+    if (state === 'normal') continue;
+    cards.push({service, state, score: state !== 'unavailable' && Number.isFinite(value.score) ? value.score : null,
       startedAt: value.episode_active ? value.episode_started_at ?? null : null,
       lastScoredAt: value.last_scored_at ?? null,
       thresholds: {watch: value.thresholds?.watch ?? null, degrading: value.thresholds?.degrading ?? null},
-      muted: value.state === 'unavailable'});
+      muted: state === 'unavailable'});
   }
   return cards.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+}
+
+/** Completed execution attempts only; unexecuted decisions do not affect success rates. */
+export function remediationSummary(rows: {status: string; executionOutcome?: string | null}[]) {
+  const outcomes = rows.map(row => row.executionOutcome === undefined ? row.status : row.executionOutcome);
+  const completed = outcomes.filter(value => value === 'success' || value === 'failed').length;
+  const successful = outcomes.filter(value => value === 'success').length;
+  return {completed, successful, rate: completed ? Math.round(successful / completed * 100) : NaN};
 }
 
 const MAX_LEAD_SECONDS = 30 * 60;
