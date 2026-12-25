@@ -453,3 +453,57 @@ test('EvidenceTraceView hides empty chart for all-NaN metricSeries and keeps cha
   assert.doesNotMatch(zeroHtml, /No latency series captured for this incident window/);
   assert.match(zeroHtml, /Peak p95: 0 ms/);
 });
+
+test('rollback history step status reflects real action-observation phases without marking failures or active steps done', () => {
+  const mkRollback = (id) => ({
+    proposal: {
+      proposal_id: id,
+      incident_id: `INC-${id}`,
+      incident_revision: 1,
+      executor_runbook: 'payment-rollback-known-good/v1',
+      runbook_id: 'payment-bad-deploy-rollback',
+      target: {deployment: 'payment-service'},
+      created_at: at,
+      score: 0.9,
+    },
+    status: 'consumed',
+    approval: {decision: 'approve'},
+  });
+  const ids = ['rb-blk-pre', 'rb-blk-post', 'rb-esc', 'rb-disp', 'rb-ver', 'rb-rec'];
+  const actions = [
+    {incident_id: 'INC-rb-blk-pre', incident_revision: 1, phase: 'blocked', history: [{phase: 'prepared'}, {phase: 'blocked', reason: 'Drift'}]},
+    {incident_id: 'INC-rb-blk-post', incident_revision: 1, phase: 'blocked', history: [{phase: 'prepared'}, {phase: 'dispatching'}, {phase: 'blocked', reason: 'Post drift'}]},
+    {incident_id: 'INC-rb-esc', incident_revision: 1, phase: 'escalated', history: [{phase: 'prepared'}, {phase: 'dispatching'}, {phase: 'verifying'}, {phase: 'escalated', reason: 'Timeout'}]},
+    {incident_id: 'INC-rb-disp', incident_revision: 1, phase: 'dispatching', history: [{phase: 'prepared'}, {phase: 'dispatching'}]},
+    {incident_id: 'INC-rb-ver', incident_revision: 1, phase: 'verifying', history: [{phase: 'prepared'}, {phase: 'dispatching'}, {phase: 'verifying'}]},
+    {incident_id: 'INC-rb-rec', incident_revision: 1, phase: 'recovered', history: [{phase: 'prepared'}, {phase: 'dispatching'}, {phase: 'verifying'}, {phase: 'recovered'}]},
+  ];
+  const byId = Object.fromEntries(dataset([], {}, null, {}, ids.map(mkRollback), actions, true).remediations.map((r) => [r.id, r]));
+  const steps = (id) => byId[id].steps.map((s) => s.status);
+
+  assert.deepEqual(steps('rb-blk-pre'), ['done', 'failed']);
+  assert.equal(byId['rb-blk-pre'].executionOutcome, null);
+  assert.deepEqual(steps('rb-blk-post'), ['done', 'done', 'failed']);
+  assert.equal(byId['rb-blk-post'].executionOutcome, 'failed');
+  assert.deepEqual(steps('rb-esc'), ['done', 'done', 'done', 'failed']);
+  assert.equal(byId['rb-esc'].executionOutcome, 'failed');
+  assert.deepEqual(steps('rb-disp'), ['done', 'running']);
+  assert.equal(byId['rb-disp'].executionOutcome, 'running');
+  assert.deepEqual(steps('rb-ver'), ['done', 'done', 'running']);
+  assert.equal(byId['rb-ver'].executionOutcome, 'running');
+  assert.deepEqual(steps('rb-rec'), ['done', 'done', 'done', 'done']);
+  assert.equal(byId['rb-rec'].executionOutcome, 'success');
+
+  const html = render(RemediationView, {
+    live: true,
+    remediations: [byId['rb-esc']],
+    focusIncidentId: 'INC-rb-esc',
+    onApprove() {},
+    onReject() {},
+    onOpenIncident() {},
+  }, true);
+  const escalatedItem = html.match(/<li\b[^>]*>(?:(?!<\/li>)[\s\S])*4\. escalated(?:(?!<\/li>)[\s\S])*<\/li>/)?.[0] ?? '';
+  assert.match(escalatedItem, /border-red-200 bg-red-50\/60/);
+  assert.doesNotMatch(escalatedItem, /border-emerald-200\/80 bg-emerald-50\/35|text-emerald-600/);
+  assert.match(escalatedItem, /text-red-600/);
+});

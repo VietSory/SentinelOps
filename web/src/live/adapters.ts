@@ -1,5 +1,5 @@
 import {formatNumber, formatVietnamClock, formatVietnamStamp} from '@/lib/utils';
-import type {AiExplanation, Incident, RemediationProposal, ServiceHealthOverview, ServiceName, TraceRecord, TraceSpan} from '@/types/sentinelops';
+import type {AiExplanation, Incident, RemediationProposal, RemediationStep, ServiceHealthOverview, ServiceName, TraceRecord, TraceSpan} from '@/types/sentinelops';
 import {memoryIncident} from './demoLogic';
 type Row=Record<string,any>;
 export const number=(v:any):number=>typeof v==='number'&&Number.isFinite(v)?v:Number.NaN;
@@ -89,6 +89,11 @@ export function traceRecord(trace:Row,association:string,isEn:boolean):TraceReco
     isAnomalous:spans.some(s=>s.status!=='ok'),source:'live',association,
     summaryVi:isEn?`${spans.length} observed spans, ${errors} with recorded errors. Edges follow captured parent references.`:`${spans.length} span đã ghi nhận, ${errors} span có lỗi. Cạnh đi theo parent reference thực tế.`,spans:ordered};
 }
+const historyStepStatus=(phase:unknown,index:number,history:Row[],currentPhase:unknown):RemediationStep['status']=>{
+  if(phase==='blocked'||phase==='escalated')return 'failed';
+  if((phase==='dispatching'||phase==='verifying')&&index===history.length-1&&phase===currentPhase)return 'running';
+  return 'done';
+};
 export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null,traces:Record<string,TraceRecord[]>,proposals:Row[],actions:Row[],isEn:boolean,explanations:Record<string,ExplanationLoad>={}){
   const services:ServiceHealthOverview[]=['checkout-service','payment-service','inventory-service'].map(service=>{
     const row=overview?.services?.find((s:Row)=>s.service===service),p95=number(row?.p95_ms),error=number(row?.error_pct);
@@ -125,7 +130,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
       riskLevel:'unknown',status,confidence:Number.isFinite(number(p.score))?Math.round(number(p.score)*100):Number.NaN,createdAt:p.created_at,expiresAt:p.expires_at??null,
       currentImage:row.review_images?.current_image,rollbackImage:row.review_images?.rollback_image,
       approvedBy:row.approval?.approved_by,approvedAt:row.approval?.approved_at,decisionReason:row.approval?.reason,
-      steps:(action?.history||[]).map((event:Row,i:number)=>({order:i+1,title:event.phase,command:event.reason||'',status:'done'})),
+      steps:(action?.history||[]).map((event:Row,i:number,history:Row[])=>({order:i+1,title:event.phase,command:event.reason||'',status:historyStepStatus(event.phase,i,history,action?.phase)})),
       verificationChecks:checks,verificationSummaryVi:verified
         ? (isEn?'Verified across 3 post-rollback buckets. After shows the highest value in those buckets.':'Đã xác minh 3 bucket sau rollback. Cột Sau xử lý hiển thị giá trị cao nhất trong 3 bucket.')
         : row.outcome?.reason||action?.reason};
