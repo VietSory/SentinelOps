@@ -398,7 +398,9 @@ export function ReportsView({
                       {Number.isFinite(inc.timingsMin.mtti) ? `${formatNumber(inc.timingsMin.mtti, 1, locale)}${shortMin}` : '—'} ·{' '}
                       {inc.timingsMin.mttr !== null && Number.isFinite(inc.timingsMin.mttr)
                         ? `${formatNumber(inc.timingsMin.mttr, 1, locale)}${shortMin}`
-                        : isEn ? 'Open' : 'Đang mở'}
+                        : inc.status === 'recovered'
+                          ? isEn ? 'Not measured' : 'Chưa đo'
+                          : isEn ? 'Open' : 'Đang mở'}
                     </td>
                     <td
                       data-label={isEn ? 'Started' : 'Thời điểm'}

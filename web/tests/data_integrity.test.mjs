@@ -207,6 +207,69 @@ test('ReportsView avoids green —% and dangling timing units when data is missi
   assert.doesNotMatch(html, /text-emerald-700[^>]*>—</);
 });
 
+test('ReportsView renders unmeasured MTTR for recovered incidents without clocks and preserves Open, 0, and valid MTTR in EN/VI', () => {
+  const mk = (id, status, mttr) => ({
+    source: 'live',
+    id,
+    revision: 1,
+    title: `Incident ${id}`,
+    shortSummaryVi: 'Summary',
+    impactVi: 'payment-service',
+    severity: 'high',
+    status,
+    services: ['Payment'],
+    primaryService: 'Payment',
+    environment: 'prod',
+    startedAt: at,
+    detectedAt: at,
+    suspectedRootCause: 'Not yet concluded',
+    rcaConfidence: NaN,
+    rcaCoverage: NaN,
+    rcaAbstained: null,
+    hasRemediation: false,
+    metricsSnapshot: {p95LatencyMs: NaN, baselineLatencyMs: NaN, errorRatePct: NaN, sloHealthPct: NaN, affectedRequestsPct: NaN},
+    metricSeries: [],
+    evidence: [],
+    traces: [],
+    hypotheses: [],
+    reasoningTimeline: [],
+    updateHistory: [],
+    timingsMin: {mttd: NaN, mtti: NaN, mttr},
+    alertCount: NaN,
+  });
+  const incidents = [
+    mk('INC-REC-NULL', 'recovered', null),
+    mk('INC-REC-NAN', 'recovered', NaN),
+    mk('INC-OPEN-NULL', 'incident', null),
+    mk('INC-REC-ZERO', 'recovered', 0),
+    mk('INC-REC-VALID', 'recovered', 12.5),
+  ];
+
+  const extractTimingById = (html) => {
+    const out = {};
+    for (const row of html.matchAll(/<tr[^>]*data-testid="live-incident-row"[^>]*>([\s\S]*?)<\/tr>/g)) {
+      const id = row[1].match(/INC-[A-Z-]+/)?.[0];
+      const cell = row[1].match(/data-label="MTTD \/ MTTI \/ MTTR"[^>]*>([\s\S]*?)<\/td>/)?.[1];
+      if (id && cell) out[id] = cell.replace(/<[^>]+>/g, '').trim();
+    }
+    return out;
+  };
+
+  const en = extractTimingById(render(ReportsView, {live: true, incidents, remediations: [], onOpenIncident() {}}, true));
+  assert.equal(en['INC-REC-NULL'], '— · — · Not measured');
+  assert.equal(en['INC-REC-NAN'], '— · — · Not measured');
+  assert.equal(en['INC-OPEN-NULL'], '— · — · Open');
+  assert.equal(en['INC-REC-ZERO'], '— · — · 0m');
+  assert.equal(en['INC-REC-VALID'], '— · — · 12.5m');
+
+  const vi = extractTimingById(render(ReportsView, {live: true, incidents, remediations: [], onOpenIncident() {}}, false));
+  assert.equal(vi['INC-REC-NULL'], '— · — · Chưa đo');
+  assert.equal(vi['INC-REC-NAN'], '— · — · Chưa đo');
+  assert.equal(vi['INC-OPEN-NULL'], '— · — · Đang mở');
+  assert.equal(vi['INC-REC-ZERO'], '— · — · 0p');
+  assert.equal(vi['INC-REC-VALID'], '— · — · 12,5p');
+});
+
 test('EvidenceTraceView handles empty incidents list without crashing', () => {
   const html = render(EvidenceTraceView, {
     incidents: [],
