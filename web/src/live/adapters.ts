@@ -102,7 +102,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
     const p=row.proposal, memory=p.executor_runbook==='pod-memory-limit-demo/v1';
     const action=memory?row.memory_action:actions.find(a=>a.incident_id===p.incident_id&&a.incident_revision===p.incident_revision);
     const attempted=memory?action?.dispatches===1:(action?.history||[]).some((event:Row)=>['dispatching','verifying','recovered'].includes(event.phase));
-    const executionOutcome=attempted?(action.phase==='recovered'?'success':action.phase==='escalated'?'failed':'running'):null;
+    const executionOutcome=attempted?(action.phase==='recovered'?'success':action.phase==='escalated'||action.phase==='blocked'?'failed':'running'):null;
     const target=p.target?.deployment??(p.target==null&&p.executor_runbook==='payment-rollback-known-good/v1'?'payment-service':undefined);
     const service=names[target]??(target==='sentinelops-oom-demo'?target:'Unknown');
     const verification=action?.verification;
@@ -122,7 +122,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
     if(row.approval?.decision==='reject')status='rejected';
     return {id:p.proposal_id,incidentId:p.incident_id,incidentTitle:p.incident_id,service,executionOutcome,
       runbookId:p.runbook_id,runbookName:p.runbook_id,summaryVi:row.outcome?.reason||p.reasons?.join(', ')||p.runbook_id,
-      riskLevel:'unknown',status,confidence:Math.round(p.score*100),createdAt:p.created_at,expiresAt:p.expires_at??null,
+      riskLevel:'unknown',status,confidence:Number.isFinite(number(p.score))?Math.round(number(p.score)*100):Number.NaN,createdAt:p.created_at,expiresAt:p.expires_at??null,
       currentImage:row.review_images?.current_image,rollbackImage:row.review_images?.rollback_image,
       approvedBy:row.approval?.approved_by,approvedAt:row.approval?.approved_at,decisionReason:row.approval?.reason,
       steps:(action?.history||[]).map((event:Row,i:number)=>({order:i+1,title:event.phase,command:event.reason||'',status:'done'})),
@@ -149,10 +149,12 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
     const allSeries: [number,number|null][]=overview?.series?.p95_ms?.[metricService]||[];
     const points=allSeries.filter(([t])=>t*1000>=detected-600000&&t*1000<=detected+1200000);
     const errors=new Map<number,number>(overview?.series?.error_pct?.[metricService]||[]);
-    const prior=allSeries.filter(([t,v])=>t*1000<detected&&t*1000>=detected-600000&&v!==null);
+    const prior=allSeries.filter(([t,v])=>t*1000<detected&&t*1000>=detected-600000&&Number.isFinite(number(v)));
     const baseline=prior.length?prior.reduce((sum,[,v])=>sum+number(v),0)/prior.length:NaN;
-    const peak=points.length?Math.max(...points.map(([,v])=>number(v)).filter(Number.isFinite)):NaN;
-    const errorRate=points.length?Math.max(...points.map(([t])=>number(errors.get(t))).filter(Number.isFinite)):NaN;
+    const peakValues=points.map(([,v])=>number(v)).filter(Number.isFinite);
+    const errorValues=points.map(([t])=>number(errors.get(t))).filter(Number.isFinite);
+    const peak=peakValues.length?Math.max(...peakValues):NaN;
+    const errorRate=errorValues.length?Math.max(...errorValues):NaN;
     const linked=remediations.find(r=>r.incidentId===row.incident_id);
     const title=payload.summary||`${row.affected_services.join(' / ')} · ${payload.state}`;
     return {id:row.incident_id,revision,title,shortSummaryVi:context?.reason||title,
@@ -185,6 +187,6 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
   const end=Date.now(),start=end-86400000;
   for(let i=0;i<24;i++){const t=Math.floor((start+i*3600000)/3600000)*3600000;bins.set(t,{slot:when(t/1000),incidents:0,latencyMs:null});}
   rows.forEach(r=>{const t=Math.floor(Date.parse(r.detected_at)/3600000)*3600000;if(bins.has(t))bins.get(t).incidents++;});
-  Object.values(overview?.series?.p95_ms||{}).forEach((series:any)=>series.forEach(([t,v]:[number,number|null])=>{const bin=bins.get(Math.floor(t/3600)*3600000);if(bin&&v!==null)bin.latencyMs=Math.max(bin.latencyMs??0,v);}));
+  Object.values(overview?.series?.p95_ms||{}).forEach((series:any)=>{if(!Array.isArray(series))return;series.forEach(([t,v]:[number,number|null])=>{const bin=bins.get(Math.floor(t/3600)*3600000);if(bin&&Number.isFinite(v))bin.latencyMs=Math.max(bin.latencyMs??0,v as number);});});
   return {incidents,remediations,services,trend:[...bins.values()]};
 }

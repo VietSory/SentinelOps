@@ -116,7 +116,7 @@ export function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryR
     {!state.canApprove&&<Notice>{isEn?'Read-only session: remediation.approve permission is required.':'Phiên chỉ đọc: cần quyền remediation.approve để quyết định.'}</Notice>}
     {row.approval&&<Raw value={row.approval}/>}
     {row.memory_action&&<Notice error={['blocked','escalated'].includes(row.memory_action.phase)}>{isEn?'Recovery: ':'Hồi phục: '}{row.memory_action.phase} · {row.memory_action.reason}</Notice>}
-    {row.outcome&&!row.memory_action&&row.outcome.phase!=='obsolete'&&<Notice error>{row.outcome.phase}: {row.outcome.reason}</Notice>}
+    {row.outcome&&!row.memory_action&&row.outcome.phase!=='obsolete'&&<Notice error={row.outcome.phase!=='recovered'}>{row.outcome.phase}: {row.outcome.reason}</Notice>}
     <p className="text-xs text-slate-500">{isMemory?
       (isEn?'Approve uses the normal OOM evidence policy, including freshness checks. Manual memory recovery is a separate choice and does not establish OOM cause or fresh failed-pod evidence.':'Duyệt dùng policy OOM thông thường, gồm kiểm tra tuổi bằng chứng. Khôi phục RAM thủ công là lựa chọn riêng, không xác lập nguyên nhân OOM hoặc bằng chứng Pod gặp lỗi mới.'):
       (isEn?'Approval records a human decision. The controller still checks evidence freshness, target, quarantine and recovery telemetry.':'Duyệt ghi nhận quyết định của người trực. Controller tiếp tục kiểm tra tuổi bằng chứng, target, quarantine và telemetry hồi phục.')}</p>
@@ -443,7 +443,7 @@ export default function LiveApp() {
     const session=explanationSession.current;
     const key=explanationKey(id,revision);
     const isRecovered=()=>loadedRowsRef.current.find((row:Row)=>row.incident_id===id)?.state==='recovered';
-    if (!activeClient || !session || session.requested.has(key) || isRecovered() || detail?.payload.state==='recovered') return;
+    if (!activeClient || !session || session.requested.has(key) || isRecovered() || detail?.payload?.state==='recovered') return;
 
     const signal=session.controller.signal;
     const current=()=>!signal.aborted && activeClient===client.current && engine.current?.state.session;
@@ -454,7 +454,7 @@ export default function LiveApp() {
       const context=detail??(cached?.revision===revision?cached:await activeClient.context(id,revision,0,signal));
       if (!current()) return;
       setContexts(old=>old[id]?.revision>=context.revision?old:{...old,[id]:context});
-      if (context.payload.state==='recovered' || isRecovered()) {
+      if (context.payload?.state==='recovered' || isRecovered()) {
         session.requested.delete(key);
         setExplanations(previous=>{
           const next={...previous};
@@ -463,7 +463,7 @@ export default function LiveApp() {
         });
         return;
       }
-      const evidenceIds=context.payload.evidence.map((item:Row)=>item.id);
+      const evidenceIds=(context.payload?.evidence||[]).map((item:Row)=>item.id);
       const response=await activeClient.explanation(id,revision,evidenceIds,signal);
       if (!current()) return;
       const aiExplanation=mapExplanation(response);

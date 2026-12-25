@@ -176,20 +176,22 @@ export function EvidenceTraceView({
     incidents.find((i) => i.id === selectedIncidentId) ?? incidents[0];
 
   const [activeTraceId,setActiveTraceId]=React.useState<string>('');
-  React.useEffect(()=>{setActiveTraceId(incident.traces.find(t=>t.isAnomalous)?.id||incident.traces[0]?.id||'');},[incident.id,incident.traces]);
+  React.useEffect(()=>{if(!incident){setActiveTraceId('');return;}setActiveTraceId(incident.traces.find(t=>t.isAnomalous)?.id||incident.traces[0]?.id||'');},[incident?.id,incident?.traces]);
   const counts = React.useMemo(() => {
     const map: Record<EvidenceCategory, number> = {
-      traces: incident.traces.length,
+      traces: incident?.traces.length ?? 0,
       metrics: 0,
       logs: 0,
       deployments: 0,
       signals: 0,
     };
-    for (const ev of incident.evidence) {
+    for (const ev of incident?.evidence ?? []) {
       if (ev.category !== 'traces') map[ev.category] += 1;
     }
     return map;
   }, [incident]);
+
+  if (!incident) return null;
 
   const tabs: TabOption<EvidenceCategory>[] = [
     { id: 'traces', label: 'Traces', count: counts.traces, highlight: incident.traces.some((t) => t.isAnomalous) },
@@ -348,9 +350,16 @@ export function EvidenceTraceView({
                     </div>
                     <Badge tone="high">
                       {isEn ? 'Peak p95: ' : 'Đỉnh p95: '}
-                      {formatNumber(incident.metricsSnapshot.p95LatencyMs,1,locale)} ms
+                      {Number.isFinite(incident.metricsSnapshot.p95LatencyMs)
+                        ? `${formatNumber(incident.metricsSnapshot.p95LatencyMs, 1, locale)} ms`
+                        : (isEn ? 'Not measured' : 'Chưa đo')}
                     </Badge>
                   </div>
+                  {!incident.metricSeries.some((point) => Number.isFinite(point.p95Ms)) ? (
+                    <p className="rounded-xl border border-dashed border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+                      {isEn ? 'No latency series captured for this incident window.' : 'Chưa có chuỗi dữ liệu latency cho cửa sổ sự cố này.'}
+                    </p>
+                  ) : (
                   <div className="h-[220px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={incident.metricSeries} margin={{ top: 8, right: 16, left: -10, bottom: 0 }}>
@@ -395,6 +404,7 @@ export function EvidenceTraceView({
                       </AreaChart>
                     </ResponsiveContainer>
                   </div>
+                  )}
                 </div>
 
                 <div className="space-y-3">
