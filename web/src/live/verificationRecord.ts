@@ -110,6 +110,130 @@ const inRevisionRange = (itemRev: number | null, maxRev: number | null): boolean
 const proposalKey = (proposalId: unknown, revision: unknown): string =>
   `${String(proposalId ?? '')}::${String(revision ?? '')}`;
 
+export const MAX_EXPORT_ACTION_PAGES = 10;
+
+export interface ExportHistoryResult {
+  proposals: Row[] | null;
+  proposalsStatus: VerificationCompletenessState;
+  actions: Row[] | null;
+  actionsStatus: VerificationCompletenessState;
+}
+
+const isAuthFatal = (error: unknown): boolean => {
+  const err = error as { status?: number; code?: string } | null;
+  return err?.status === 401 || (err?.status === 403 && err?.code === 'insufficient_scope');
+};
+
+/**
+ * Fetch fresh read-only proposal and action history for one click of Export.
+ * Returns null when aborted, superseded (isCurrent() false), or auth expired.
+ * Non-fatal 403 (without insufficient_scope) marks only that source unavailable.
+ */
+export async function fetchVerificationExportHistory(params: {
+  client: {
+    get: (path: string, signal?: AbortSignal) => Promise<any>;
+    actions: (id: string, revision: number, cursor: string | null, signal?: AbortSignal) => Promise<any>;
+  };
+  incidentId: string;
+  revision: number;
+  validProposal: (row: Row) => boolean;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  onAuthExpired?: () => void;
+  maxActionPages?: number;
+}): Promise<ExportHistoryResult | null> {
+  const { client, incidentId, revision, validProposal, signal, isCurrent, onAuthExpired } = params;
+  const maxActionPages = params.maxActionPages ?? MAX_EXPORT_ACTION_PAGES;
+  let authExpired = false;
+  const handleAuth = (error: unknown): boolean => {
+    if (!isAuthFatal(error)) return false;
+    if (!authExpired && isCurrent()) {
+      authExpired = true;
+      onAuthExpired?.();
+    }
+    return true;
+  };
+
+  const readProposals = async (): Promise<{ rows: Row[] | null; status: VerificationCompletenessState }> => {
+    try {
+      const body: Row = await client.get(
+        `/v1/runbook-proposals?incident_id=${encodeURIComponent(incidentId)}&limit=100`,
+        signal,
+      );
+      if (signal.aborted || !isCurrent()) return { rows: null, status: 'unavailable' };
+      if (
+        !Array.isArray(body?.items)
+        || typeof body.has_more !== 'boolean'
+        || body.items.some((row: Row) => !validProposal(row) || row.proposal.incident_id !== incidentId)
+      ) {
+        return { rows: null, status: 'unavailable' };
+      }
+      const scoped = body.items.filter((row: Row) => inRevisionRange(rev(row.proposal.incident_revision), revision));
+      return { rows: scoped, status: body.has_more ? 'partial' : 'complete' };
+    } catch (error: any) {
+      if (signal.aborted || error?.name === 'AbortError' || !isCurrent()) {
+        return { rows: null, status: 'unavailable' };
+      }
+      handleAuth(error);
+      return { rows: null, status: 'unavailable' };
+    }
+  };
+
+  const readActions = async (): Promise<{ rows: Row[] | null; status: VerificationCompletenessState }> => {
+    const byId = new Map<string, Row>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    let pages = 0;
+    try {
+      do {
+        if (cursor) {
+          if (seenCursors.has(cursor)) break;
+          seenCursors.add(cursor);
+        }
+        const body: Row = await client.actions(incidentId, revision, cursor, signal);
+        if (signal.aborted || !isCurrent()) return { rows: null, status: 'unavailable' };
+        if (!Array.isArray(body?.items) || !(body.next_cursor === null || typeof body.next_cursor === 'string')) {
+          return { rows: byId.size ? [...byId.values()] : null, status: byId.size ? 'partial' : 'unavailable' };
+        }
+        for (const item of body.items) {
+          if (item?.incident_id !== incidentId) continue;
+          const aRev = rev(item.incident_revision);
+          if (!inRevisionRange(aRev, revision)) continue;
+          const key = typeof item.action_id === 'string' && item.action_id
+            ? item.action_id
+            : proposalKey(item.proposal_id, aRev);
+          const existing = byId.get(key);
+          if (!existing || (num(item.action_revision) ?? -1) >= (num(existing.action_revision) ?? -1)) {
+            byId.set(key, item);
+          }
+        }
+        cursor = body.next_cursor;
+        pages += 1;
+      } while (cursor && pages < maxActionPages && !seenCursors.has(cursor));
+      if (signal.aborted || !isCurrent()) return { rows: null, status: 'unavailable' };
+      return { rows: [...byId.values()], status: cursor ? 'partial' : 'complete' };
+    } catch (error: any) {
+      if (signal.aborted || error?.name === 'AbortError' || !isCurrent()) {
+        return { rows: null, status: 'unavailable' };
+      }
+      handleAuth(error);
+      return {
+        rows: byId.size ? [...byId.values()] : null,
+        status: byId.size ? 'partial' : 'unavailable',
+      };
+    }
+  };
+
+  const [proposalsResult, actionsResult] = await Promise.all([readProposals(), readActions()]);
+  if (signal.aborted || !isCurrent() || authExpired) return null;
+  return {
+    proposals: proposalsResult.rows,
+    proposalsStatus: proposalsResult.status,
+    actions: actionsResult.rows,
+    actionsStatus: actionsResult.status,
+  };
+}
+
 export function recordFromIncident(params: {
   sourceMode: 'live' | 'demo';
   locale: VerificationLocale;

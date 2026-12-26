@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canonicalServices,
+  fetchVerificationExportHistory,
   recordFromIncident,
   sanitizeReasonCodes,
 } from '../src/live/verificationRecord.ts';
@@ -258,4 +259,157 @@ test('demo mode marks sections complete and maps hypothesis supportingEvidenceId
     ['ev-1', false],
     ['ev-2', true],
   ]);
+});
+
+test('on-demand export fetch reflects pending -> approve/recovered on the same revision (#0106)', async () => {
+  let step = 0;
+  const client = {
+    async get() {
+      step += 1;
+      if (step === 1) {
+        return {
+          items: [{ proposal: { proposal_id: 'p-1', incident_id: 'INC-100', incident_revision: 3 }, status: 'pending' }],
+          has_more: false,
+        };
+      }
+      return {
+        items: [{
+          proposal: { proposal_id: 'p-1', incident_id: 'INC-100', incident_revision: 3 },
+          status: 'recovered',
+          approval: { decision: 'approve', approved_by: 'alice', approved_at: '2026-12-26T10:02:00Z' },
+          memory_action: { action_id: 'a-1', proposal_id: 'p-1', phase: 'recovered', dispatches: 1 },
+        }],
+        has_more: false,
+      };
+    },
+    async actions() {
+      return { items: [], next_cursor: null };
+    },
+  };
+  const validProposal = () => true;
+  const controller = new AbortController();
+
+  const first = await fetchVerificationExportHistory({
+    client, incidentId: 'INC-100', revision: 3, validProposal, signal: controller.signal, isCurrent: () => true,
+  });
+  const second = await fetchVerificationExportHistory({
+    client, incidentId: 'INC-100', revision: 3, validProposal, signal: controller.signal, isCurrent: () => true,
+  });
+
+  assert.equal(step, 2);
+  assert.equal(first.proposals[0].status, 'pending');
+  assert.equal(first.proposalsStatus, 'complete');
+  assert.equal(second.proposals[0].status, 'recovered');
+  assert.equal(second.proposals[0].approval.decision, 'approve');
+  assert.equal(second.actionsStatus, 'complete');
+});
+
+test('on-demand export fetch returns null when aborted or superseded by revision/session change', async () => {
+  const controller = new AbortController();
+  let current = true;
+  const client = {
+    async get() {
+      controller.abort();
+      return { items: [], has_more: false };
+    },
+    async actions() {
+      return { items: [], next_cursor: null };
+    },
+  };
+  const aborted = await fetchVerificationExportHistory({
+    client, incidentId: 'INC-100', revision: 3, validProposal: () => true, signal: controller.signal, isCurrent: () => true,
+  });
+  assert.equal(aborted, null);
+
+  const c2 = new AbortController();
+  const superseded = await fetchVerificationExportHistory({
+    client: {
+      async get() { current = false; return { items: [], has_more: false }; },
+      async actions() { return { items: [], next_cursor: null }; },
+    },
+    incidentId: 'INC-100', revision: 3, validProposal: () => true, signal: c2.signal, isCurrent: () => current,
+  });
+  assert.equal(superseded, null);
+});
+
+test('on-demand export fetch marks partial on has_more/cursor cap/page-2 error and isolates non-fatal 403', async () => {
+  let authExpired = 0;
+  let calls = 0;
+  const res = await fetchVerificationExportHistory({
+    client: {
+      async get() {
+        return {
+          items: [{ proposal: { proposal_id: 'p-1', incident_id: 'INC-100', incident_revision: 1 }, status: 'pending' }],
+          has_more: true,
+        };
+      },
+      async actions(_id, _rev, cursor) {
+        calls += 1;
+        if (!cursor) {
+          return {
+            items: [{ action_id: 'a-1', action_revision: 1, incident_id: 'INC-100', incident_revision: 1, phase: 'dispatching' }],
+            next_cursor: 'cur-2',
+          };
+        }
+        throw Object.assign(new Error('boom'), { status: 500 });
+      },
+    },
+    incidentId: 'INC-100',
+    revision: 3,
+    validProposal: () => true,
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    onAuthExpired: () => { authExpired += 1; },
+  });
+  assert.equal(authExpired, 0);
+  assert.equal(calls, 2);
+  assert.equal(res.proposalsStatus, 'partial');
+  assert.equal(res.actionsStatus, 'partial');
+  assert.equal(res.actions.length, 1);
+
+  const forbidden = await fetchVerificationExportHistory({
+    client: {
+      async get() { throw Object.assign(new Error('forbidden'), { status: 403, code: 'forbidden' }); },
+      async actions() { return { items: [], next_cursor: null }; },
+    },
+    incidentId: 'INC-100',
+    revision: 3,
+    validProposal: () => true,
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    onAuthExpired: () => { authExpired += 1; },
+  });
+  assert.equal(authExpired, 0);
+  assert.equal(forbidden.proposalsStatus, 'unavailable');
+  assert.equal(forbidden.proposals, null);
+  assert.equal(forbidden.actionsStatus, 'complete');
+
+  const repeated = await fetchVerificationExportHistory({
+    client: {
+      async get() { return { items: [], has_more: false }; },
+      async actions() { return { items: [], next_cursor: 'same' }; },
+    },
+    incidentId: 'INC-100',
+    revision: 3,
+    validProposal: () => true,
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    maxActionPages: 5,
+  });
+  assert.equal(repeated.actionsStatus, 'partial');
+
+  const expired = await fetchVerificationExportHistory({
+    client: {
+      async get() { throw Object.assign(new Error('unauth'), { status: 401 }); },
+      async actions() { throw Object.assign(new Error('scope'), { status: 403, code: 'insufficient_scope' }); },
+    },
+    incidentId: 'INC-100',
+    revision: 3,
+    validProposal: () => true,
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    onAuthExpired: () => { authExpired += 1; },
+  });
+  assert.equal(expired, null);
+  assert.equal(authExpired, 1);
 });
