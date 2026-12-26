@@ -23,6 +23,7 @@ import { getInitialDataset } from '@/data';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn } from '@/lib/utils';
 import type { VerificationRecord } from '@/live/verificationExport';
+import type { VerificationCompleteness } from '@/live/verificationRecord';
 import type { Incident, RemediationProposal, ServiceHealthOverview, NavSection, RemediationStatus } from '@/types/sentinelops';
 
 interface NavMeta {
@@ -115,6 +116,7 @@ export interface LiveVisualBinding {
   trend: {slot:string;incidents:number;latencyMs:number|null}[];
   onRefresh:()=>void; onRecentTraces:()=>void;
   buildVerificationRecord?: (incident: Incident, remediation?: RemediationProposal) => VerificationRecord;
+  verificationCompleteness?: VerificationCompleteness;
 }
 export default function App({live}: {live?:LiveVisualBinding}) {
   const { locale, setLocale, isEn } = useLocale();
@@ -609,6 +611,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                     onBack={() => navigate('incidents')}
                     onNavigate={navigate}
                     buildVerificationRecord={live?.buildVerificationRecord}
+                    verificationCompleteness={live?.verificationCompleteness}
                   />
                 )}
 

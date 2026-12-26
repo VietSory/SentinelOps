@@ -3,7 +3,11 @@ import {LogIn,LogOut} from 'lucide-react';
 import App from '@/App';
 import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
 import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,verifiedSloOnset,warningLead,type RiskCard} from './demoLogic';
-import {recordFromIncident} from './verificationExport';
+import {
+  recordFromIncident,
+  type VerificationCompleteness,
+  type VerificationCompletenessState,
+} from './verificationRecord';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +19,7 @@ import { cn, formatVietnamStamp } from '@/lib/utils';
 const clientPath = '/ui/assets/client.js';
 const workspacePath = '/ui/assets/workspace.js';
 const MAX_INCIDENT_PAGES = 20;
+const MAX_ACTION_PAGES = 10;
 const CONTEXT_HYDRATE_LIMIT = 60;
 const CONTEXT_HYDRATE_CONCURRENCY = 6;
 type Row = Record<string, any>;
@@ -159,6 +164,13 @@ export default function LiveApp() {
   const [allProposals,setAllProposals]=React.useState<Row|null>(null), [watchError,setWatchError]=React.useState('');
   const actionFeedRef=React.useRef<Record<string,Row[]>>({});
   const [proposalActions,setProposalActions]=React.useState<Row[]>([]);
+  const [exportHistory,setExportHistory]=React.useState<{
+    key:string;
+    proposals:Row[]|null;
+    proposalsStatus:VerificationCompletenessState;
+    actions:Row[]|null;
+    actionsStatus:VerificationCompletenessState;
+  }|null>(null);
   const [now,setNow]=React.useState(Date.now());
   const engine=React.useRef<any>(null), login=React.useRef<any>(null), client=React.useRef<any>(null);
   const validProposal=React.useRef<(row:Row)=>boolean>(()=>false);
@@ -176,6 +188,7 @@ export default function LiveApp() {
     setContexts({});setEpisodes(null);
     setAllProposals(null);setLinkedIncidentId(null);
     actionFeedRef.current={};setProposalActions([]);
+    setExportHistory(null);
   },[]);
   React.useEffect(()=>{
     let disposed=false;
@@ -505,6 +518,80 @@ export default function LiveApp() {
     void loadExplanation(selectedId,revision,engine.current.state.detail);
   },[selectedId,revision,loadExplanation]);
 
+  // Read-only incident-scoped proposal & action history for offline verification export
+  // (retains earlier revisions <= current revision without mutating server or workspace state).
+  React.useEffect(()=>{
+    const activeClient=client.current;
+    if(!state.session||!activeClient||!selectedId||!revision){
+      setExportHistory(null);
+      return;
+    }
+    const key=explanationKey(selectedId,revision);
+    const controller=new AbortController();
+    const isCurrent=()=>!controller.signal.aborted&&activeClient===client.current
+      &&engine.current?.state.detail?.incident_id===selectedId
+      &&engine.current?.state.detail?.revision===revision;
+    setExportHistory({key,proposals:null,proposalsStatus:'loading',actions:null,actionsStatus:'loading'});
+
+    const loadExportProposals=async()=>{
+      try{
+        const body=await activeClient.get(`/v1/runbook-proposals?incident_id=${encodeURIComponent(selectedId)}&limit=100`,controller.signal);
+        if(!isCurrent())return;
+        if(!Array.isArray(body?.items)||typeof body.has_more!=='boolean'
+          ||body.items.some((row:Row)=>!validProposal.current(row)||row.proposal.incident_id!==selectedId)){
+          throw new Error('Invalid proposal history');
+        }
+        const scoped=body.items.filter((row:Row)=>
+          Number.isSafeInteger(row.proposal.incident_revision)
+          &&row.proposal.incident_revision>=1
+          &&row.proposal.incident_revision<=revision);
+        setExportHistory(prev=>prev?.key===key?{...prev,proposals:scoped,proposalsStatus:body.has_more?'partial':'complete'}:prev);
+      }catch(e:any){
+        if(!isCurrent()||e?.name==='AbortError')return;
+        if(e?.status===401||(e?.status===403&&e?.code==='insufficient_scope')){disconnect();return;}
+        setExportHistory(prev=>prev?.key===key?{...prev,proposals:null,proposalsStatus:'unavailable'}:prev);
+      }
+    };
+
+    const loadExportActions=async()=>{
+      const byId=new Map<string,Row>();
+      const seenCursors=new Set<string>();
+      let cursor:string|null=null;
+      let pages=0;
+      try{
+        do{
+          if(cursor){
+            if(seenCursors.has(cursor))break;
+            seenCursors.add(cursor);
+          }
+          const body: Row=await activeClient.actions(selectedId,revision,cursor,controller.signal);
+          if(!isCurrent())return;
+          for(const item of body.items){
+            if(item?.incident_id!==selectedId)continue;
+            const existing=byId.get(item.action_id);
+            if(!existing||existing.action_revision<=item.action_revision)byId.set(item.action_id,item);
+          }
+          cursor=body.next_cursor;
+          pages+=1;
+        }while(cursor&&pages<MAX_ACTION_PAGES&&!seenCursors.has(cursor));
+        if(!isCurrent())return;
+        setExportHistory(prev=>prev?.key===key?{...prev,actions:[...byId.values()],actionsStatus:cursor?'partial':'complete'}:prev);
+      }catch(e:any){
+        if(!isCurrent()||e?.name==='AbortError')return;
+        if(e?.status===401||(e?.status===403&&e?.code==='insufficient_scope')){disconnect();return;}
+        setExportHistory(prev=>prev?.key===key?{
+          ...prev,
+          actions:byId.size?[...byId.values()]:null,
+          actionsStatus:byId.size?'partial':'unavailable',
+        }:prev);
+      }
+    };
+
+    void loadExportProposals();
+    void loadExportActions();
+    return()=>controller.abort();
+  },[state.session,selectedId,revision,disconnect]);
+
   React.useEffect(()=>{
     if (!state.session || !selectedId || !revision || state.detailLoading || state.decisionLoading) return;
     const latest=loadedRows.find((row:Row)=>row.incident_id===selectedId);
@@ -645,20 +732,48 @@ export default function LiveApp() {
   const steps=state.detail&&lead!==null&&onsetRecord?incidentTimeline({warning:new Date(Date.parse(onsetRecord.observedAt)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:onsetRecord.observedAt,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
   const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
+  const activeExportKey=selectedId&&revision?explanationKey(selectedId,revision):null;
+  const activeExportHistory=activeExportKey&&exportHistory?.key===activeExportKey?exportHistory:null;
+  const verificationCompleteness:VerificationCompleteness=React.useMemo(()=>{
+    const detailStatus:VerificationCompletenessState=state.detailLoading?'loading':selectedId&&revision?'complete':'unavailable';
+    if(!selectedId||!revision||detailStatus!=='complete'){
+      return {detail:detailStatus,proposals:detailStatus==='loading'?'loading':'unavailable',actions:detailStatus==='loading'?'loading':'unavailable'};
+    }
+    return {
+      detail:'complete',
+      proposals:activeExportHistory?.proposalsStatus??'loading',
+      actions:activeExportHistory?.actionsStatus??'loading',
+    };
+  },[state.detailLoading,selectedId,revision,activeExportHistory]);
   return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
-    buildVerificationRecord:(incident,remediation)=>recordFromIncident({
-      sourceMode:'live',
-      locale:isEn?'en':'vi',
-      incident,
-      remediation,
-      detail,
-      proposals,
-      actions,
-      environment:overview?.environment,
-      warningLeadSec:lead,
-      warningService:onsetRecord?.service,
-    })}}/>;
+    verificationCompleteness,
+    buildVerificationRecord:(incident,remediation)=>{
+      const key=explanationKey(incident.id,incident.revision);
+      const exactDetail=detail?.incident_id===incident.id&&detail?.revision===incident.revision?detail:null;
+      const history=exportHistory?.key===key?exportHistory:null;
+      const detailStatus:VerificationCompletenessState=state.detailLoading&&state.selected===incident.id
+        ?'loading'
+        :exactDetail?'complete':'unavailable';
+      const completeness:VerificationCompleteness={
+        detail:detailStatus,
+        proposals:exactDetail?(history?.proposalsStatus??'unavailable'):detailStatus==='loading'?'loading':'unavailable',
+        actions:exactDetail?(history?.actionsStatus??'unavailable'):detailStatus==='loading'?'loading':'unavailable',
+      };
+      return recordFromIncident({
+        sourceMode:'live',
+        locale:isEn?'en':'vi',
+        incident,
+        remediation,
+        detail:exactDetail,
+        proposals:history?.proposals??null,
+        actions:history?.actions??null,
+        completeness,
+        environment:overview?.environment,
+        warningLeadSec:lead,
+        warningService:onsetRecord?.service,
+      }) as any;
+    }}}/>;
 }
