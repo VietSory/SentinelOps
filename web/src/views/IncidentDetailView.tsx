@@ -16,11 +16,11 @@ import { TraceWaterfall } from '@/components/visualizations/TraceWaterfall';
 import { cn, formatDateTime, formatNumber, formatRelativeMinutes } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
 import {
-  buildVerificationInputFromDemo,
   downloadVerificationHtml,
+  recordFromIncident,
   renderVerificationHtml,
   sanitizeFilename,
-  type VerificationReportInput,
+  type VerificationRecord,
 } from '@/live/verificationExport';
 import type { Incident, NavSection, RemediationProposal } from '@/types/sentinelops';
 
@@ -29,7 +29,7 @@ export interface IncidentDetailViewProps {
   remediation?: RemediationProposal;
   onBack: () => void;
   onNavigate: (section: NavSection, incidentId?: string) => void;
-  buildVerificationInput?: (incident: Incident, remediation?: RemediationProposal) => VerificationReportInput;
+  buildVerificationRecord?: (incident: Incident, remediation?: RemediationProposal) => VerificationRecord;
 }
 
 export function IncidentDetailView({
@@ -37,7 +37,7 @@ export function IncidentDetailView({
   remediation,
   onBack,
   onNavigate,
-  buildVerificationInput,
+  buildVerificationRecord,
 }: IncidentDetailViewProps) {
   const { locale, isEn } = useLocale();
   const [exportState, setExportState] = React.useState<{ kind: 'idle' | 'ok' | 'error'; message: string }>({
@@ -50,11 +50,11 @@ export function IncidentDetailView({
 
   const handleExport = () => {
     try {
-      const input = buildVerificationInput
-        ? buildVerificationInput(incident, remediation)
-        : buildVerificationInputFromDemo(incident, remediation, locale);
-      const html = renderVerificationHtml(input);
-      const filename = sanitizeFilename(input.incident.id, input.incident.revision, input.sourceMode);
+      const record = buildVerificationRecord
+        ? buildVerificationRecord(incident, remediation)
+        : recordFromIncident({ sourceMode: 'demo', locale, incident, remediation });
+      const html = renderVerificationHtml(record);
+      const filename = sanitizeFilename(record.incident.id, record.incident.revision, record.sourceMode);
       downloadVerificationHtml(html, filename);
       setExportState({
         kind: 'ok',
