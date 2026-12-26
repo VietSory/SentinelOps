@@ -20,6 +20,7 @@ export interface VerificationProposalItem {
   incidentRevision: number | null;
   runbookId?: string | null;
   status?: string | null;
+  decision?: string | null;
   approvalMode?: string | null;
   approvalHashMatches?: boolean | null;
   approvedBy?: string | null;
@@ -189,6 +190,7 @@ function renderActionBlock(
 
 export function renderVerificationHtml(record: VerificationRecord): string {
   const isEn = record.locale === 'en';
+  const lang = isEn ? 'en' : 'vi';
   const tr = (vi: string, en: string) => (isEn ? en : vi);
   const unmeasured = tr('Chưa đo', 'Not measured');
   const missingEv = tr('Thiếu bằng chứng', 'Missing evidence');
@@ -213,7 +215,7 @@ export function renderVerificationHtml(record: VerificationRecord): string {
   }
 
   const banners: Record<VerificationSourceMode, [string, string, string]> = {
-    live: ['live', tr('DỮ LIỆU ĐÃ GHI (LIVE)', 'RECORDED LIVE DATA'), tr('Trích xuất trường đã chọn theo đúng incident ID và revision. Loại bỏ raw logs, AI narrative, lý do phê duyệt tự do và thông tin xác thực.', 'Selected fields bound to incident ID and revision. Excludes raw logs, AI narrative, free-form approval reasons, and credentials.')],
+    live: ['live', tr('DỮ LIỆU ĐÃ GHI (LIVE)', 'RECORDED LIVE DATA'), tr('Trích xuất các trường đã chọn theo đúng incident ID và revision. Không xuất raw logs, AI narrative hoặc lý do phê duyệt tự do.', 'Exports selected fields bound to incident ID and revision. Does not export raw logs, AI narrative, or free-form approval reasons.')],
     demo: ['demo', tr('DỮ LIỆU MÔ PHỎNG (DEMO)', 'SIMULATED DEMO DATA'), tr('Xuất từ mô phỏng trình duyệt. Không phải bằng chứng sự cố thật.', 'Generated from in-browser simulation data. Not evidence of a real incident.')],
     'published-receipt': ['receipt', tr('BIÊN NHẬN ĐÃ CÔNG BỐ', 'PUBLISHED RECEIPT'), tr('Trích xuất từ tệp biên nhận đã công bố. Trường thiếu (revision, RCA, timing) được giữ chưa đo.', 'Extracted from a published receipt artifact. Missing fields (revision, RCA, timings) remain unmeasured.')],
   };
@@ -263,8 +265,9 @@ export function renderVerificationHtml(record: VerificationRecord): string {
           [tr('Mã đề xuất', 'Proposal ID'), p.proposalId],
           ['Runbook', p.runbookId ?? null],
           [tr('Trạng thái', 'Status'), p.status ?? null],
-          [tr('Người duyệt', 'Approved by'), p.approvedBy ?? null],
-          [tr('Thời điểm duyệt', 'Approved at'), p.approvedAt ?? null],
+          [tr('Quyết định', 'Decision'), p.decision ?? null],
+          [tr('Người ra quyết định', 'Decision by'), p.approvedBy ?? null],
+          [tr('Thời điểm quyết định', 'Decision at'), p.approvedAt ?? null],
           [tr('Chế độ duyệt', 'Approval mode'), p.approvalMode ?? null],
           [tr('Khớp hash duyệt', 'Approval hash match'), p.approvalHashMatches == null ? null : String(p.approvalHashMatches)],
         ], unmeasured);
@@ -289,7 +292,7 @@ export function renderVerificationHtml(record: VerificationRecord): string {
 
   const revText = incRev !== null ? `rev ${incRev}` : tr('Chưa có revision', 'Revision not recorded');
   return `<!doctype html>
-<html lang="${record.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
 <title>${escapeHtml(`${tr('Hồ sơ kiểm chứng', 'Verification Record')} · ${incId}`)}</title>
 <style>
@@ -352,6 +355,7 @@ export function recordFromIncident(params: {
         incidentRevision: r.proposal.incident_revision,
         runbookId: r.proposal.runbook_id ?? null,
         status: r.status ?? null,
+        decision: r.approval?.decision ?? null,
         approvalMode: r.approval?.approval_mode ?? null,
         approvedBy: r.approval?.approved_by ?? null,
         approvedAt: r.approval?.approved_at ?? null,
@@ -363,6 +367,9 @@ export function recordFromIncident(params: {
           incidentRevision: incRev,
           runbookId: params.remediation.runbookId,
           status: params.remediation.status,
+          decision: params.remediation.status === 'rejected'
+            ? 'reject'
+            : params.remediation.approvedBy || params.remediation.approvedAt ? 'approve' : null,
           approvedBy: params.remediation.approvedBy ?? null,
           approvedAt: params.remediation.approvedAt ?? null,
         }]
@@ -384,6 +391,11 @@ export function recordFromIncident(params: {
           outcome: toOutcome(r.memory_action.phase),
           dispatches: num(r.memory_action.dispatches),
           recordedAt: r.memory_action.updated_at ?? r.outcome?.recorded_at ?? null,
+          verificationSummary: r.memory_action.phase === 'recovered' && r.memory_action.reason === 'stable-ready-pod-and-30s-http-success'
+            ? (locale === 'en'
+              ? 'Verified Pod Ready and HTTP healthy for 30 seconds (not an SLO verification).'
+              : 'Đã xác minh Pod Ready và HTTP ổn định 30 giây (không phải xác minh SLO).')
+            : null,
           facts: [...pickFacts(r.review_change, 'review_change'), ...pickFacts(r.memory_action, 'action')],
         })),
         ...(params.actions ?? []).filter((a) => a?.incident_id === incident.id && a?.incident_revision === incRev).map((a) => {

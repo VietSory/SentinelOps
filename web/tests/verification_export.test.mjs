@@ -151,9 +151,46 @@ test('escapeHtml neutralizes HTML, offline CSP blocks scripts/assets, and secret
   assert.doesNotMatch(html, /https?:\/\//i);
   assert.doesNotMatch(html, /<img src=x/i);
   assert.doesNotMatch(html, /api_token|secret123/i);
+  assert.doesNotMatch(html, /loại bỏ mọi|guaranteed/i);
+  assert.match(html, /<html lang="vi">/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /DỮ LIỆU ĐÃ GHI \(LIVE\)/);
   assert.match(html, /Chưa đo/);
+});
+
+test('reject decision keeps reject label and memory_action recovered avoids SLO claim and free-form reason', () => {
+  const record = recordFromIncident({
+    sourceMode: 'live',
+    locale: 'vi',
+    incident: baseIncident(),
+    proposals: [
+      {
+        proposal: {incident_id: 'INC-A', incident_revision: 2, proposal_id: 'PROP-REJ', runbook_id: 'rb-1'},
+        status: 'rejected',
+        approval: {decision: 'reject', approved_by: 'oncall@example.com', approved_at: '2026-12-26T10:05:00Z'},
+      },
+      {
+        proposal: {incident_id: 'INC-A', incident_revision: 2, proposal_id: 'PROP-OOM', runbook_id: 'pod-memory-limit-demo/v1'},
+        status: 'recovered',
+        approval: {decision: 'approve', approved_by: 'sre@example.com', approved_at: '2026-12-26T10:06:00Z'},
+        memory_action: {proposal_id: 'PROP-OOM', phase: 'recovered', dispatches: 1, reason: 'stable-ready-pod-and-30s-http-success'},
+      },
+      {
+        proposal: {incident_id: 'INC-A', incident_revision: 2, proposal_id: 'PROP-OOM-FREE', runbook_id: 'pod-memory-limit-demo/v1'},
+        status: 'recovered',
+        memory_action: {proposal_id: 'PROP-OOM-FREE', phase: 'recovered', dispatches: 1, reason: 'FREE_FORM_UNTRUSTED_TEXT'},
+      },
+    ],
+  });
+  const html = renderVerificationHtml(record);
+  assert.match(html, /Người ra quyết định/);
+  assert.match(html, /Thời điểm quyết định/);
+  assert.doesNotMatch(html, /Người duyệt|Thời điểm duyệt/);
+  const rejChunk = html.split('<div class="group">')[1] ?? '';
+  assert.match(rejChunk, /<dt>Quyết định<\/dt><dd>reject<\/dd>/);
+  assert.match(rejChunk, /oncall@example\.com/);
+  assert.match(html, /Đã xác minh Pod Ready và HTTP ổn định 30 giây \(không phải xác minh SLO\)\./);
+  assert.doesNotMatch(html, /FREE_FORM_UNTRUSTED_TEXT/);
 });
 
 test('multiple proposals on same revision bind action strictly by proposal_id and exclude stale/foreign items', () => {
@@ -208,6 +245,7 @@ test('published OOM final-receipt.json oracle stays published-receipt without fa
   const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
   const record = receiptToRecord(receipt, 'vi');
   const html = renderVerificationHtml(record);
+  assert.match(html, /<html lang="vi">/);
   assert.match(html, /BIÊN NHẬN ĐÃ CÔNG BỐ/);
   assert.doesNotMatch(html, /DỮ LIỆU MÔ PHỎNG|DỮ LIỆU ĐÃ GHI \(LIVE\)/);
   assert.match(html, /INC-OOM-27e16081f7843be27f62c8e50cf5f8ffc739a053c662868f936f0908a08f956b/);
