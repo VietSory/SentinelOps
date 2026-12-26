@@ -127,7 +127,7 @@ test('issue #0101/#0107: live export never leaks secrets in title, e.fact, sourc
     locale: 'vi',
     exportedAt: '2026-12-27T00:00:00Z',
     incident: {id: 'INC-<script>1</script>', revision: 2, title: 'Authorization: Bearer SYNTHETIC_TITLE_SENTINEL', severity: 'high', status: 'incident', services: ['payment-service']},
-    rca: {qualification: 'abstained', reasonCodes: ['missing-deployment-change', 'insufficient-coverage'], resourceVerifiedOom: false, resourceFacts: ['RAW_K8S_SECRET_TOKEN_XYZ']},
+    rca: {qualification: 'abstained', service: 'Authorization: Bearer SYNTH_RCA_SVC_666', reasonCodes: ['missing-deployment-change', 'insufficient-coverage'], resourceVerifiedOom: false, resourceFacts: ['RAW_K8S_SECRET_TOKEN_XYZ']},
     evidence: [
       {
         id: 'EV-1',
@@ -164,7 +164,7 @@ test('issue #0101/#0107: live export never leaks secrets in title, e.fact, sourc
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /https?:\/\//i);
-  assert.doesNotMatch(html, /SYNTHETIC_TITLE_SENTINEL|Authorization:\s*Bearer|SYNTH_FACT_TOKEN_999|SYNTH_URL_SECRET_888|SYNTH_METRIC_LEAK_777|RAW_K8S_SECRET_TOKEN_XYZ|alice\.smith@secret\.corp|user:pass/i);
+  assert.doesNotMatch(html, /SYNTHETIC_TITLE_SENTINEL|SYNTH_RCA_SVC_666|Authorization:\s*Bearer|SYNTH_FACT_TOKEN_999|SYNTH_URL_SECRET_888|SYNTH_METRIC_LEAK_777|RAW_K8S_SECRET_TOKEN_XYZ|alice\.smith@secret\.corp|user:pass/i);
   assert.match(html, /<h1>Sự cố payment-service · đang xảy ra sự cố<\/h1>/);
   assert.match(html, /Độ phủ bằng chứng chưa đạt ngưỡng tối thiểu\./);
   assert.match(html, /Người trực \(đã ẩn danh\)/);
@@ -312,8 +312,41 @@ test('rev3 pending + rev2 recovered separates current decision from prior histor
     timings: {mttdMin: null, mttiMin: null, mttrMin: null},
   });
   assert.match(splitHtml, /Đang chờ quyết định ở rev 3\./);
-  assert.match(splitHtml, /Lịch sử revision trước<\/dt><dd>rev 2: action recovered/);
-  assert.doesNotMatch(splitHtml, /Đã duyệt|đã thực thi khắc phục/i);
+  assert.match(splitHtml, /Lịch sử revision trước<\/dt><dd>rev 2: đã ghi nhận phục hồi/);
+  assert.doesNotMatch(splitHtml, /có quyết định duyệt khớp cùng đề xuất|đã thực thi khắc phục/i);
+
+  // Case: current approval with NO action recorded yet
+  const approvedNoActionHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'vi',
+    completeness: {detail: 'complete', proposals: 'complete', actions: 'complete'},
+    incident: {id: 'INC-APP', revision: 2, status: 'incident', services: ['payment-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [{proposalId: 'PROP-1', incidentId: 'INC-APP', incidentRevision: 2, status: 'approved', decision: 'approve'}],
+    actions: [],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(approvedNoActionHtml, /rev 2: đã ghi quyết định duyệt đề xuất; chưa ghi nhận thực thi\./);
+
+  // Case: p1 approved while recovered action belongs to p2 on same revision
+  const mismatchPairHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'vi',
+    completeness: {detail: 'complete', proposals: 'complete', actions: 'complete'},
+    incident: {id: 'INC-P1P2', revision: 2, status: 'recovered', services: ['payment-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [
+      {proposalId: 'P1', incidentId: 'INC-P1P2', incidentRevision: 2, status: 'approved', decision: 'approve'},
+      {proposalId: 'P2', incidentId: 'INC-P1P2', incidentRevision: 2, status: 'consumed'},
+    ],
+    actions: [{actionId: 'ACT-P2', proposalId: 'P2', incidentId: 'INC-P1P2', incidentRevision: 2, phase: 'recovered', outcome: 'success'}],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(mismatchPairHtml, /rev 2: đã ghi nhận phục hồi \(chưa ghi nhận quyết định duyệt khớp cùng đề xuất\)\./);
+  assert.match(mismatchPairHtml, /có đề xuất khác đã ghi quyết định duyệt\./);
+  assert.doesNotMatch(mismatchPairHtml, /có quyết định duyệt khớp cùng đề xuất/);
 
   const unavailHtml = renderVerificationHtml({
     sourceMode: 'live',
@@ -342,8 +375,8 @@ test('rev3 pending + rev2 recovered separates current decision from prior histor
     actions: [{actionId: 'ACT-1', incidentId: 'INC-NOAPP', incidentRevision: 1, phase: 'recovered', outcome: 'success', verificationSummary: 'Pod Ready'}],
     timings: {mttdMin: null, mttiMin: null, mttrMin: null},
   });
-  assert.match(noApprovalHtml, /chưa ghi nhận quyết định duyệt/);
-  assert.doesNotMatch(noApprovalHtml, /Đã duyệt/);
+  assert.match(noApprovalHtml, /chưa ghi nhận quyết định duyệt khớp cùng đề xuất/);
+  assert.doesNotMatch(noApprovalHtml, /có quyết định duyệt khớp cùng đề xuất/);
 });
 
 test('published OOM final-receipt.json oracle stays published-receipt without fake revision or RCA and surfaces figures on screen 1', () => {
@@ -362,8 +395,9 @@ test('published OOM final-receipt.json oracle stays published-receipt without fa
   assert.match(html, /256Mi/);
   assert.match(html, /8ab6a2e5-9d91-407c-80af-7379145adb66/);
   assert.match(html, /d59777fa-7a81-4038-a432-200788af25c5/);
-  assert.match(html, /Số liệu biên nhận:/);
-  assert.match(html, /kubernetes\.memory_limit=256Mi/);
+  assert.match(html, /Bộ nhớ: 256Mi/);
+  assert.match(html, /Số lần kiểm tra: 16/);
+  assert.match(html, /Thời gian ổn định: 31\.07104 giây/);
   assert.match(html, /Chưa ghi nhận revision/);
   assert.match(html, /Thiếu bằng chứng/);
   assert.match(html, /Chưa đo/);

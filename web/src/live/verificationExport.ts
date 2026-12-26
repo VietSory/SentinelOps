@@ -113,6 +113,32 @@ const STATUS_LABELS: Record<string, [string, string]> = {
   escalated: ['đã chuyển kỹ sư', 'escalated'],
 };
 
+const PHASE_LABELS: Record<string, [string, string]> = {
+  recovered: ['đã ghi nhận phục hồi', 'recovery recorded'],
+  verifying: ['đang kiểm chứng', 'verifying'],
+  dispatching: ['đang thực thi', 'dispatching'],
+  blocked: ['bị chặn', 'blocked'],
+  escalated: ['đã chuyển kỹ sư', 'escalated'],
+  failed: ['thất bại', 'failed'],
+  pending: ['đang chờ quyết định', 'pending decision'],
+  running: ['đang thực thi', 'running'],
+};
+
+const phaseText = (phase: string | null | undefined, tr: Tr): string => {
+  const key = (phase ?? '').toLowerCase();
+  const hit = PHASE_LABELS[key];
+  return hit ? tr(hit[0], hit[1]) : tr('đã ghi nhận thực thi', 'execution recorded');
+};
+
+function sanitizeServiceToken(raw: unknown, sourceMode: VerificationSourceMode): string | null {
+  const s = txt(raw, 120);
+  if (!s) return null;
+  if (sourceMode === 'live') {
+    return s.length <= 64 && SAFE_CODE_RE.test(s) && !SECRET_RE.test(s) ? s : null;
+  }
+  return s;
+}
+
 const REASON_CODE_LABELS: Record<string, [string, string]> = {
   insufficient_coverage: ['Độ phủ bằng chứng chưa đạt ngưỡng tối thiểu.', 'Evidence coverage is below the required threshold.'],
   low_margin: ['Khoảng cách giữa giả thuyết đầu và kế tiếp quá hẹp.', 'Margin between top hypotheses is too narrow.'],
@@ -230,7 +256,7 @@ function completenessLabel(state: VerificationCompletenessState, empty: boolean,
 }
 
 function safeLiveHeading(record: VerificationRecord, tr: Tr, isEn: boolean): string {
-  const services = (record.incident.services ?? []).filter((s) => typeof s === 'string' && SAFE_CODE_RE.test(s));
+  const services = (record.incident.services ?? []).map((s) => sanitizeServiceToken(s, 'live')).filter((s): s is string => Boolean(s));
   const statusKey = (record.incident.status ?? '').toLowerCase();
   const statusLabel = STATUS_LABELS[statusKey]?.[isEn ? 1 : 0] ?? null;
   const svcText = services.length ? services.join(', ') : null;
@@ -260,29 +286,40 @@ function summarizeDecision(
   const incomplete = (comp?.proposals && comp.proposals !== 'complete') || (comp?.actions && comp.actions !== 'complete');
   const suffix = feedWarnings.length ? ` (${feedWarnings.join('; ')})` : '';
 
-  const approved = currentProposals.some((p) => p.decision === 'approve');
-  const rejected = currentProposals.some((p) => p.decision === 'reject' || p.status === 'rejected');
-  const pending = currentProposals.some((p) => p.status === 'pending');
-  const recoveredAction = currentActions.find((a) => a.phase === 'recovered');
-  const failedAction = currentActions.find((a) => a.phase === 'blocked' || a.phase === 'escalated' || a.outcome === 'failed');
-  const runningAction = currentActions.find((a) => a.phase === 'dispatching' || a.phase === 'verifying' || a.outcome === 'running');
+  const approvedProposals = currentProposals.filter((p) => p.decision === 'approve');
+  const rejectedProposals = currentProposals.filter((p) => p.decision === 'reject' || p.status === 'rejected');
+  const pendingProposals = currentProposals.filter((p) => p.status === 'pending');
+  const activeAction = currentActions.find((a) => a.phase === 'recovered')
+    ?? currentActions.find((a) => a.phase === 'blocked' || a.phase === 'escalated' || a.outcome === 'failed')
+    ?? currentActions.find((a) => a.phase === 'dispatching' || a.phase === 'verifying' || a.outcome === 'running')
+    ?? currentActions[0];
 
-  if (pending && !runningAction && !recoveredAction && !failedAction) {
+  const isMatchedApprove = (action: VerificationActionItem) => Boolean(
+    action.proposalId && approvedProposals.some(
+      (p) => p.proposalId === action.proposalId && rev(p.incidentRevision) === rev(action.incidentRevision),
+    ),
+  );
+
+  if (activeAction) {
+    const state = phaseText(activeAction.phase ?? activeAction.outcome, tr);
+    const matched = isMatchedApprove(activeAction);
+    const execPart = matched
+      ? tr(`${revTag}: ${state} (có quyết định duyệt khớp cùng đề xuất).`, `${revTag}: ${state} (matched approval decision for same proposal).`)
+      : tr(`${revTag}: ${state} (chưa ghi nhận quyết định duyệt khớp cùng đề xuất).`, `${revTag}: ${state} (no approval decision matched to same proposal).`);
+    const extraDecisions: string[] = [];
+    if (pendingProposals.length) extraDecisions.push(tr('đang chờ quyết định ở đề xuất khác', 'another proposal awaiting decision'));
+    if (approvedProposals.length && !matched) extraDecisions.push(tr('có đề xuất khác đã ghi quyết định duyệt', 'another proposal recorded approval'));
+    if (rejectedProposals.length) extraDecisions.push(tr('có đề xuất đã bị từ chối', 'a proposal was rejected'));
+    const extra = extraDecisions.length ? ` ${extraDecisions.join('; ')}.` : '';
+    return `${execPart}${extra}${suffix}`;
+  }
+  if (pendingProposals.length) {
     return tr(`Đang chờ quyết định ở ${revTag}.${suffix}`, `Waiting for decision at ${revTag}.${suffix}`);
   }
-  if (recoveredAction) {
-    const decisionNote = approved
-      ? tr(' (đã ghi quyết định duyệt)', ' (approval decision recorded)')
-      : tr(' (chưa ghi nhận quyết định duyệt)', ' (no approval decision recorded)');
-    return tr(`${revTag}: action ở phase recovered${decisionNote}.${suffix}`, `${revTag}: action phase recovered${decisionNote}.${suffix}`);
+  if (approvedProposals.length) {
+    return tr(`${revTag}: đã ghi quyết định duyệt đề xuất; chưa ghi nhận thực thi.${suffix}`, `${revTag}: approval decision recorded; no execution recorded.${suffix}`);
   }
-  if (failedAction) {
-    return tr(`${revTag}: thực thi ở phase ${failedAction.phase ?? 'failed'}.${suffix}`, `${revTag}: execution phase ${failedAction.phase ?? 'failed'}.${suffix}`);
-  }
-  if (runningAction) {
-    return tr(`${revTag}: thực thi ở phase ${runningAction.phase ?? 'running'}.${suffix}`, `${revTag}: execution phase ${runningAction.phase ?? 'running'}.${suffix}`);
-  }
-  if (rejected) {
+  if (rejectedProposals.length) {
     return tr(`${revTag}: đã ghi quyết định từ chối đề xuất.${suffix}`, `${revTag}: proposal rejection recorded.${suffix}`);
   }
   if (incomplete) {
@@ -298,31 +335,45 @@ function summarizePriorHistory(
   incRev: number | null,
   proposals: VerificationProposalItem[],
   actions: VerificationActionItem[],
+  tr: Tr,
 ): string | null {
   const priorItems: string[] = [];
   for (const p of proposals) {
     if (incRev !== null && rev(p.incidentRevision) !== null && rev(p.incidentRevision)! < incRev) {
-      const label = p.decision === 'reject' ? 'reject' : p.decision === 'approve' ? 'approve' : p.status ?? 'proposal';
+      const label = p.decision === 'reject'
+        ? tr('từ chối đề xuất', 'proposal rejected')
+        : p.decision === 'approve'
+          ? tr('duyệt đề xuất', 'proposal approved')
+          : phaseText(p.status, tr);
       priorItems.push(`rev ${p.incidentRevision}: ${label}`);
     }
   }
   for (const a of actions) {
     if (incRev !== null && rev(a.incidentRevision) !== null && rev(a.incidentRevision)! < incRev) {
-      priorItems.push(`rev ${a.incidentRevision}: action ${a.phase ?? a.outcome ?? 'recorded'}`);
+      priorItems.push(`rev ${a.incidentRevision}: ${phaseText(a.phase ?? a.outcome, tr)}`);
     }
   }
   return priorItems.length ? priorItems.join(' · ') : null;
 }
 
 function summarizeReceiptFacts(actions: VerificationActionItem[], tr: Tr): string | null {
-  const wanted = ['kubernetes.memory_limit', 'kubernetes.ready_replicas', 'kubernetes.restart_count', 'state.successful_probes', 'stable_probe_seconds'];
+  const labels: Record<string, [string, string, string?]> = {
+    'kubernetes.memory_limit': ['Bộ nhớ', 'Memory'],
+    'kubernetes.ready_replicas': ['Pod sẵn sàng', 'Ready pods'],
+    'kubernetes.restart_count': ['Số lần restart', 'Restarts'],
+    'state.successful_probes': ['Số lần kiểm tra', 'Checks passed'],
+    'stable_probe_seconds': ['Thời gian ổn định', 'Stable duration', 's'],
+  };
   const picked: string[] = [];
   for (const a of actions) {
     for (const [k, v] of a.facts ?? []) {
-      if (wanted.includes(k) && !SECRET_RE.test(k)) picked.push(`${k}=${v}`);
+      const spec = labels[k];
+      if (!spec || SECRET_RE.test(k)) continue;
+      const unitSuffix = spec[2] ? tr(' giây', ' s') : '';
+      picked.push(`${tr(spec[0], spec[1])}: ${v}${unitSuffix}`);
     }
   }
-  return picked.length ? tr(`Số liệu biên nhận: ${picked.join(', ')}.`, `Receipt figures: ${picked.join(', ')}.`) : null;
+  return picked.length ? `${picked.join(' · ')}.` : null;
 }
 
 export function renderVerificationHtml(record: VerificationRecord): string {
@@ -389,7 +440,8 @@ export function renderVerificationHtml(record: VerificationRecord): string {
 
   const currentProposals = proposals.filter((p) => rev(p.incidentRevision) === incRev);
   const currentActions = actions.filter((a) => rev(a.incidentRevision) === incRev);
-  const priorHistory = summarizePriorHistory(incRev, proposals, actions);
+  const priorHistory = summarizePriorHistory(incRev, proposals, actions, tr);
+  const safeRcaService = sanitizeServiceToken(record.rca.service, record.sourceMode);
   const receiptFigures = record.sourceMode === 'published-receipt' ? summarizeReceiptFacts(actions, tr) : null;
   const heading = record.sourceMode === 'live'
     ? safeLiveHeading(record, tr, isEn)
@@ -412,7 +464,7 @@ export function renderVerificationHtml(record: VerificationRecord): string {
               : tr('Chưa có bằng chứng phục hồi hoàn tất.', 'Recovery verification not yet recorded.');
 
   const summaryPairs: [string, string | null | undefined][] = [
-    [tr('Chuyện gì xảy ra', 'What happened'), `${heading} · ${rcaLabels[record.rca.qualification]}${record.rca.service ? ` (${record.rca.service})` : ''}`],
+    [tr('Chuyện gì xảy ra', 'What happened'), `${heading} · ${rcaLabels[record.rca.qualification]}${safeRcaService ? ` (${safeRcaService})` : ''}`],
     [tr('Quyết định hiện tại', 'Current decision'), summarizeDecision(incRev, record.incident.status, currentProposals, currentActions, comp, tr)],
     ...(priorHistory ? [[tr('Lịch sử revision trước', 'Prior revision history'), priorHistory] as [string, string]] : []),
     [tr('Bằng chứng phục hồi', 'Recovery evidence'), recoveryText],
@@ -441,7 +493,7 @@ export function renderVerificationHtml(record: VerificationRecord): string {
 
   const rcaHtml = fieldGrid([
     [tr('Trạng thái RCA', 'RCA status'), rcaLabels[record.rca.qualification]],
-    [tr('Dịch vụ nghi ngờ', 'Suspected service'), txt(record.rca.service, 120)],
+    [tr('Dịch vụ nghi ngờ', 'Suspected service'), safeRcaService],
   ], unrecorded) + '<div style="height:8px"></div>' + fieldGrid([
     [tr('Điểm RCA (0–1)', 'RCA score (0–1)'), unit(record.rca.score) !== null ? fmtNum(record.rca.score!, 2, lang) : null],
     [tr('Độ phủ (0–1)', 'Coverage (0–1)'), unit(record.rca.coverage) !== null ? fmtNum(record.rca.coverage!, 2, lang) : null],
