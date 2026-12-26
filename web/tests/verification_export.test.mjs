@@ -154,6 +154,8 @@ test('escapeHtml neutralizes HTML, offline CSP blocks scripts/assets, and secret
   assert.doesNotMatch(html, /loại bỏ mọi|guaranteed/i);
   assert.match(html, /<html lang="vi">/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /Trích xuất các trường đã chọn theo đúng incident ID và revision\./);
+  assert.doesNotMatch(html, /<h2>[0-9]+\./);
   assert.match(html, /DỮ LIỆU ĐÃ GHI \(LIVE\)/);
   assert.match(html, /Chưa đo/);
 });
@@ -189,8 +191,8 @@ test('reject decision keeps reject label and memory_action recovered avoids SLO 
   const rejChunk = html.split('<div class="group">')[1] ?? '';
   assert.match(rejChunk, /<dt>Quyết định<\/dt><dd>reject<\/dd>/);
   assert.match(rejChunk, /oncall@example\.com/);
-  assert.match(html, /Đã xác minh Pod Ready và HTTP ổn định 30 giây \(không phải xác minh SLO\)\./);
-  assert.doesNotMatch(html, /FREE_FORM_UNTRUSTED_TEXT/);
+  assert.match(html, /Bằng chứng phục hồi gồm Pod Ready và HTTP ổn định 30 giây\./);
+  assert.doesNotMatch(html, /không phải xác minh SLO|FREE_FORM_UNTRUSTED_TEXT/);
 });
 
 test('multiple proposals on same revision bind action strictly by proposal_id and exclude stale/foreign items', () => {

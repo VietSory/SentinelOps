@@ -215,9 +215,9 @@ export function renderVerificationHtml(record: VerificationRecord): string {
   }
 
   const banners: Record<VerificationSourceMode, [string, string, string]> = {
-    live: ['live', tr('DỮ LIỆU ĐÃ GHI (LIVE)', 'RECORDED LIVE DATA'), tr('Trích xuất các trường đã chọn theo đúng incident ID và revision. Không xuất raw logs, AI narrative hoặc lý do phê duyệt tự do.', 'Exports selected fields bound to incident ID and revision. Does not export raw logs, AI narrative, or free-form approval reasons.')],
-    demo: ['demo', tr('DỮ LIỆU MÔ PHỎNG (DEMO)', 'SIMULATED DEMO DATA'), tr('Xuất từ mô phỏng trình duyệt. Không phải bằng chứng sự cố thật.', 'Generated from in-browser simulation data. Not evidence of a real incident.')],
-    'published-receipt': ['receipt', tr('BIÊN NHẬN ĐÃ CÔNG BỐ', 'PUBLISHED RECEIPT'), tr('Trích xuất từ tệp biên nhận đã công bố. Trường thiếu (revision, RCA, timing) được giữ chưa đo.', 'Extracted from a published receipt artifact. Missing fields (revision, RCA, timings) remain unmeasured.')],
+    live: ['live', tr('DỮ LIỆU ĐÃ GHI (LIVE)', 'RECORDED LIVE DATA'), tr('Trích xuất các trường đã chọn theo đúng incident ID và revision.', 'Selected fields bound to incident ID and revision.')],
+    demo: ['demo', tr('DỮ LIỆU MÔ PHỎNG (DEMO)', 'SIMULATED DEMO DATA'), tr('Xuất từ dữ liệu mô phỏng trên trình duyệt.', 'Generated from in-browser simulation data.')],
+    'published-receipt': ['receipt', tr('BIÊN NHẬN ĐÃ CÔNG BỐ', 'PUBLISHED RECEIPT'), tr('Trích xuất từ tệp biên nhận đã công bố; trường thiếu được giữ chưa đo.', 'Extracted from a published receipt artifact; missing fields stay unmeasured.')],
   };
   const [tone, badge, note] = banners[record.sourceMode];
   const rcaLabels: Record<VerificationRcaStatus, string> = {
@@ -324,11 +324,11 @@ ${fieldGrid([
   [tr('Phát hiện lúc', 'Detected at'), txt(record.incident.detectedAt, 128)],
   [tr('Xuất lúc', 'Exported at'), txt(record.exportedAt, 128)],
 ], unmeasured)}</header>
-${section(tr('1. RCA & Bằng chứng Kubernetes', '1. RCA & Kubernetes Evidence'), rcaHtml)}
-${section(tr('2. Bằng chứng đã ghi', '2. Recorded Evidence'), evidenceHtml)}
-${section(tr('3. Phê duyệt, Thực thi & Xác minh', '3. Approval, Execution & Verification'), decisionHtml)}
-${section(tr('4. Thời gian (Timing)', '4. Timings'), timingHtml)}
-<footer>${escapeHtml(tr('SentinelOps · HTML UTF-8 ngoại tuyến, không JS hay tài nguyên ngoài.', 'SentinelOps · Offline self-contained UTF-8 HTML, no JS or external assets.'))}</footer>
+${section(tr('RCA & Bằng chứng Kubernetes', 'RCA & Kubernetes Evidence'), rcaHtml)}
+${section(tr('Bằng chứng đã ghi', 'Recorded Evidence'), evidenceHtml)}
+${section(tr('Phê duyệt, Thực thi & Xác minh', 'Approval, Execution & Verification'), decisionHtml)}
+${section(tr('Thời gian (Timing)', 'Timings'), timingHtml)}
+<footer>${escapeHtml(tr('SentinelOps · Hồ sơ HTML UTF-8 tự chứa, mở ngoại tuyến.', 'SentinelOps · Self-contained offline UTF-8 HTML record.'))}</footer>
 </main></body></html>`;
 }
 
@@ -393,8 +393,8 @@ export function recordFromIncident(params: {
           recordedAt: r.memory_action.updated_at ?? r.outcome?.recorded_at ?? null,
           verificationSummary: r.memory_action.phase === 'recovered' && r.memory_action.reason === 'stable-ready-pod-and-30s-http-success'
             ? (locale === 'en'
-              ? 'Verified Pod Ready and HTTP healthy for 30 seconds (not an SLO verification).'
-              : 'Đã xác minh Pod Ready và HTTP ổn định 30 giây (không phải xác minh SLO).')
+              ? 'Recovery evidence includes Pod Ready and HTTP healthy for 30 seconds.'
+              : 'Bằng chứng phục hồi gồm Pod Ready và HTTP ổn định 30 giây.')
             : null,
           facts: [...pickFacts(r.review_change, 'review_change'), ...pickFacts(r.memory_action, 'action')],
         })),
