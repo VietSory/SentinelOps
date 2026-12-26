@@ -120,14 +120,14 @@ const baseIncident = (overrides = {}) => ({
   ...overrides,
 });
 
-test('issue #0101: live export never leaks secrets in e.fact, sourceRef URLs, approval reasons, or personal actors', () => {
+test('issue #0101/#0107: live export never leaks secrets in title, e.fact, sourceRef URLs, or personal actors and maps hyphen reason codes', () => {
   assert.equal(escapeHtml(`<img src=x onerror="alert('1')">&`), '&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;');
   const html = renderVerificationHtml({
     sourceMode: 'live',
     locale: 'vi',
     exportedAt: '2026-12-27T00:00:00Z',
-    incident: {id: 'INC-<script>1</script>', revision: 2, title: 'Title <img src=x onerror=2>', severity: 'high', status: 'incident'},
-    rca: {qualification: 'abstained', reasonCodes: ['missing_deployment_change', 'insufficient_coverage'], resourceVerifiedOom: false, resourceFacts: ['RAW_K8S_SECRET_TOKEN_XYZ']},
+    incident: {id: 'INC-<script>1</script>', revision: 2, title: 'Authorization: Bearer SYNTHETIC_TITLE_SENTINEL', severity: 'high', status: 'incident', services: ['payment-service']},
+    rca: {qualification: 'abstained', reasonCodes: ['missing-deployment-change', 'insufficient-coverage'], resourceVerifiedOom: false, resourceFacts: ['RAW_K8S_SECRET_TOKEN_XYZ']},
     evidence: [
       {
         id: 'EV-1',
@@ -164,7 +164,9 @@ test('issue #0101: live export never leaks secrets in e.fact, sourceRef URLs, ap
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /https?:\/\//i);
-  assert.doesNotMatch(html, /SYNTH_FACT_TOKEN_999|SYNTH_URL_SECRET_888|SYNTH_METRIC_LEAK_777|RAW_K8S_SECRET_TOKEN_XYZ|alice\.smith@secret\.corp|user:pass/i);
+  assert.doesNotMatch(html, /SYNTHETIC_TITLE_SENTINEL|Authorization:\s*Bearer|SYNTH_FACT_TOKEN_999|SYNTH_URL_SECRET_888|SYNTH_METRIC_LEAK_777|RAW_K8S_SECRET_TOKEN_XYZ|alice\.smith@secret\.corp|user:pass/i);
+  assert.match(html, /<h1>Sự cố payment-service · đang xảy ra sự cố<\/h1>/);
+  assert.match(html, /Độ phủ bằng chứng chưa đạt ngưỡng tối thiểu\./);
   assert.match(html, /Người trực \(đã ẩn danh\)/);
   assert.match(html, /Tham chiếu ngoài\/nhạy cảm đã ẩn/);
   assert.match(html, /Tín hiệu log đã ghi nhận/);
@@ -239,8 +241,23 @@ test('executive summary covers completeness states, glossary, OOM, reject, natur
   assert.match(partialHtml, /MTTD/);
   assert.match(partialHtml, /MTTI/);
   assert.match(partialHtml, /MTTR/);
-  assert.match(partialHtml, /recovered with no recorded automated action/i);
+  assert.match(partialHtml, /Decision status incomplete at rev 1 \(proposals partial; actions unavailable\)\./);
+  assert.match(partialHtml, /Execution\/verification feed unavailable\./);
+  assert.doesNotMatch(partialHtml, /no recorded automated action/i);
   assert.match(partialHtml, /Missing evidence/);
+
+  const naturalRecoveryHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'en',
+    completeness: {detail: 'complete', proposals: 'complete', actions: 'complete'},
+    incident: {id: 'INC-NAT', revision: 1, status: 'recovered', services: ['inventory-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [],
+    actions: [],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(naturalRecoveryHtml, /recovered with no recorded automated action/i);
 
   const emptyCompleteHtml = renderVerificationHtml({
     sourceMode: 'live',
@@ -282,7 +299,54 @@ test('executive summary covers completeness states, glossary, OOM, reject, natur
   assert.match(oomHtml, /<dt>Quyết định<\/dt><dd>reject<\/dd>/);
 });
 
-test('published OOM final-receipt.json oracle stays published-receipt without fake revision or RCA', () => {
+test('rev3 pending + rev2 recovered separates current decision from prior history, never infers approval, and handles unavailable feeds', () => {
+  const splitHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'vi',
+    completeness: {detail: 'complete', proposals: 'complete', actions: 'complete'},
+    incident: {id: 'INC-SPLIT', revision: 3, status: 'incident', services: ['payment-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [{proposalId: 'PROP-R3', incidentId: 'INC-SPLIT', incidentRevision: 3, status: 'pending'}],
+    actions: [{actionId: 'ACT-R2', proposalId: 'PROP-R2', incidentId: 'INC-SPLIT', incidentRevision: 2, phase: 'recovered', outcome: 'success'}],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(splitHtml, /Đang chờ quyết định ở rev 3\./);
+  assert.match(splitHtml, /Lịch sử revision trước<\/dt><dd>rev 2: action recovered/);
+  assert.doesNotMatch(splitHtml, /Đã duyệt|đã thực thi khắc phục/i);
+
+  const unavailHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'vi',
+    completeness: {detail: 'complete', proposals: 'unavailable', actions: 'unavailable'},
+    incident: {id: 'INC-U', revision: 3, status: 'recovered', services: ['payment-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [],
+    actions: [],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(unavailHtml, /Chưa thể kết luận quyết định ở rev 3/);
+  assert.match(unavailHtml, /danh sách đề xuất không tải được/);
+  assert.match(unavailHtml, /lịch sử thực thi không tải được/);
+  assert.doesNotMatch(unavailHtml, /chưa ghi nhận hành động tự động/i);
+
+  const noApprovalHtml = renderVerificationHtml({
+    sourceMode: 'live',
+    locale: 'vi',
+    completeness: {detail: 'complete', proposals: 'complete', actions: 'complete'},
+    incident: {id: 'INC-NOAPP', revision: 1, status: 'recovered', services: ['payment-service']},
+    rca: {qualification: 'unknown'},
+    evidence: [],
+    proposals: [],
+    actions: [{actionId: 'ACT-1', incidentId: 'INC-NOAPP', incidentRevision: 1, phase: 'recovered', outcome: 'success', verificationSummary: 'Pod Ready'}],
+    timings: {mttdMin: null, mttiMin: null, mttrMin: null},
+  });
+  assert.match(noApprovalHtml, /chưa ghi nhận quyết định duyệt/);
+  assert.doesNotMatch(noApprovalHtml, /Đã duyệt/);
+});
+
+test('published OOM final-receipt.json oracle stays published-receipt without fake revision or RCA and surfaces figures on screen 1', () => {
   const receiptPath = fileURLToPath(
     new URL('../../docs/reports/aws-demo-20261129/receipts/oom-normal/final-receipt.json', import.meta.url),
   );
@@ -298,6 +362,8 @@ test('published OOM final-receipt.json oracle stays published-receipt without fa
   assert.match(html, /256Mi/);
   assert.match(html, /8ab6a2e5-9d91-407c-80af-7379145adb66/);
   assert.match(html, /d59777fa-7a81-4038-a432-200788af25c5/);
+  assert.match(html, /Số liệu biên nhận:/);
+  assert.match(html, /kubernetes\.memory_limit=256Mi/);
   assert.match(html, /Chưa ghi nhận revision/);
   assert.match(html, /Thiếu bằng chứng/);
   assert.match(html, /Chưa đo/);
