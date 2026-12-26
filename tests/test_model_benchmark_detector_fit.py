@@ -178,7 +178,7 @@ def test_protocol_bound_fit_pins_splits_and_ignores_outside_minutes(tmp_path, mo
     assert first['calibration'] == second['calibration']
     calibration_service = next(item.service for item in minutes
                                if split_of(item.service) == 'calibration' and item.timestamp == 9 * 60
-                               and item.value == 10.0)
+                               and item.latency_ms == 10.0)
     current[0] = [item for item in minutes if (item.service, item.timestamp) != (calibration_service, 9 * 60)]
     third = fit(tmp_path / 'missing')
     assert all(point['rows'] == 102 and point['missing_scores'] == 1 and point['unknown_windows'] == 1
