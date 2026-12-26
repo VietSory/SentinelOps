@@ -22,6 +22,7 @@ import { ReportsView } from '@/views/ReportsView';
 import { getInitialDataset } from '@/data';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn } from '@/lib/utils';
+import type { VerificationCompleteness, VerificationRecord } from '@/live/verificationExport';
 import type { Incident, RemediationProposal, ServiceHealthOverview, NavSection, RemediationStatus } from '@/types/sentinelops';
 
 interface NavMeta {
@@ -113,6 +114,12 @@ export interface LiveVisualBinding {
   reviewPanel: React.ReactNode; journal: React.ReactNode;
   trend: {slot:string;incidents:number;latencyMs:number|null}[];
   onRefresh:()=>void; onRecentTraces:()=>void;
+  buildVerificationRecord?: (
+    incident: Incident,
+    remediation?: RemediationProposal,
+    signal?: AbortSignal,
+  ) => Promise<VerificationRecord | null> | VerificationRecord | null;
+  verificationCompleteness?: VerificationCompleteness;
 }
 export default function App({live}: {live?:LiveVisualBinding}) {
   const { locale, setLocale, isEn } = useLocale();
@@ -606,6 +613,8 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                     remediation={currentIncidentRemediation}
                     onBack={() => navigate('incidents')}
                     onNavigate={navigate}
+                    buildVerificationRecord={live?.buildVerificationRecord}
+                    verificationCompleteness={live?.verificationCompleteness}
                   />
                 )}
 

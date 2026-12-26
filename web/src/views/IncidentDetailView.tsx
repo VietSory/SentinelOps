@@ -1,5 +1,6 @@
+import * as React from 'react';
 import { motion } from 'framer-motion';
-import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, AlertTriangle, Download, Loader2 } from 'lucide-react';
 import { AiRcaPanel } from '@/components/ai/AiRcaPanel';
 import { ConfidenceBadge, incidentConfidence } from '@/components/ai/ConfidenceBadge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,6 +15,15 @@ import {
 import { TraceWaterfall } from '@/components/visualizations/TraceWaterfall';
 import { cn, formatDateTime, formatNumber, formatRelativeMinutes } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
+import {
+  downloadVerificationHtml,
+  renderVerificationHtml,
+  sanitizeFilename,
+  type VerificationCompleteness,
+  type VerificationCompletenessState,
+  type VerificationRecord,
+} from '@/live/verificationExport';
+import { recordFromIncident } from '@/live/verificationRecord';
 import type { Incident, NavSection, RemediationProposal } from '@/types/sentinelops';
 
 export interface IncidentDetailViewProps {
@@ -21,6 +31,12 @@ export interface IncidentDetailViewProps {
   remediation?: RemediationProposal;
   onBack: () => void;
   onNavigate: (section: NavSection, incidentId?: string) => void;
+  buildVerificationRecord?: (
+    incident: Incident,
+    remediation?: RemediationProposal,
+    signal?: AbortSignal,
+  ) => Promise<VerificationRecord | null> | VerificationRecord | null;
+  verificationCompleteness?: VerificationCompleteness;
 }
 
 export function IncidentDetailView({
@@ -28,8 +44,106 @@ export function IncidentDetailView({
   remediation,
   onBack,
   onNavigate,
+  buildVerificationRecord,
+  verificationCompleteness,
 }: IncidentDetailViewProps) {
   const { locale, isEn } = useLocale();
+  const [exportState, setExportState] = React.useState<{
+    kind: 'idle' | 'loading' | 'ok' | 'error';
+    message: string;
+    completeness?: VerificationCompleteness;
+  }>({
+    kind: 'idle',
+    message: '',
+  });
+  const exportAbortRef = React.useRef<AbortController | null>(null);
+  const exportGenRef = React.useRef(0);
+  React.useEffect(() => {
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
+    exportGenRef.current += 1;
+    setExportState({ kind: 'idle', message: '' });
+    return () => {
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+      exportGenRef.current += 1;
+    };
+  }, [incident.id, incident.revision, locale]);
+
+  const stateLabel = (state: VerificationCompletenessState) => {
+    if (isEn) return state === 'complete' ? 'complete' : state === 'loading' ? 'loading' : state === 'partial' ? 'partial (truncated)' : 'unavailable';
+    return state === 'complete' ? 'đầy đủ' : state === 'loading' ? 'đang tải' : state === 'partial' ? 'chưa đủ (bị cắt)' : 'không đọc được';
+  };
+  const sectionLabel = (key: 'detail' | 'proposals' | 'actions') => {
+    if (isEn) return key === 'detail' ? 'detail' : key === 'proposals' ? 'proposals' : 'actions';
+    return key === 'detail' ? 'chi tiết' : key === 'proposals' ? 'đề xuất' : 'thực thi';
+  };
+
+  const handleExport = async () => {
+    if (exportState.kind === 'loading') return;
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    const gen = ++exportGenRef.current;
+    const isActive = () => exportGenRef.current === gen && !controller.signal.aborted;
+
+    setExportState({
+      kind: 'loading',
+      message: isEn
+        ? 'Fetching fresh proposal and action history…'
+        : 'Đang tải mới lịch sử đề xuất và thực thi…',
+    });
+
+    try {
+      const record = buildVerificationRecord
+        ? await buildVerificationRecord(incident, remediation, controller.signal)
+        : recordFromIncident({ sourceMode: 'demo', locale, incident, remediation });
+      if (!isActive() || record === null) {
+        if (exportGenRef.current === gen) {
+          setExportState({ kind: 'idle', message: '' });
+        }
+        return;
+      }
+      const html = renderVerificationHtml(record);
+      const filename = sanitizeFilename(record.incident.id, record.incident.revision, record.sourceMode);
+      downloadVerificationHtml(html, filename);
+      const c = record.completeness;
+      const missingParts = c ? (['detail', 'proposals', 'actions'] as const).filter((k) => c[k] !== 'complete') : [];
+      const suffix = missingParts.length && c
+        ? (isEn
+          ? ` — Incomplete (${missingParts.map((k) => `${sectionLabel(k)}: ${stateLabel(c[k])}`).join(', ')}).`
+          : ` — Chưa đầy đủ (${missingParts.map((k) => `${sectionLabel(k)}: ${stateLabel(c[k])}`).join(', ')}).`)
+        : '';
+      setExportState({
+        kind: 'ok',
+        completeness: c,
+        message: isEn
+          ? `Downloaded ${filename} (offline HTML)${suffix}`
+          : `Đã tải ${filename} (HTML ngoại tuyến)${suffix}`,
+      });
+    } catch (error) {
+      if (!isActive()) return;
+      const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
+      setExportState({
+        kind: 'error',
+        message: isEn
+          ? `Could not export verification record${detail}. Click Export to retry.`
+          : `Không thể xuất hồ sơ kiểm chứng${detail}. Bấm Xuất để thử lại.`,
+      });
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
+    }
+  };
+  const isLive = incident.source === 'live';
+  const completeness = isLive ? verificationCompleteness : undefined;
+  const detailUnavailable = Boolean(completeness && completeness.detail !== 'complete');
+  const hasLoading = exportState.kind === 'loading' || completeness?.detail === 'loading';
+  const exportDisabled = detailUnavailable || exportState.kind === 'loading';
+  const downloadedIncomplete = exportState.kind === 'ok' && exportState.completeness
+    ? (['detail', 'proposals', 'actions'] as const).some((k) => exportState.completeness![k] !== 'complete')
+    : false;
   const resource = incident.resourceEvidence;
   const rcaUnknown = incident.source === 'live' && incident.rcaAbstained == null;
   const rcaWithheld = rcaUnknown || incident.rcaAbstained === true;
@@ -51,6 +165,28 @@ export function IncidentDetailView({
         </Button>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleExport()}
+            disabled={exportDisabled}
+            aria-busy={exportState.kind === 'loading' || undefined}
+            aria-describedby={detailUnavailable ? 'export-completeness-note' : undefined}
+            aria-label={isEn ? 'Export verification record (HTML)' : 'Xuất hồ sơ kiểm chứng (HTML)'}
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            data-testid="export-verification-button"
+          >
+            {hasLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {exportState.kind === 'loading'
+              ? (isEn ? 'Exporting…' : 'Đang xuất…')
+              : detailUnavailable
+                ? (isEn ? 'Waiting for detail…' : 'Chờ chi tiết để xuất…')
+                : (isEn ? 'Export verification record' : 'Xuất hồ sơ kiểm chứng')}
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -77,6 +213,58 @@ export function IncidentDetailView({
           )}
         </div>
       </div>
+
+      {detailUnavailable && completeness && (
+        <p
+          id="export-completeness-note"
+          role="status"
+          aria-live="polite"
+          data-testid="export-completeness-status"
+          className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 break-words [overflow-wrap:anywhere]"
+        >
+          {completeness.detail === 'loading' ? (
+            <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          ) : (
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>
+            {isEn
+              ? `Verification export is disabled until this revision's detail is available (detail: ${stateLabel(completeness.detail)}).`
+              : `Tạm khóa xuất hồ sơ cho đến khi chi tiết revision này sẵn sàng (chi tiết: ${stateLabel(completeness.detail)}).`}
+          </span>
+        </p>
+      )}
+      {exportState.kind === 'loading' && (
+        <p role="status" aria-live="polite" data-testid="export-verification-loading" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 break-words [overflow-wrap:anywhere]">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <span>{exportState.message}</span>
+        </p>
+      )}
+      {exportState.kind === 'ok' && (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="export-verification-status"
+          className={cn(
+            'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs break-words [overflow-wrap:anywhere]',
+            downloadedIncomplete
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-900',
+          )}
+        >
+          {downloadedIncomplete ? (
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{exportState.message}</span>
+        </p>
+      )}
+      {exportState.kind === 'error' && (
+        <p role="alert" data-testid="export-verification-error" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900 break-words [overflow-wrap:anywhere]">
+          {exportState.message}
+        </p>
+      )}
 
       <AiRcaPanel incident={incident} onEvidence={() => onNavigate('evidence', incident.id)} />
 

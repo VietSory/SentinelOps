@@ -3,6 +3,12 @@ import {LogIn,LogOut} from 'lucide-react';
 import App from '@/App';
 import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
 import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,verifiedSloOnset,warningLead,type RiskCard} from './demoLogic';
+import {
+  fetchVerificationExportHistory,
+  recordFromIncident,
+  type VerificationCompleteness,
+  type VerificationCompletenessState,
+} from './verificationRecord';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -158,6 +164,7 @@ export default function LiveApp() {
   const [allProposals,setAllProposals]=React.useState<Row|null>(null), [watchError,setWatchError]=React.useState('');
   const actionFeedRef=React.useRef<Record<string,Row[]>>({});
   const [proposalActions,setProposalActions]=React.useState<Row[]>([]);
+  const exportAbortRef=React.useRef<AbortController|null>(null);
   const [now,setNow]=React.useState(Date.now());
   const engine=React.useRef<any>(null), login=React.useRef<any>(null), client=React.useRef<any>(null);
   const validProposal=React.useRef<(row:Row)=>boolean>(()=>false);
@@ -175,6 +182,7 @@ export default function LiveApp() {
     setContexts({});setEpisodes(null);
     setAllProposals(null);setLinkedIncidentId(null);
     actionFeedRef.current={};setProposalActions([]);
+    exportAbortRef.current?.abort();exportAbortRef.current=null;
   },[]);
   React.useEffect(()=>{
     let disposed=false;
@@ -502,6 +510,7 @@ export default function LiveApp() {
     void engine.current.loadProposals();
     void engine.current.loadActions();
     void loadExplanation(selectedId,revision,engine.current.state.detail);
+    return()=>{exportAbortRef.current?.abort();exportAbortRef.current=null;};
   },[selectedId,revision,loadExplanation]);
 
   React.useEffect(()=>{
@@ -644,8 +653,73 @@ export default function LiveApp() {
   const steps=state.detail&&lead!==null&&onsetRecord?incidentTimeline({warning:new Date(Date.parse(onsetRecord.observedAt)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:onsetRecord.observedAt,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
   const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
+  const verificationCompleteness:VerificationCompleteness=React.useMemo(()=>{
+    const detailStatus:VerificationCompletenessState=state.detailLoading?'loading':selectedId&&revision?'complete':'unavailable';
+    return {
+      detail:detailStatus,
+      proposals:detailStatus==='complete'?'complete':detailStatus,
+      actions:detailStatus==='complete'?'complete':detailStatus,
+    };
+  },[state.detailLoading,selectedId,revision]);
+  const buildVerificationRecord=React.useCallback(async(
+    incident:Parameters<typeof recordFromIncident>[0]['incident'],
+    remediation:Parameters<typeof recordFromIncident>[0]['remediation'],
+    callerSignal?:AbortSignal,
+  )=>{
+    const activeClient=client.current;
+    const exactDetail=detail?.incident_id===incident.id&&detail?.revision===incident.revision?detail:null;
+    if(!state.session||!activeClient||!exactDetail)return null;
+
+    exportAbortRef.current?.abort();
+    const controller=new AbortController();
+    exportAbortRef.current=controller;
+    const onCallerAbort=()=>controller.abort();
+    if(callerSignal?.aborted){controller.abort();}
+    else callerSignal?.addEventListener('abort',onCallerAbort,{once:true});
+
+    const isCurrent=()=>!controller.signal.aborted
+      &&activeClient===client.current
+      &&Boolean(engine.current?.state.session)
+      &&engine.current?.state.detail?.incident_id===incident.id
+      &&engine.current?.state.detail?.revision===incident.revision;
+
+    try{
+      const history=await fetchVerificationExportHistory({
+        client:activeClient,
+        incidentId:incident.id,
+        revision:incident.revision,
+        validProposal:validProposal.current,
+        signal:controller.signal,
+        isCurrent,
+        onAuthExpired:disconnect,
+      });
+      if(!history||!isCurrent())return null;
+      return recordFromIncident({
+        sourceMode:'live',
+        locale:isEn?'en':'vi',
+        incident,
+        remediation,
+        detail:exactDetail,
+        proposals:history.proposals,
+        actions:history.actions,
+        completeness:{
+          detail:'complete',
+          proposals:history.proposalsStatus,
+          actions:history.actionsStatus,
+        },
+        environment:overview?.environment,
+        warningLeadSec:lead,
+        warningService:onsetRecord?.service,
+      });
+    }finally{
+      callerSignal?.removeEventListener('abort',onCallerAbort);
+      if(exportAbortRef.current===controller)exportAbortRef.current=null;
+    }
+  },[state.session,detail,isEn,overview?.environment,lead,onsetRecord?.service,disconnect]);
   return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,
-    onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true)}}/>;
+    onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
+    verificationCompleteness,
+    buildVerificationRecord}}/>;
 }
