@@ -2,31 +2,15 @@
 import type { Incident, RemediationProposal, VerificationCheck } from '../types/sentinelops';
 import type {
   VerificationActionItem,
+  VerificationCompleteness,
+  VerificationCompletenessState,
   VerificationEvidenceItem,
   VerificationLocale,
   VerificationProposalItem,
   VerificationRecord,
 } from './verificationExport';
 
-export type VerificationCompletenessState = 'complete' | 'loading' | 'unavailable' | 'partial';
-
-export interface VerificationCompleteness {
-  detail: VerificationCompletenessState;
-  proposals: VerificationCompletenessState;
-  actions: VerificationCompletenessState;
-}
-
-export interface VerificationEvidenceItemWithRca extends VerificationEvidenceItem {
-  supportsRca?: boolean;
-}
-
-export interface VerificationRecordWithMeta extends Omit<VerificationRecord, 'evidence' | 'rca'> {
-  completeness?: VerificationCompleteness;
-  rca: VerificationRecord['rca'] & {
-    reasonCodes?: string[];
-  };
-  evidence: VerificationEvidenceItemWithRca[];
-}
+export type { VerificationCompleteness, VerificationCompletenessState };
 
 type Row = Record<string, any>;
 
@@ -247,7 +231,7 @@ export function recordFromIncident(params: {
   warningLeadSec?: number | null;
   warningService?: string | null;
   exportedAt?: string | null;
-}): VerificationRecordWithMeta {
+}): VerificationRecord {
   const { sourceMode, locale, incident } = params;
   const incRev = rev(incident.revision);
   const exactDetail = params.detail?.incident_id === incident.id && rev(params.detail?.revision) === incRev
@@ -461,7 +445,7 @@ export function recordFromIncident(params: {
     ?? services[0]
     ?? null;
 
-  const evidence: VerificationEvidenceItemWithRca[] = (incident.evidence || []).map((e) => ({
+  const evidence: VerificationEvidenceItem[] = (incident.evidence || []).map((e) => ({
     id: e.id,
     category: e.category,
     service: e.service,

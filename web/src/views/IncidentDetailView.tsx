@@ -19,13 +19,11 @@ import {
   downloadVerificationHtml,
   renderVerificationHtml,
   sanitizeFilename,
-} from '@/live/verificationExport';
-import {
-  recordFromIncident,
   type VerificationCompleteness,
   type VerificationCompletenessState,
-  type VerificationRecordWithMeta,
-} from '@/live/verificationRecord';
+  type VerificationRecord,
+} from '@/live/verificationExport';
+import { recordFromIncident } from '@/live/verificationRecord';
 import type { Incident, NavSection, RemediationProposal } from '@/types/sentinelops';
 
 export interface IncidentDetailViewProps {
@@ -37,7 +35,7 @@ export interface IncidentDetailViewProps {
     incident: Incident,
     remediation?: RemediationProposal,
     signal?: AbortSignal,
-  ) => Promise<VerificationRecordWithMeta | null> | VerificationRecordWithMeta | null;
+  ) => Promise<VerificationRecord | null> | VerificationRecord | null;
   verificationCompleteness?: VerificationCompleteness;
 }
 

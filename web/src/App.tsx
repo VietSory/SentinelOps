@@ -22,7 +22,7 @@ import { ReportsView } from '@/views/ReportsView';
 import { getInitialDataset } from '@/data';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn } from '@/lib/utils';
-import type { VerificationCompleteness, VerificationRecordWithMeta } from '@/live/verificationRecord';
+import type { VerificationCompleteness, VerificationRecord } from '@/live/verificationExport';
 import type { Incident, RemediationProposal, ServiceHealthOverview, NavSection, RemediationStatus } from '@/types/sentinelops';
 
 interface NavMeta {
@@ -118,7 +118,7 @@ export interface LiveVisualBinding {
     incident: Incident,
     remediation?: RemediationProposal,
     signal?: AbortSignal,
-  ) => Promise<VerificationRecordWithMeta | null> | VerificationRecordWithMeta | null;
+  ) => Promise<VerificationRecord | null> | VerificationRecord | null;
   verificationCompleteness?: VerificationCompleteness;
 }
 export default function App({live}: {live?:LiveVisualBinding}) {

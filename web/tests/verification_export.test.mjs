@@ -23,10 +23,10 @@ test.after(() => server.close());
 const {
   downloadVerificationHtml,
   escapeHtml,
-  recordFromIncident,
   renderVerificationHtml,
   sanitizeFilename,
 } = await server.ssrLoadModule('/src/live/verificationExport.ts');
+const {recordFromIncident} = await server.ssrLoadModule('/src/live/verificationRecord.ts');
 const {LocaleProvider} = await server.ssrLoadModule('/src/i18n/LocaleContext.tsx');
 const {IncidentDetailView} = await server.ssrLoadModule('/src/views/IncidentDetailView.tsx');
 const {getInitialDataset} = await server.ssrLoadModule('/src/data/index.ts');

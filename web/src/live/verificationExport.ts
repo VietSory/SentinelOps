@@ -1,10 +1,16 @@
 // Pure offline HTML verification record renderer (no runtime imports: Vite & Node 24 load directly).
-import type { Incident, RemediationProposal, VerificationCheck } from '../types/sentinelops';
+import type { VerificationCheck } from '../types/sentinelops';
 
 export type VerificationSourceMode = 'live' | 'demo' | 'published-receipt';
 export type VerificationLocale = 'vi' | 'en';
 export type VerificationRcaStatus = 'qualified' | 'abstained' | 'unknown' | 'not_provided';
 export type VerificationCompletenessState = 'complete' | 'loading' | 'unavailable' | 'partial';
+
+export interface VerificationCompleteness {
+  detail: VerificationCompletenessState;
+  proposals: VerificationCompletenessState;
+  actions: VerificationCompletenessState;
+}
 
 export interface VerificationEvidenceItem {
   id: string;
@@ -49,11 +55,7 @@ export interface VerificationRecord {
   locale: VerificationLocale;
   exportedAt?: string | null;
   sourceNote?: string | null;
-  completeness?: {
-    detail: VerificationCompletenessState;
-    proposals: VerificationCompletenessState;
-    actions: VerificationCompletenessState;
-  };
+  completeness?: VerificationCompleteness;
   incident: {
     id: string;
     revision: number | null;
@@ -86,7 +88,6 @@ export interface VerificationRecord {
   };
 }
 
-type Row = Record<string, any>;
 type Tr = (vi: string, en: string) => string;
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const SECRET_RE = /(?:token|secret|password|authorization|cookie|credential|api[-_]?key|dsn|bearer)/i;
@@ -95,15 +96,6 @@ const ARTIFACT_REF_RE = /^artifact:\/\/raw\/[0-9a-f]{64}\.json$/;
 const SAFE_REF_RE = /^[A-Za-z0-9_.:/-]{1,120}$/;
 const SAFE_CODE_RE = /^[a-z0-9_.-]{1,64}$/i;
 const SAFE_SYSTEM_ACTORS = new Set(['system', 'controller', 'incident-worker', 'pod-memory-demo-controller', 'remediation-controller']);
-const SAFE_K8S_KEYS = [
-  'deployment', 'deployment_uid', 'generation', 'memory', 'memory_limit',
-  'current_memory_limit', 'target_memory_limit', 'oom', 'fresh_oom',
-  'oom_finished_at', 'observed_at', 'pod_uid', 'verified_pod_uid',
-  'ready', 'ready_replicas', 'restart_count', 'image_unchanged',
-  'current_image', 'rollback_image', 'template_sha256',
-  'healthy_since', 'last_good_probe_at', 'successful_probes',
-  'stable_probe_seconds', 'updated_at', 'finalized',
-] as const;
 
 const STATUS_LABELS: Record<string, [string, string]> = {
   incident: ['đang xảy ra sự cố', 'active incident'],
@@ -211,18 +203,6 @@ function formatActor(raw: unknown, sourceMode: VerificationSourceMode, tr: Tr): 
     return tr('Người trực (đã ẩn danh)', 'Operator (redacted)');
   }
   return s;
-}
-
-function pickFacts(obj: Row | null | undefined, prefix = ''): [string, string][] {
-  if (!obj || typeof obj !== 'object') return [];
-  const out: [string, string][] = [];
-  for (const key of SAFE_K8S_KEYS) {
-    if (!(key in obj) || SECRET_RE.test(key)) continue;
-    const raw = obj[key];
-    const val = typeof raw === 'boolean' ? String(raw) : num(raw) !== null ? String(raw) : txt(raw, 256);
-    if (val !== null) out.push([prefix ? `${prefix}.${key}` : key, val]);
-  }
-  return out;
 }
 
 export function sanitizeFilename(
@@ -645,155 +625,6 @@ ${section(tr('Thời gian (Timing)', 'Timings'), timingHtml)}
 ${section(tr('Phụ lục kỹ thuật', 'Technical Appendix'), appendixHtml)}
 <footer>${escapeHtml(tr('SentinelOps · Hồ sơ HTML UTF-8 tự chứa, mở ngoại tuyến.', 'SentinelOps · Self-contained offline UTF-8 HTML record.'))}</footer>
 </main></body></html>`;
-}
-
-export function recordFromIncident(params: {
-  sourceMode: 'live' | 'demo';
-  locale: VerificationLocale;
-  incident: Incident;
-  remediation?: RemediationProposal;
-  detail?: Row | null;
-  proposals?: Row[] | null;
-  actions?: Row[] | null;
-  environment?: string | null;
-  warningLeadSec?: number | null;
-  warningService?: string | null;
-}): VerificationRecord {
-  const { sourceMode, locale, incident } = params;
-  const incRev = rev(incident.revision);
-  const exactDetail = params.detail?.incident_id === incident.id && params.detail?.revision === incRev ? params.detail : null;
-  const rawProposals = (params.proposals ?? []).filter((r) => r?.proposal?.incident_id === incident.id && r?.proposal?.incident_revision === incRev);
-  const proposals: VerificationProposalItem[] = sourceMode === 'live'
-    ? rawProposals.map((r) => ({
-        proposalId: String(r.proposal.proposal_id),
-        incidentId: r.proposal.incident_id,
-        incidentRevision: r.proposal.incident_revision,
-        runbookId: r.proposal.runbook_id ?? null,
-        status: r.status ?? null,
-        decision: r.approval?.decision ?? null,
-        approvalMode: r.approval?.approval_mode ?? null,
-        approvedBy: r.approval?.approved_by ?? null,
-        approvedAt: r.approval?.approved_at ?? null,
-      }))
-    : params.remediation && params.remediation.incidentId === incident.id
-      ? [{
-          proposalId: params.remediation.id,
-          incidentId: params.remediation.incidentId,
-          incidentRevision: incRev,
-          runbookId: params.remediation.runbookId,
-          status: params.remediation.status,
-          decision: params.remediation.status === 'rejected'
-            ? 'reject'
-            : params.remediation.approvedBy || params.remediation.approvedAt ? 'approve' : null,
-          approvedBy: params.remediation.approvedBy ?? null,
-          approvedAt: params.remediation.approvedAt ?? null,
-        }]
-      : [];
-
-  const toOutcome = (phase: unknown): 'success' | 'failed' | 'running' | null =>
-    phase === 'recovered' || phase === 'success' ? 'success'
-      : phase === 'blocked' || phase === 'escalated' || phase === 'failed' ? 'failed'
-        : phase === 'dispatching' || phase === 'verifying' || phase === 'running' ? 'running' : null;
-
-  const actions: VerificationActionItem[] = sourceMode === 'live'
-    ? [
-        ...rawProposals.filter((r) => r.memory_action).map((r) => ({
-          actionId: r.memory_action.action_id ?? null,
-          proposalId: r.memory_action.proposal_id ?? r.proposal.proposal_id,
-          incidentId: r.proposal.incident_id,
-          incidentRevision: r.proposal.incident_revision,
-          phase: r.memory_action.phase ?? null,
-          outcome: toOutcome(r.memory_action.phase),
-          dispatches: num(r.memory_action.dispatches),
-          recordedAt: r.memory_action.updated_at ?? r.outcome?.recorded_at ?? null,
-          verificationSummary: r.memory_action.phase === 'recovered' && r.memory_action.reason === 'stable-ready-pod-and-30s-http-success'
-            ? (locale === 'en'
-              ? 'Recovery evidence includes Pod Ready and HTTP healthy for 30 seconds.'
-              : 'Bằng chứng phục hồi gồm Pod Ready và HTTP ổn định 30 giây.')
-            : null,
-          facts: [...pickFacts(r.review_change, 'review_change'), ...pickFacts(r.memory_action, 'action')],
-        })),
-        ...(params.actions ?? []).filter((a) => a?.incident_id === incident.id && a?.incident_revision === incRev).map((a) => {
-          const v = a.verification;
-          const ok = a.phase === 'recovered' && v?.status === 'telemetry_verified';
-          const linked = rawProposals.find((r) => r.proposal.proposal_id === a.proposal_id);
-          return {
-            actionId: a.action_id ?? null,
-            proposalId: a.proposal_id ?? null,
-            incidentId: a.incident_id,
-            incidentRevision: a.incident_revision,
-            phase: a.phase ?? null,
-            outcome: toOutcome(a.phase),
-            recordedAt: a.updated_at ?? null,
-            milestones: Array.isArray(a.history) ? a.history.map((h: Row, i: number) => ({
-              stage: String(h?.phase ?? 'unknown'),
-              at: txt(h?.recorded_at ?? h?.at, 128),
-              status: h?.phase === 'blocked' || h?.phase === 'escalated' ? 'failed'
-                : (h?.phase === 'dispatching' || h?.phase === 'verifying') && i === a.history.length - 1 && h?.phase === a.phase ? 'running' : 'done',
-            })) : [],
-            verificationSummary: ok ? (locale === 'en' ? 'Verified across 3 post-rollback buckets.' : 'Đã xác minh 3 bucket sau rollback.') : null,
-            verificationChecks: ok && num(v?.p95_latency_ms) !== null && num(v?.error_rate) !== null ? [
-              { metric: 'Payment p95', before: '—', after: `${fmtNum(v.p95_latency_ms, 2, locale)} ms`, target: 'SLO', passed: true },
-              { metric: 'Payment error', before: '—', after: `${fmtNum(v.error_rate * 100, 2, locale)}%`, target: 'SLO', passed: true },
-            ] : [],
-            facts: [...pickFacts(linked?.review_images, 'review_images'), ...pickFacts(a, 'action')],
-          };
-        }),
-      ]
-    : params.remediation && params.remediation.incidentId === incident.id
-      ? [{
-          proposalId: params.remediation.id,
-          incidentId: params.remediation.incidentId,
-          incidentRevision: incRev,
-          phase: params.remediation.status,
-          outcome: toOutcome(params.remediation.status),
-          milestones: params.remediation.steps.map((s) => ({ stage: `${s.order}. ${s.title}`, status: s.status })),
-          verificationChecks: params.remediation.verificationChecks,
-        }]
-      : [];
-
-  return {
-    sourceMode,
-    locale,
-    exportedAt: new Date().toISOString(),
-    incident: {
-      id: incident.id,
-      revision: incRev,
-      title: incident.title,
-      severity: incident.severity,
-      status: incident.status,
-      environment: params.environment ?? incident.environment,
-      services: incident.services,
-      primaryService: incident.primaryService,
-      detectedAt: incident.detectedAt,
-    },
-    rca: {
-      qualification: incident.rcaAbstained === false ? 'qualified' : incident.rcaAbstained === true ? 'abstained' : 'unknown',
-      service: incident.rcaAbstained === false ? incident.suspectedRootCause : null,
-      score: num(incident.rcaConfidence) !== null ? incident.rcaConfidence / 100 : null,
-      coverage: num(incident.rcaCoverage) !== null ? incident.rcaCoverage / 100 : null,
-      resourceVerifiedOom: incident.resourceEvidence?.verifiedOOM ?? null,
-      resourceFacts: incident.resourceEvidence?.facts ?? [],
-    },
-    evidence: incident.evidence.map((e) => ({
-      id: e.id,
-      category: e.category,
-      service: e.service,
-      fact: e.detail || e.annotationVi,
-      observedAt: e.observedAt,
-      sourceRef: e.sourceRef,
-      supportsRca: Boolean(e.highlight),
-    })),
-    proposals,
-    actions,
-    timings: {
-      mttdMin: num(incident.timingsMin.mttd),
-      mttiMin: num(incident.timingsMin.mtti),
-      mttrMin: num(incident.timingsMin.mttr),
-      warningLeadSec: exactDetail ? params.warningLeadSec ?? null : null,
-      warningService: exactDetail ? params.warningService ?? null : null,
-    },
-  };
 }
 
 export function downloadVerificationHtml(html: string, filename: string): void {
