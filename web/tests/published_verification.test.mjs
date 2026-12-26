@@ -49,11 +49,18 @@ test('manifest verifies all published receipts, rejects tamper, and avoids parti
   }
 });
 
+function executiveSummary(html) {
+  const match = html.match(/<h2>(?:Tóm tắt nhanh|Executive Summary)<\/h2>([\s\S]*?)<\/section>/);
+  assert.ok(match, 'missing executive summary section');
+  return match[1];
+}
+
 test('oom-normal record captures memory, probes, stable duration, decision=approve, and no fake fields', () => {
   const record = buildPublishedRecord('oom-normal', { locale: 'vi' });
   const f = factMap(record);
   assert.equal(record.sourceMode, 'published-receipt');
   assert.equal(record.incident.revision, null);
+  assert.equal(record.incident.title, 'Sự cố OOM chạm giới hạn bộ nhớ');
   assert.equal(record.proposals[0].decision, 'approve');
   assert.equal(record.proposals[0].approvedBy, null);
   assert.equal(record.actions[0].dispatches, 1);
@@ -61,14 +68,23 @@ test('oom-normal record captures memory, probes, stable duration, decision=appro
   assert.equal(f.get('kubernetes.memory_limit'), '256Mi');
   assert.equal(f.get('state.successful_probes'), '16');
   assert.equal(f.get('stable_probe_seconds'), '31.07104');
+  assert.equal(f.get('verdict'), 'PASS_NORMAL_EVIDENCE_BOUND_APPROVE');
   assert.equal(record.timings.mttrMin, null);
-  assertSafeHtml(renderVerificationHtml(record));
+  const html = renderVerificationHtml(record);
+  const summary = executiveSummary(html);
+  assert.match(summary, /64 MiB lên 256 MiB/);
+  assert.match(summary, /16 lần kiểm tra/);
+  assert.match(summary, /31 giây/);
+  assert.doesNotMatch(summary, /PASS_NORMAL_EVIDENCE_BOUND_APPROVE|stable-ready-pod-and-30s-http-success/);
+  assertSafeHtml(html);
 });
 
-test('reject record keeps decision=reject, exact 0 counts, observation window, and separates 0 from missing', () => {
+test('reject record keeps decision=reject, exact 0 counts, observation window, status=null, and MTTR Chưa đo', () => {
   const record = buildPublishedRecord('reject', { locale: 'vi' });
   const f = factMap(record);
   assert.equal(record.incident.revision, null);
+  assert.equal(record.incident.status, null);
+  assert.equal(record.incident.title, 'Từ chối khắc phục');
   assert.equal(record.proposals[0].decision, 'reject');
   assert.equal(record.proposals[0].approvedBy, null);
   assert.equal(record.actions[0].dispatches, 0);
@@ -76,7 +92,15 @@ test('reject record keeps decision=reject, exact 0 counts, observation window, a
   assert.equal(f.get('dispatch_delta'), '0');
   assert.equal(Number(f.get('observation_after_outcome_seconds')), 1202.157232);
   assert.equal(record.timings.mttrMin, null);
-  assertSafeHtml(renderVerificationHtml(record));
+  const html = renderVerificationHtml(record);
+  const summary = executiveSummary(html);
+  assert.match(summary, /từ chối khắc phục/i);
+  assert.match(summary, /0 lượt thực thi/);
+  assert.match(summary, /0 thay đổi/);
+  assert.match(summary, /MTTR chưa đo/);
+  assert.doesNotMatch(summary, /Đang mở|không thực thi khắc phục|PASS_REJECT|mutation_count|dispatch_delta/);
+  assert.match(html, /<dt>MTTR<\/dt><dd>Chưa đo<\/dd>/);
+  assertSafeHtml(html);
 
   // Missing counts stay null/absent rather than coerced to 0
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinelops-reject-missing-'));
@@ -105,31 +129,47 @@ test('reject record keeps decision=reject, exact 0 counts, observation window, a
   }
 });
 
-test('abrupt-retry record captures 1 dispatch, 3 SLO buckets, revision 2, and no fake timings', () => {
+test('abrupt-retry record captures 1 dispatch, 3 SLO buckets, revision 2, and no inferred approval', () => {
   const record = buildPublishedRecord('abrupt-retry', { locale: 'vi' });
   const f = factMap(record);
   assert.equal(record.incident.revision, 2);
+  assert.equal(record.incident.title, 'Sự cố lỗi triển khai đột ngột');
+  assert.equal(record.proposals[0].decision, null);
   assert.equal(record.actions[0].dispatches, 1);
+  assert.equal(f.get('result'), 'PASS');
   assert.equal(f.get('telemetry.status'), 'telemetry_verified');
   assert.equal(f.get('telemetry.required_buckets'), '3');
   assert.equal(f.get('telemetry.support_bucket_count'), '3');
   assert.equal(record.timings.mttrMin, null);
   assert.equal(record.timings.warningLeadSec, null);
-  assertSafeHtml(renderVerificationHtml(record));
+  const html = renderVerificationHtml(record);
+  const summary = executiveSummary(html);
+  assert.match(summary, /Ba khoảng đo sau đó xác nhận đạt SLO/);
+  assert.match(summary, /chưa ghi nhận quyết định duyệt khớp cùng đề xuất/);
+  assert.doesNotMatch(summary, /telemetry_verified|required_buckets|\bPASS\b|có quyết định duyệt/);
+  assertSafeHtml(html);
 });
 
-test('gradual-reconstructed record uses short reconstruction title, 180s lead, and original FAIL provenance', () => {
+test('gradual-reconstructed record uses plain reconstruction title, 3 min lead as separate milestone, and original FAIL provenance', () => {
   const vi = buildPublishedRecord('gradual-reconstructed', { locale: 'vi' });
   const en = buildPublishedRecord('gradual-reconstructed', { locale: 'en' });
   assert.equal(vi.incident.revision, 2);
+  assert.equal(vi.proposals[0].decision, null);
   assert.equal(vi.timings.warningLeadSec, 180);
   assert.equal(vi.timings.mttrMin, null);
-  assert.match(vi.incident.title, /^BẢN TÁI DỰNG/);
-  assert.match(en.incident.title, /^RECONSTRUCTED/);
-  assert.match(vi.sourceNote, /FAIL/);
+  assert.equal(vi.incident.title, 'Bản tái dựng sự cố suy giảm từ từ');
+  assert.equal(en.incident.title, 'Reconstructed gradual degradation');
+  assert.match(vi.sourceNote, /thất bại/);
   assert.equal(factMap(vi).get('fresh_native_producer'), 'false');
+  assert.match(factMap(vi).get('original_receipt_verdict'), /^FAIL/);
   assert.equal(vi.evidence.some((e) => e.category === 'original-fail'), true);
-  assertSafeHtml(renderVerificationHtml(vi));
+  const viHtml = renderVerificationHtml(vi);
+  const summary = executiveSummary(viHtml);
+  assert.match(summary, /Cảnh báo tái dựng trước vi phạm 3 phút \(mốc riêng\)/);
+  assert.match(summary, /dữ liệu tái dựng/);
+  assert.match(summary, /chưa ghi nhận quyết định duyệt khớp cùng đề xuất/);
+  assert.doesNotMatch(summary, /PASS_RECONSTRUCTED_REVALIDATION_ONLY|có quyết định duyệt/);
+  assertSafeHtml(viHtml);
   assertSafeHtml(renderVerificationHtml(en));
 });
 

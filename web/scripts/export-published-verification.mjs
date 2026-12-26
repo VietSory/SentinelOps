@@ -100,12 +100,23 @@ function buildOomNormal(bundleDir, index, locale) {
   const beforeMem = str(d.used_before?.memory);
   const afterMem = str(d.kubernetes?.memory_limit);
 
+  const memLabel = (v) => (v && v.endsWith('Mi') ? `${v.slice(0, -2)} MiB` : v);
+  const summary = beforeMem && afterMem && probes !== null && stableSec !== null
+    ? (isEn
+      ? `Raised memory limit from ${memLabel(beforeMem)} to ${memLabel(afterMem)}; ${probes} HTTP checks passed over about ${Math.round(stableSec)} s.`
+      : `Đã nâng giới hạn bộ nhớ từ ${memLabel(beforeMem)} lên ${memLabel(afterMem)}; ${probes} lần kiểm tra HTTP ổn định trong khoảng ${Math.round(stableSec)} giây.`)
+    : null;
+
   return baseRecord({
     locale,
     sourceNote: isEn
-      ? `Published OOM receipt (${verdict ?? 'unknown'}), verified against ${MANIFEST_NAME}.`
-      : `Biên nhận OOM đã công bố (${verdict ?? 'unknown'}), đối chiếu ${MANIFEST_NAME}.`,
-    incident: { id: str(d.incident_id) ?? '', title: `OOM normal · ${verdict ?? 'receipt'}`, status: phase },
+      ? `Published OOM receipt verified against ${MANIFEST_NAME}.`
+      : `Biên nhận OOM đã công bố, đối chiếu ${MANIFEST_NAME}.`,
+    incident: {
+      id: str(d.incident_id) ?? '',
+      title: isEn ? 'OOM memory limit hit' : 'Sự cố OOM chạm giới hạn bộ nhớ',
+      status: phase,
+    },
     proposal: {
       proposalId: str(d.proposal_id) ?? '',
       status: phase,
@@ -119,17 +130,15 @@ function buildOomNormal(bundleDir, index, locale) {
       outcome: phase === 'recovered' ? 'success' : null,
       dispatches,
       recordedAt: str(d.outcome?.recorded_at) ?? str(d.state?.updated_at),
-      verificationSummary: reason
-        ? (isEn
-          ? `${reason}; memory ${beforeMem ?? 'n/a'} -> ${afterMem ?? 'n/a'}, ${probes ?? 'n/a'} probes / ${stableSec ?? 'n/a'} s.`
-          : `${reason}; bộ nhớ ${beforeMem ?? 'n/a'} -> ${afterMem ?? 'n/a'}, ${probes ?? 'n/a'} probe / ${stableSec ?? 'n/a'} giây.`)
-        : null,
+      verificationSummary: summary,
       milestones: [
         str(d.used_before?.oom_finished_at) && { stage: 'oom_finished_at', at: d.used_before.oom_finished_at, status: 'recorded' },
         str(d.approved_at) && { stage: 'approved_at', at: d.approved_at, status: 'done' },
         str(d.state?.healthy_since) && { stage: 'healthy_since', at: d.state.healthy_since, status: 'recorded' },
       ].filter(Boolean),
       facts: facts([
+        ['verdict', verdict],
+        ['outcome.reason', reason],
         ['used_before.memory', beforeMem],
         ['kubernetes.memory_limit', afterMem],
         ['state.successful_probes', probes],
@@ -167,12 +176,20 @@ function buildReject(bundleDir, index, locale) {
   const obsSec = num(d.observation_after_outcome_seconds);
   const show = (v) => (v !== null ? String(v) : (isEn ? 'missing' : 'thiếu'));
 
+  const summary = isEn
+    ? `Decision rejected; ${dispatchDelta !== null ? `${dispatchDelta} execution(s)` : 'execution count missing'}, ${mutationCount !== null ? `${mutationCount} mutation(s)` : 'mutation count missing'}${obsSec !== null ? `; observed ~${Math.round(obsSec)} s after decision` : ''}.`
+    : `Quyết định từ chối khắc phục; ${dispatchDelta !== null ? `${dispatchDelta} lượt thực thi` : 'chưa ghi số lượt thực thi'}, ${mutationCount !== null ? `${mutationCount} thay đổi` : 'chưa ghi số thay đổi'}${obsSec !== null ? `; theo dõi khoảng ${Math.round(obsSec)} giây sau quyết định` : ''}.`;
+
   return baseRecord({
     locale,
     sourceNote: isEn
-      ? `Published Reject receipt (${str(d.verdict) ?? 'unknown'}), verified against ${MANIFEST_NAME}.`
-      : `Biên nhận Reject đã công bố (${str(d.verdict) ?? 'unknown'}), đối chiếu ${MANIFEST_NAME}.`,
-    incident: { id: str(d.incident_id) ?? '', title: `Reject · ${str(d.verdict) ?? 'receipt'}`, status: decision === 'reject' ? 'rejected' : null },
+      ? `Published rejection receipt verified against ${MANIFEST_NAME}.`
+      : `Biên nhận từ chối đã công bố, đối chiếu ${MANIFEST_NAME}.`,
+    incident: {
+      id: str(d.incident_id) ?? '',
+      title: isEn ? 'Remediation rejected' : 'Từ chối khắc phục',
+      status: null,
+    },
     proposal: {
       proposalId: str(d.proposal_id) ?? '',
       status: decision === 'reject' ? 'rejected' : null,
@@ -184,14 +201,13 @@ function buildReject(bundleDir, index, locale) {
       outcome: null,
       dispatches: dispatchDelta,
       recordedAt: str(d.completed_at),
-      verificationSummary: isEn
-        ? `mutation_count=${show(mutationCount)}, dispatch_delta=${show(dispatchDelta)}, observation=${show(obsSec)} s.`
-        : `mutation_count=${show(mutationCount)}, dispatch_delta=${show(dispatchDelta)}, khoảng quan sát=${show(obsSec)} giây.`,
+      verificationSummary: summary,
       milestones: [
         str(d.reject_at) && { stage: 'reject_at', at: d.reject_at, status: 'recorded' },
         str(d.completed_at) && { stage: 'completed_at', at: d.completed_at, status: 'recorded' },
       ].filter(Boolean),
       facts: facts([
+        ['verdict', str(d.verdict)],
         ['decision', decision],
         ['mutation_count', mutationCount],
         ['dispatch_delta', dispatchDelta],
@@ -228,19 +244,26 @@ function buildAbruptRetry(bundleDir, index, locale) {
   const requiredBuckets = num(d.telemetry?.required_buckets) ?? num(a.required_buckets);
   const dispatches = num(a.dispatch_delta) ?? num(rd.dispatch_count);
   const telemetryStatus = str(d.telemetry?.status) ?? str(a.telemetry_status);
-  const summary = isEn
+  const plainSummary = telemetryStatus === 'telemetry_verified' && requiredBuckets === 3 && buckets.length === 3
+    ? (isEn
+      ? 'Three measurement windows confirmed SLO recovery after the single rollback execution.'
+      : 'Ba khoảng đo sau đó xác nhận đạt SLO sau một lần thực thi khắc phục.')
+    : (isEn
+      ? 'SLO verification windows recorded in the technical appendix.'
+      : 'Chi tiết khoảng đo xác nhận SLO được ghi trong phụ lục kỹ thuật.');
+  const appendixSummary = isEn
     ? `${telemetryStatus ?? 'missing'}; required_buckets=${requiredBuckets ?? 'missing'}, recorded_buckets=${buckets.length}${bucketEnds.length ? ` (${bucketEnds.join(', ')})` : ''}.`
     : `${telemetryStatus ?? 'thiếu'}; required_buckets=${requiredBuckets ?? 'thiếu'}, bucket ghi nhận=${buckets.length}${bucketEnds.length ? ` (${bucketEnds.join(', ')})` : ''}.`;
 
   return baseRecord({
     locale,
     sourceNote: isEn
-      ? `Published Abrupt retry (${str(a.result) ?? 'unknown'}), verified against ${MANIFEST_NAME}. Earlier abrupt FAIL preserved.`
-      : `Biên nhận Abrupt retry (${str(a.result) ?? 'unknown'}), đối chiếu ${MANIFEST_NAME}. Giữ nguyên lần abrupt FAIL trước đó.`,
+      ? `Published abrupt deployment retry receipt verified against ${MANIFEST_NAME}. Earlier abrupt run failure preserved.`
+      : `Biên nhận lần chạy lại lỗi triển khai đột ngột, đối chiếu ${MANIFEST_NAME}. Giữ nguyên lần chạy trước thất bại.`,
     incident: {
       id: str(p.incident_id) ?? '',
       revision: int(p.incident_revision),
-      title: `Abrupt retry · ${str(a.result) ?? 'receipt'}`,
+      title: isEn ? 'Abrupt deployment regression' : 'Sự cố lỗi triển khai đột ngột',
       severity: str(p.symptoms?.severity),
       status: phase,
       environment: str(d.telemetry?.environment),
@@ -256,7 +279,7 @@ function buildAbruptRetry(bundleDir, index, locale) {
       proposalId: str(p.proposal_id) ?? str(a.proposal_id) ?? '',
       runbookId: str(p.runbook_id),
       status: phase,
-      decision: str(p.decision),
+      decision: null,
       approvedAt: str(rd.approved_at),
     },
     action: {
@@ -265,23 +288,25 @@ function buildAbruptRetry(bundleDir, index, locale) {
       outcome: phase === 'recovered' ? 'success' : null,
       dispatches,
       recordedAt: str(d.completed_at) ?? str(a.recovered_at),
-      verificationSummary: summary,
+      verificationSummary: plainSummary,
       milestones: [
         str(rd.first_breach_at) && { stage: 'first_breach_at', at: rd.first_breach_at, status: 'recorded' },
         str(rd.approved_at) && { stage: 'approved_at', at: rd.approved_at, status: 'done' },
         str(a.recovered_at) && { stage: 'recovered_at', at: a.recovered_at, status: 'recorded' },
       ].filter(Boolean),
       facts: facts([
+        ['result', str(a.result)],
         ['dispatch_delta', dispatches],
         ['telemetry.status', telemetryStatus],
         ['telemetry.required_buckets', requiredBuckets],
         ['telemetry.support_bucket_count', buckets.length],
+        ['telemetry.bucket_ends', bucketEnds.length ? bucketEnds.join(', ') : null],
         ['telemetry.service', str(d.telemetry?.service)],
         ['target.deployment', str(d.target?.deployment)],
       ]),
     },
     evidence: [
-      { id: 'ABRUPT-TELEM', category: 'telemetry', service: str(d.telemetry?.service) ?? 'not_recorded', fact: summary, observedAt: str(d.telemetry?.as_of), sourceRef: ref(audit) },
+      { id: 'ABRUPT-TELEM', category: 'telemetry', service: str(d.telemetry?.service) ?? 'not_recorded', fact: appendixSummary, observedAt: str(d.telemetry?.as_of), sourceRef: ref(audit) },
       { id: 'ABRUPT-ACCEPT', category: 'acceptance', service: rootService ?? 'not_recorded', fact: `result=${str(a.result) ?? 'missing'}, dispatch_delta=${dispatches ?? 'missing'}, required_buckets=${requiredBuckets ?? 'missing'}.`, observedAt: str(a.recovered_at), sourceRef: ref(acc) },
     ],
     timings: { warningLeadSec: null },
@@ -300,17 +325,26 @@ function buildGradualReconstructed(bundleDir, index, locale) {
   const rootService = str(rd.rca_top1) ?? str(p.symptoms?.root_service);
   const leadSec = num(rd.lead_seconds);
 
+  const leadMin = leadSec !== null ? Math.round(leadSec / 60) : null;
+  const plainSummary = leadMin !== null
+    ? (isEn
+      ? `Reconstructed warning arrived ${leadMin} min before breach (separate milestone); recovery reflects reconstructed data only, original receipt remains FAIL.`
+      : `Cảnh báo tái dựng trước vi phạm ${leadMin} phút (mốc riêng); chỉ ghi nhận phục hồi theo dữ liệu tái dựng có ghi, biên nhận gốc vẫn thất bại.`)
+    : (isEn
+      ? 'Recovery reflects reconstructed data only; original receipt remains FAIL.'
+      : 'Chỉ ghi nhận phục hồi theo dữ liệu tái dựng có ghi; biên nhận gốc vẫn thất bại.');
+
   return baseRecord({
     locale,
     sourceNote: isEn
-      ? `Read-only reconstruction from immutable ledger (${str(pv.original_producer_source) ?? 'unknown'}). Original round: ${str(pv.original_receipt_verdict) ?? 'FAIL'}.`
-      : `Tái dựng chỉ đọc từ sổ bất biến gốc (${str(pv.original_producer_source) ?? 'unknown'}). Biên nhận gốc: ${str(pv.original_receipt_verdict) ?? 'FAIL'}.`,
+      ? 'Read-only reconstruction from immutable ledger; original receipt remains failed.'
+      : 'Bản tái dựng chỉ đọc từ sổ bất biến gốc; biên nhận gốc vẫn thất bại.',
     incident: {
       id: str(p.incident_id) ?? '',
       revision: int(p.incident_revision),
       title: isEn
-        ? 'RECONSTRUCTED · Gradual regression round 1'
-        : 'BẢN TÁI DỰNG · Gradual regression round 1',
+        ? 'Reconstructed gradual degradation'
+        : 'Bản tái dựng sự cố suy giảm từ từ',
       severity: str(p.symptoms?.severity),
       status: phase,
       services: Array.isArray(p.symptoms?.affected_services) ? p.symptoms.affected_services.map(str).filter(Boolean) : [],
@@ -325,7 +359,7 @@ function buildGradualReconstructed(bundleDir, index, locale) {
       proposalId: str(p.proposal_id) ?? '',
       runbookId: str(p.runbook_id),
       status: phase,
-      decision: str(p.decision),
+      decision: null,
       approvedAt: str(rd.approved_at),
     },
     action: {
@@ -333,9 +367,7 @@ function buildGradualReconstructed(bundleDir, index, locale) {
       outcome: phase === 'recovered' ? 'success' : null,
       dispatches: num(rd.dispatch_count),
       recordedAt: str(rd.recovered_at),
-      verificationSummary: isEn
-        ? `Reconstructed lead_seconds=${leadSec ?? 'missing'} s; original receipt remains FAIL.`
-        : `lead_seconds tái dựng=${leadSec ?? 'thiếu'} giây; biên nhận gốc vẫn FAIL.`,
+      verificationSummary: plainSummary,
       milestones: [
         str(rd.warning?.episode_started_at) && { stage: 'warning.episode_started_at', at: rd.warning.episode_started_at, status: 'recorded' },
         str(rd.first_breach_at) && { stage: 'first_breach_at', at: rd.first_breach_at, status: 'recorded' },

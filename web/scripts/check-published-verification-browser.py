@@ -17,7 +17,7 @@ EXPECTED = {
     "oom-normal": ["approve", "64Mi", "256Mi", "16", "31.07104"],
     "reject": ["reject", "mutation_count", "dispatch_delta", "1202.157232"],
     "abrupt-retry": ["telemetry_verified", "required_buckets", "support_bucket_count"],
-    "gradual-reconstructed": ["BẢN TÁI DỰNG", "3m 00s", "FAIL"],
+    "gradual-reconstructed": ["Bản tái dựng", "3 phút", "3m 00s", "FAIL"],
 }
 
 

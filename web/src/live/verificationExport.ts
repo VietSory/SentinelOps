@@ -109,6 +109,7 @@ const PHASE_LABELS: Record<string, [string, string]> = {
   recovered: ['đã ghi nhận phục hồi', 'recovery recorded'],
   verifying: ['đang kiểm chứng', 'verifying'],
   dispatching: ['đang thực thi', 'dispatching'],
+  no_remediation_dispatched: ['không thực thi khắc phục', 'no remediation dispatched'],
   blocked: ['bị chặn', 'blocked'],
   escalated: ['đã chuyển kỹ sư', 'escalated'],
   failed: ['thất bại', 'failed'],
@@ -269,10 +270,12 @@ function summarizeDecision(
   const approvedProposals = currentProposals.filter((p) => p.decision === 'approve');
   const rejectedProposals = currentProposals.filter((p) => p.decision === 'reject' || p.status === 'rejected');
   const pendingProposals = currentProposals.filter((p) => p.status === 'pending');
-  const activeAction = currentActions.find((a) => a.phase === 'recovered')
-    ?? currentActions.find((a) => a.phase === 'blocked' || a.phase === 'escalated' || a.outcome === 'failed')
-    ?? currentActions.find((a) => a.phase === 'dispatching' || a.phase === 'verifying' || a.outcome === 'running')
-    ?? currentActions[0];
+  const executedActions = currentActions.filter((a) => a.phase !== 'no_remediation_dispatched');
+  const noDispatchAction = currentActions.find((a) => a.phase === 'no_remediation_dispatched');
+  const activeAction = executedActions.find((a) => a.phase === 'recovered')
+    ?? executedActions.find((a) => a.phase === 'blocked' || a.phase === 'escalated' || a.outcome === 'failed')
+    ?? executedActions.find((a) => a.phase === 'dispatching' || a.phase === 'verifying' || a.outcome === 'running')
+    ?? executedActions[0];
 
   const isMatchedApprove = (action: VerificationActionItem) => Boolean(
     action.proposalId && approvedProposals.some(
@@ -300,7 +303,21 @@ function summarizeDecision(
     return tr(`${revTag}: đã ghi quyết định duyệt đề xuất; chưa ghi nhận thực thi.${suffix}`, `${revTag}: approval decision recorded; no execution recorded.${suffix}`);
   }
   if (rejectedProposals.length) {
-    return tr(`${revTag}: đã ghi quyết định từ chối đề xuất.${suffix}`, `${revTag}: proposal rejection recorded.${suffix}`);
+    const facts = new Map(noDispatchAction?.facts ?? []);
+    const disp = num(noDispatchAction?.dispatches) ?? (facts.has('dispatch_delta') ? num(Number(facts.get('dispatch_delta'))) : null);
+    const muts = facts.has('mutation_count') ? num(Number(facts.get('mutation_count'))) : null;
+    const obsSec = facts.has('observation_after_outcome_seconds') ? num(Number(facts.get('observation_after_outcome_seconds'))) : null;
+    const parts: string[] = [];
+    if (disp !== null) parts.push(tr(`${disp} lượt thực thi`, `${disp} execution(s)`));
+    if (muts !== null) parts.push(tr(`${muts} thay đổi`, `${muts} mutation(s)`));
+    const counts = parts.length ? `; ${parts.join(', ')}` : '';
+    const windowText = obsSec !== null
+      ? tr(` (theo dõi khoảng ${Math.round(obsSec)} giây)`, ` (observed ~${Math.round(obsSec)} s)`)
+      : '';
+    return tr(
+      `${revTag}: quyết định từ chối khắc phục${counts}${windowText}.${suffix}`,
+      `${revTag}: remediation rejected${counts}${windowText}.${suffix}`,
+    );
   }
   if (incomplete) {
     return tr(`Chưa thể kết luận quyết định ở ${revTag}${suffix}.`, `Decision status incomplete at ${revTag}${suffix}.`);
@@ -429,19 +446,21 @@ export function renderVerificationHtml(record: VerificationRecord): string {
   const rcaSupportCount = record.evidence.filter((e) => e.supportsRca === true).length;
   const hasChecks = currentActions.some((a) => (a.verificationChecks?.length ?? 0) > 0);
   const currentVerifiedSummary = currentActions.find((a) => a.verificationSummary)?.verificationSummary ?? null;
-  const recoveryText = receiptFigures
-    ? `${currentVerifiedSummary ? `${currentVerifiedSummary} ` : ''}${receiptFigures}`
-    : hasChecks
-      ? tr('Có bảng kiểm chứng sau khắc phục ở revision hiện tại.', 'Recorded post-remediation verification table at current revision.')
-      : currentVerifiedSummary
-        ? currentVerifiedSummary
-        : comp?.actions === 'unavailable'
-          ? tr('Không tải được dữ liệu thực thi/xác minh.', 'Execution/verification feed unavailable.')
-          : comp?.actions === 'loading'
-            ? tr('Đang tải dữ liệu thực thi/xác minh.', 'Execution/verification feed loading.')
-            : record.incident.status === 'recovered'
-              ? tr('Chưa ghi nhận kiểm chứng SLO chi tiết.', 'No detailed SLO verification checks recorded.')
-              : tr('Chưa có bằng chứng phục hồi hoàn tất.', 'Recovery verification not yet recorded.');
+  const recoveryText = currentVerifiedSummary && /\s/.test(currentVerifiedSummary) && record.sourceMode === 'published-receipt'
+    ? currentVerifiedSummary
+    : receiptFigures
+      ? `${currentVerifiedSummary ? `${currentVerifiedSummary} ` : ''}${receiptFigures}`
+      : hasChecks
+        ? tr('Có bảng kiểm chứng sau khắc phục ở revision hiện tại.', 'Recorded post-remediation verification table at current revision.')
+        : currentVerifiedSummary
+          ? currentVerifiedSummary
+          : comp?.actions === 'unavailable'
+            ? tr('Không tải được dữ liệu thực thi/xác minh.', 'Execution/verification feed unavailable.')
+            : comp?.actions === 'loading'
+              ? tr('Đang tải dữ liệu thực thi/xác minh.', 'Execution/verification feed loading.')
+              : record.incident.status === 'recovered'
+                ? tr('Chưa ghi nhận kiểm chứng SLO chi tiết.', 'No detailed SLO verification checks recorded.')
+                : tr('Chưa có bằng chứng phục hồi hoàn tất.', 'Recovery verification not yet recorded.');
 
   const summaryPairs: [string, string | null | undefined][] = [
     [tr('Chuyện gì xảy ra', 'What happened'), `${heading} · ${rcaLabels[record.rca.qualification]}${safeRcaService ? ` (${safeRcaService})` : ''}`],
