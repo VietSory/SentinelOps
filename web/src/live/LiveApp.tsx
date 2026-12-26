@@ -3,6 +3,7 @@ import {LogIn,LogOut} from 'lucide-react';
 import App from '@/App';
 import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
 import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,verifiedSloOnset,warningLead,type RiskCard} from './demoLogic';
+import {buildVerificationInputFromLive} from './verificationExport';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -647,5 +648,17 @@ export default function LiveApp() {
   return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,
-    onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true)}}/>;
+    onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
+    buildVerificationInput:(incident)=>buildVerificationInputFromLive({
+      locale:isEn?'en':'vi',
+      incident,
+      detail,
+      proposals,
+      actions,
+      explanation:selectedExplanation,
+      environment:overview?.environment,
+      warningLeadSeconds:lead,
+      warningService:onsetRecord?.service,
+      warningSteps:steps,
+    })}}/>;
 }

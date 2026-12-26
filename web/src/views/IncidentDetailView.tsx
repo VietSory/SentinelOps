@@ -1,5 +1,6 @@
+import * as React from 'react';
 import { motion } from 'framer-motion';
-import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, Download } from 'lucide-react';
 import { AiRcaPanel } from '@/components/ai/AiRcaPanel';
 import { ConfidenceBadge, incidentConfidence } from '@/components/ai/ConfidenceBadge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -14,6 +15,13 @@ import {
 import { TraceWaterfall } from '@/components/visualizations/TraceWaterfall';
 import { cn, formatDateTime, formatNumber, formatRelativeMinutes } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
+import {
+  buildVerificationInputFromDemo,
+  downloadVerificationHtml,
+  renderVerificationHtml,
+  sanitizeFilename,
+  type VerificationReportInput,
+} from '@/live/verificationExport';
 import type { Incident, NavSection, RemediationProposal } from '@/types/sentinelops';
 
 export interface IncidentDetailViewProps {
@@ -21,6 +29,7 @@ export interface IncidentDetailViewProps {
   remediation?: RemediationProposal;
   onBack: () => void;
   onNavigate: (section: NavSection, incidentId?: string) => void;
+  buildVerificationInput?: (incident: Incident, remediation?: RemediationProposal) => VerificationReportInput;
 }
 
 export function IncidentDetailView({
@@ -28,8 +37,41 @@ export function IncidentDetailView({
   remediation,
   onBack,
   onNavigate,
+  buildVerificationInput,
 }: IncidentDetailViewProps) {
   const { locale, isEn } = useLocale();
+  const [exportState, setExportState] = React.useState<{ kind: 'idle' | 'ok' | 'error'; message: string }>({
+    kind: 'idle',
+    message: '',
+  });
+  React.useEffect(() => {
+    setExportState({ kind: 'idle', message: '' });
+  }, [incident.id, incident.revision, locale]);
+
+  const handleExport = () => {
+    try {
+      const input = buildVerificationInput
+        ? buildVerificationInput(incident, remediation)
+        : buildVerificationInputFromDemo(incident, remediation, locale);
+      const html = renderVerificationHtml(input);
+      const filename = sanitizeFilename(input.incident.id, input.incident.revision, input.sourceMode);
+      downloadVerificationHtml(html, filename);
+      setExportState({
+        kind: 'ok',
+        message: isEn
+          ? `Downloaded ${filename} (offline HTML).`
+          : `Đã tải ${filename} (HTML ngoại tuyến).`,
+      });
+    } catch (error) {
+      const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
+      setExportState({
+        kind: 'error',
+        message: isEn
+          ? `Could not export verification record${detail}. Try again in a desktop browser.`
+          : `Không thể xuất hồ sơ kiểm chứng${detail}. Thử lại trên trình duyệt máy tính.`,
+      });
+    }
+  };
   const resource = incident.resourceEvidence;
   const rcaUnknown = incident.source === 'live' && incident.rcaAbstained == null;
   const rcaWithheld = rcaUnknown || incident.rcaAbstained === true;
@@ -51,6 +93,17 @@ export function IncidentDetailView({
         </Button>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleExport}
+            aria-label={isEn ? 'Export verification record (HTML)' : 'Xuất hồ sơ kiểm chứng (HTML)'}
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2"
+            data-testid="export-verification-button"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {isEn ? 'Export verification record' : 'Xuất hồ sơ kiểm chứng'}
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -77,6 +130,17 @@ export function IncidentDetailView({
           )}
         </div>
       </div>
+
+      {exportState.kind === 'ok' && (
+        <p role="status" aria-live="polite" data-testid="export-verification-status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 break-words [overflow-wrap:anywhere]">
+          {exportState.message}
+        </p>
+      )}
+      {exportState.kind === 'error' && (
+        <p role="alert" data-testid="export-verification-error" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900 break-words [overflow-wrap:anywhere]">
+          {exportState.message}
+        </p>
+      )}
 
       <AiRcaPanel incident={incident} onEvidence={() => onNavigate('evidence', incident.id)} />
 
