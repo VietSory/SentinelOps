@@ -67,4 +67,8 @@ Mã thuật toán và chế độ đối chứng offline xuất hiện tại `9b
 
 Người ký xác nhận lịch sử phát triển của phần mã SentinelOps nêu trên, gồm việc triển khai độc lập theo bài báo và cách sử dụng checkout GPLv3 trong đối chứng. ADR-021 yêu cầu xác nhận nguồn gốc trước khi đưa ứng viên vào image release.
 
-**Xác nhận của người triển khai/owner: ____ ngày ____**
+**Xác nhận của người triển khai: Nguyễn Văn Tuấn Anh (`@nvtank`), ngày 06-12-2026 (UTC+7).**
+
+Nguyễn Văn Tuấn Anh xác nhận phần mã SentinelOps nêu trên được triển khai độc lập theo bài báo, và checkout ADSketch GPLv3 chỉ được dùng để đối chứng. Dot ghi lại xác nhận theo yêu cầu của người triển khai.
+
+Xác nhận này chỉ áp dụng cho lịch sử phát triển. Việc kiểm tra filesystem của image release theo đúng SHA vẫn chưa được xác minh.
