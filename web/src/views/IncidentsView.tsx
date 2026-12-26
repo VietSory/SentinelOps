@@ -79,8 +79,9 @@ export function IncidentsView({ incidents, onOpenIncident }: IncidentsViewProps)
       if (environment && inc.environment !== environment) return false;
       if (remediationFilter === 'yes' && !inc.hasRemediation) return false;
       if (remediationFilter === 'no' && inc.hasRemediation) return false;
-      if (timeRange !== 'all' && now - Date.parse(inc.startedAt) > rangeMs[timeRange]) {
-        return false;
+      if (timeRange !== 'all') {
+        const startedMs = Date.parse(inc.detectedAt || inc.startedAt);
+        if (!Number.isFinite(startedMs) || now - startedMs > rangeMs[timeRange]) return false;
       }
       return true;
     });

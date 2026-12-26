@@ -1,8 +1,13 @@
 const mounts = new WeakMap();
-const statuses = new Set(['pending', 'stale', 'expired', 'approved', 'consumed', 'engineer', 'not_yet_valid', 'obsolete']);
+const memoryRunbook = 'pod-memory-limit-demo/v1';
+const baseStatuses = new Set(['pending', 'stale', 'expired', 'approved', 'consumed', 'engineer', 'not_yet_valid', 'obsolete']);
+const memoryStatuses = new Set([...baseStatuses, 'dispatching', 'verifying', 'recovered', 'blocked', 'escalated', 'rejected']);
 const labels = {pending:'Pending', stale:'Stale', expired:'Expired', approved:'Approved',
-  consumed:'Consumed', engineer:'Engineer', not_yet_valid:'Not yet valid', obsolete:'Closed: situation changed'};
-const terminal = new Set(['approved', 'consumed', 'engineer', 'obsolete']);
+  consumed:'Consumed', engineer:'Engineer', not_yet_valid:'Not yet valid', obsolete:'Closed: situation changed',
+  dispatching:'Dispatching', verifying:'Verifying', recovered:'Recovered', blocked:'Blocked',
+  escalated:'Escalated', rejected:'Rejected'};
+const executing = new Set(['dispatching', 'verifying']);
+const terminal = new Set(['approved', 'consumed', 'engineer', 'obsolete', 'recovered', 'blocked', 'escalated', 'rejected']);
 const waitsForDecision = proposal => proposal?.proposal_version === 'runbook-proposal/v2';
 const secondsUntil = (deadline, now) => Math.max(0, Math.ceil((deadline - now) / 1000));
 const timestamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -18,9 +23,10 @@ function validate(body, incidentId) {
     const proposal = row?.proposal;
     const waiting = waitsForDecision(proposal) && proposal.approval_policy === 'pending-until-decision/v1' &&
       !('expires_at' in proposal);
+    const allowedStatuses = proposal?.executor_runbook === memoryRunbook ? memoryStatuses : baseStatuses;
     if ((proposal?.proposal_version !== 'runbook-proposal/v1' && !waiting) ||
         !/^[a-f0-9]{64}$/.test(proposal.proposal_id) || identifiers.has(proposal.proposal_id) ||
-        !/^[a-f0-9]{64}$/.test(row.proposal_sha256) || !statuses.has(row.status) ||
+        !/^[a-f0-9]{64}$/.test(row.proposal_sha256) || !allowedStatuses.has(row.status) ||
         typeof proposal.incident_id !== 'string' || !proposal.incident_id ||
         (incidentId !== undefined && proposal.incident_id !== incidentId) ||
         typeof proposal.runbook_id !== 'string' || !proposal.runbook_id ||
@@ -61,7 +67,7 @@ function timing(row, rca, now) {
   const expiry = timestamp(proposal.expires_at);
   const ttl = secondsUntil(expiry, now);
   let status = row.status;
-  if (!terminal.has(status) && now >= expiry) status = 'expired';
+  if (!terminal.has(status) && !executing.has(status) && now >= expiry) status = 'expired';
   else if (status === 'pending' && row.current_revision !== proposal.incident_revision) status = 'stale';
   const futureRca = Number.isFinite(rca) && rca > now;
   const deadline = Number.isFinite(rca) ? Math.min(expiry, rca + 900000) : NaN;
@@ -280,7 +286,9 @@ export function mount(root, ctx) {
     entry.card.dataset.status = state.status;
     entry.card.dataset.new = String(entry.isNew);
     entry.title.textContent = `${proposal.incident_id} · ${proposal.runbook_id}`;
-    const badgeStatus = state.status === 'approved' ? 'good' : state.status === 'not_yet_valid' || state.status === 'engineer' ? 'warning' :
+    const badgeStatus = state.status === 'approved' || state.status === 'recovered' ? 'good' :
+      state.status === 'not_yet_valid' || state.status === 'engineer' || state.status === 'dispatching' || state.status === 'verifying' ? 'warning' :
+      state.status === 'blocked' || state.status === 'escalated' || state.status === 'rejected' ? 'serious' :
       urgency === 'unknown' ? 'neutral' : urgency;
     const badgeLabel = `${labels[state.status]}${state.status === 'pending' && urgency === 'critical' ? ' · Urgent' :
       state.status === 'pending' && urgency === 'serious' ? ' · Ending soon' : ''}`;
@@ -290,6 +298,7 @@ export function mount(root, ctx) {
       `First seen ${displayTime(entry.firstSeen)} (this watch session)`;
     const countdownText = state.status === 'obsolete' ? 'Closed: the situation changed before a decision' :
       terminal.has(state.status) ? 'Decision recorded' :
+      executing.has(state.status) ? 'Execution in progress' :
       waiting && state.status === 'pending' ? `Waiting for approval since ${displayTime(timestamp(proposal.created_at))}` :
       state.status === 'expired' ? 'Expired · 0s remaining' : state.status === 'stale' ? 'Stale · review blocked' :
       state.status === 'not_yet_valid' ? 'Not yet valid · waiting for server confirmation' :
@@ -310,7 +319,7 @@ export function mount(root, ctx) {
       `RCA time: ${displayTime(entry.rca)} · freshness limit ${displayTime(entry.rca + 900000)} (900s)` :
       'The RCA clock is unavailable. The proposal TTL alone does not establish the usable approval window.';
     let reason = '';
-    if (!terminal.has(state.status) && row.current_revision !== proposal.incident_revision) {
+    if (!terminal.has(state.status) && !executing.has(state.status) && row.current_revision !== proposal.incident_revision) {
       reason = `Incident revision advanced from ${proposal.incident_revision} to ${row.current_revision}. ` +
         'This proposal targets the older revision and cannot be approved. Reload the current incident and review a new proposal.';
     } else if (state.status === 'stale') {
@@ -319,11 +328,23 @@ export function mount(root, ctx) {
       reason = 'The proposal TTL has ended. Wait for a new proposal and review the current incident.';
     } else if (state.status === 'not_yet_valid' || now < timestamp(proposal.created_at)) {
       reason = 'The proposal is not yet valid. Check the local clock and wait for the next server update.';
-    } else if (state.futureRca) {
+    } else if (!terminal.has(state.status) && !executing.has(state.status) && state.futureRca) {
       reason = 'The RCA timestamp is ahead of the local clock. Check clock synchronization before reviewing.';
-    } else if (!terminal.has(state.status) && state.remaining === 0) {
+    } else if (!terminal.has(state.status) && !executing.has(state.status) && state.remaining === 0) {
       reason = `RCA evidence reached its 900-second freshness limit even though the proposal TTL may remain. ` +
         `Server status: ${labels[row.status]}. Refresh the incident and obtain fresh evidence before reviewing.`;
+    } else if (state.status === 'dispatching') {
+      reason = 'Execution is dispatching. Check action history for progress.';
+    } else if (state.status === 'verifying') {
+      reason = 'Execution is verifying recovery. Check action history for progress.';
+    } else if (state.status === 'recovered') {
+      reason = 'Execution completed and recovery was verified.';
+    } else if (state.status === 'blocked') {
+      reason = 'Execution was blocked by a safeguard. Review the controller outcome.';
+    } else if (state.status === 'escalated') {
+      reason = 'Execution escalated for engineer review. See the outcome for details.';
+    } else if (state.status === 'rejected') {
+      reason = 'Rejected by the operator; execution was skipped.';
     } else if (state.status === 'engineer') {
       reason = row.approval?.decision === 'reject' ? 'Rejected by the operator; engineer review is required.' :
         'The controller escalated this proposal; engineer review is required.';
@@ -348,25 +369,26 @@ export function mount(root, ctx) {
   }
 
   function updateLayout(now) {
-    let pending = 0, blocked = 0, archived = 0;
+    let pending = 0, running = 0, blocked = 0, archived = 0;
     for (const entry of cards.values()) {
       const state = timing(entry.row,entry.rca,now);
       const historical = terminal.has(state.status) || state.status === 'expired';
       if (state.status === 'pending') pending++;
+      else if (executing.has(state.status)) running++;
       else if (!historical) blocked++;
       if (historical) archived++;
       const target = historical ? historyList : list;
       if (entry.card.parentNode !== target) target.append(entry.card);
     }
-    list.hidden = pending + blocked === 0;
+    list.hidden = pending + running + blocked === 0;
     history.hidden = archived === 0;
     historyToggle.textContent = `Proposal history (${archived})`;
-    panel.dataset.compact = String(pending + blocked === 0);
+    panel.dataset.compact = String(pending + running + blocked === 0);
     humanDecision.hidden = pending + blocked === 0;
     if (healthy) {
-      setStatus(connection,pending ? `${pending} pending review` : blocked ? `${blocked} review blocked` :
-        coverage.hidden ? 'No pending proposals' : 'No pending in loaded proposals',pending ? 'warning' : blocked ? 'serious' : 'neutral',
-        pending || blocked ? '!' : '—');
+      setStatus(connection,pending ? `${pending} pending review` : running ? `${running} executing` : blocked ? `${blocked} review blocked` :
+        coverage.hidden ? 'No pending proposals' : 'No pending in loaded proposals',pending || running ? 'warning' : blocked ? 'serious' : 'neutral',
+        pending || running || blocked ? '!' : '—');
     }
   }
 

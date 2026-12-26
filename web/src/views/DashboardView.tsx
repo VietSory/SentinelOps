@@ -78,16 +78,22 @@ export function DashboardView({
   // Live alerts are the recorded trigger signals behind each incident; unknown until every context loads.
   const alerts24h = recent24h.reduce((sum, inc) => sum + (inc.alertCount ?? Number.NaN), 0);
 
-  const highestLatency = services.length ? Math.max(...services.map((s) => s.p95LatencyMs)) : NaN;
+  const finiteLatencies = services.map((s) => s.p95LatencyMs).filter(Number.isFinite);
+  const highestLatency = finiteLatencies.length ? Math.max(...finiteLatencies) : NaN;
+  const allLatenciesKnown = services.length > 0 && finiteLatencies.length === services.length;
   const avgErrorRate =
     services.reduce((acc, s) => acc + s.errorRatePct, 0) / Math.max(1, services.length);
   const avgSloHealth =
     services.reduce((acc, s) => acc + s.sloSuccessPct, 0) / Math.max(1, services.length);
+  const hasErrorBreach = services.some((s) => Number.isFinite(s.errorRatePct) && s.errorRatePct > 5);
 
   const focusServices = Array.from(
     new Set(highOrCriticalOpen.map((i) => i.primaryService)),
   );
   const telemetryKnown=services.length>0&&services.every(s=>Number.isFinite(s.p95LatencyMs)&&Number.isFinite(s.errorRatePct));
+  const breachedServices = services
+    .filter((s) => (Number.isFinite(s.p95LatencyMs) && s.p95LatencyMs > 750) || (Number.isFinite(s.errorRatePct) && s.errorRatePct > 5))
+    .map((s) => s.name);
   const systemHealthy = highOrCriticalOpen.length === 0 && (!live||(telemetryKnown&&services.every(s=>s.p95LatencyMs<=750&&s.errorRatePct<=5)));
 
   return (
@@ -110,7 +116,9 @@ export function DashboardView({
                   dot
                   pulse={criticalOpen.length > 0}
                 >
-                  {live&&!telemetryKnown?(isEn?'Telemetry incomplete':'Telemetry chưa đủ'):(isEn ? 'Needs Immediate Attention' : 'Cần chú ý ngay')}
+                  {live && !telemetryKnown && breachedServices.length === 0
+                    ? (isEn ? 'Telemetry incomplete' : 'Telemetry chưa đủ')
+                    : (isEn ? 'Needs Immediate Attention' : 'Cần chú ý ngay')}
                 </Badge>
               )}
             </div>
@@ -120,9 +128,21 @@ export function DashboardView({
                 ? isEn
                   ? 'All core services are operating normally with no high-severity incidents.'
                   : 'Toàn bộ hệ thống đang vận hành ổn định, không còn sự cố mức cao.'
-                : isEn
-                  ? `${highOrCriticalOpen.length} high-priority incidents active across ${focusServices.join(' & ')}.`
-                  : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao, tập trung ở ${focusServices.join(' và ')}.`}
+                : highOrCriticalOpen.length > 0
+                  ? isEn
+                    ? `${highOrCriticalOpen.length} high-priority incidents active across ${focusServices.join(' & ')}.`
+                    : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao, tập trung ở ${focusServices.join(' và ')}.`
+                  : breachedServices.length > 0 && live && !telemetryKnown
+                    ? isEn
+                      ? `Core service metrics exceed SLO thresholds (${breachedServices.join(' & ')}); telemetry is incomplete for other services.`
+                      : `Chỉ số service vượt ngưỡng SLO (${breachedServices.join(' và ')}); telemetry chưa đủ ở service khác.`
+                    : live && !telemetryKnown
+                      ? isEn
+                        ? 'Telemetry is unavailable or incomplete for one or more core services.'
+                        : 'Telemetry chưa đủ hoặc không đọc được ở một hoặc nhiều service chính.'
+                      : isEn
+                        ? `Core service metrics exceed SLO thresholds (${breachedServices.join(' & ')}) with no open high-severity incident.`
+                        : `Chỉ số service vượt ngưỡng SLO (${breachedServices.join(' và ')}) dù chưa có sự cố mức cao đang mở.`}
             </h2>
 
             <p className="text-sm leading-relaxed text-slate-600">
@@ -257,25 +277,35 @@ export function DashboardView({
             <span
               className={cn(
                 'text-3xl font-bold',
-                highestLatency > 750 ? 'text-orange-600' : 'text-slate-900',
+                !Number.isFinite(highestLatency)
+                  ? 'text-slate-500'
+                  : highestLatency > 750
+                    ? 'text-orange-600'
+                    : 'text-slate-900',
               )}
             >
               {formatNumber(highestLatency, 0, locale)}
             </span>
-            <span className="text-xs font-medium text-slate-500">ms</span>
+            {Number.isFinite(highestLatency) && (
+              <span className="text-xs font-medium text-slate-500">ms</span>
+            )}
           </div>
           <p className="mt-2 text-xs text-slate-600 tabular-nums">
             {isEn ? 'SLO limit: ' : 'Ngưỡng SLO: '}
             <strong>750 ms</strong> ·{' '}
-            <span className={highestLatency > 750 ? 'text-orange-700 font-semibold' : 'text-emerald-700'}>
-              {!Number.isFinite(highestLatency)?(isEn?'Unknown':'Chưa rõ'):highestLatency > 750
-                ? isEn ? 'Breached' : 'Vượt ngưỡng'
-                : isEn ? 'Healthy' : 'Trong ngưỡng'}
+            <span className={!Number.isFinite(highestLatency) ? 'text-slate-500 font-semibold' : highestLatency > 750 ? 'text-orange-700 font-semibold' : !allLatenciesKnown ? 'text-amber-700 font-semibold' : 'text-emerald-700'}>
+              {!Number.isFinite(highestLatency)
+                ? (isEn ? 'Unknown' : 'Chưa rõ')
+                : highestLatency > 750
+                  ? (isEn ? 'Breached' : 'Vượt ngưỡng')
+                  : !allLatenciesKnown
+                    ? (isEn ? 'Incomplete data' : 'Dữ liệu chưa đủ')
+                    : (isEn ? 'Healthy' : 'Trong ngưỡng')}
             </span>
           </p>
         </Card>
 
-        <Card interactive accent={avgErrorRate > 5 ? 'red' : 'none'} className="p-4">
+        <Card interactive accent={avgErrorRate > 5 || hasErrorBreach ? 'red' : 'none'} className="p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
             {live?'Error Rate & Success (service average)':'Error Rate & SLO Health'}
           </p>
@@ -283,13 +313,17 @@ export function DashboardView({
             <span
               className={cn(
                 'text-3xl font-bold',
-                avgErrorRate > 5 ? 'text-red-600' : 'text-emerald-700',
+                !Number.isFinite(avgErrorRate)
+                  ? 'text-slate-500'
+                  : avgErrorRate > 5
+                    ? 'text-red-600'
+                    : 'text-emerald-700',
               )}
             >
-              {formatNumber(avgErrorRate, 1, locale)}%
+              {Number.isFinite(avgErrorRate) ? `${formatNumber(avgErrorRate, 1, locale)}%` : '—'}
             </span>
             <span className="text-xs font-medium text-slate-500">
-              SLO {formatNumber(avgSloHealth, 1, locale)}%
+              SLO {Number.isFinite(avgSloHealth) ? `${formatNumber(avgSloHealth, 1, locale)}%` : '—'}
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-500 tabular-nums">
@@ -303,7 +337,14 @@ export function DashboardView({
             Remediation Success
           </p>
           <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-3xl font-bold text-emerald-700">{formatNumber(remediationSuccessRate,0,locale)}%</span>
+            <span
+              className={cn(
+                'text-3xl font-bold',
+                Number.isFinite(remediationSuccessRate) ? 'text-emerald-700' : 'text-slate-500',
+              )}
+            >
+              {Number.isFinite(remediationSuccessRate) ? `${formatNumber(remediationSuccessRate, 0, locale)}%` : '—'}
+            </span>
             <span className="text-xs font-medium text-slate-500">
               ({executionSummary.successful}/{executionSummary.completed})
             </span>
@@ -436,7 +477,7 @@ export function DashboardView({
                       <span className="font-bold text-slate-900 break-words">{svc.name}</span>
                       <span className="min-w-0 break-all font-mono text-[11px] text-slate-400">{svc.version}</span>
                     </div>
-                    <Badge tone={isCritical ? 'critical' : isDegraded ? 'high' : 'success'} dot>
+                    <Badge tone={isCritical ? 'critical' : isDegraded ? 'high' : svc.status === 'unknown' ? 'neutral' : 'success'} dot>
                       {svc.statusLabelVi}
                     </Badge>
                   </div>
@@ -447,12 +488,14 @@ export function DashboardView({
                       <strong
                         className={cn(
                           'text-sm break-words',
-                          svc.p95LatencyMs > svc.sloLatencyTargetMs
-                            ? 'text-orange-700'
-                            : 'text-slate-900',
+                          !Number.isFinite(svc.p95LatencyMs)
+                            ? 'text-slate-500'
+                            : svc.p95LatencyMs > svc.sloLatencyTargetMs
+                              ? 'text-orange-700'
+                              : 'text-slate-900',
                         )}
                       >
-                        {formatNumber(svc.p95LatencyMs, 0, locale)} ms
+                        {Number.isFinite(svc.p95LatencyMs) ? `${formatNumber(svc.p95LatencyMs, 0, locale)} ms` : '—'}
                       </strong>
                     </div>
                     <div className="min-w-0 rounded-lg bg-white/90 border border-slate-200/70 px-2.5 py-1.5">
@@ -460,20 +503,22 @@ export function DashboardView({
                       <strong
                         className={cn(
                           'text-sm break-words',
-                          svc.errorRatePct >= 5
-                            ? 'text-red-700'
-                            : svc.errorRatePct > 0.5
-                              ? 'text-orange-700'
-                              : 'text-emerald-700',
+                          !Number.isFinite(svc.errorRatePct)
+                            ? 'text-slate-500'
+                            : svc.errorRatePct >= 5
+                              ? 'text-red-700'
+                              : svc.errorRatePct > 0.5
+                                ? 'text-orange-700'
+                                : 'text-emerald-700',
                         )}
                       >
-                        {formatNumber(svc.errorRatePct, 1, locale)}%
+                        {Number.isFinite(svc.errorRatePct) ? `${formatNumber(svc.errorRatePct, 1, locale)}%` : '—'}
                       </strong>
                     </div>
                     <div className="min-w-0 rounded-lg bg-white/90 border border-slate-200/70 px-2.5 py-1.5">
                       <span className="block text-[11px] text-slate-500">SLO Success</span>
-                      <strong className="text-sm text-slate-900 break-words">
-                        {formatNumber(svc.sloSuccessPct, 1, locale)}%
+                      <strong className={cn('text-sm break-words', Number.isFinite(svc.sloSuccessPct) ? 'text-slate-900' : 'text-slate-500')}>
+                        {Number.isFinite(svc.sloSuccessPct) ? `${formatNumber(svc.sloSuccessPct, 1, locale)}%` : '—'}
                       </strong>
                     </div>
                   </div>

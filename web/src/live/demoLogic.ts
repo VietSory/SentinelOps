@@ -73,6 +73,21 @@ export function remediationSummary(rows: {status: string; executionOutcome?: str
 
 const MAX_LEAD_SECONDS = 30 * 60;
 
+/** Earliest valid 'Verified SLO onset ' evidence with a service; prefers preferredService when present. */
+export function verifiedSloOnset(evidence: Row[] | null | undefined, preferredService?: string | null):
+  {service: string; observedAt: string} | null {
+  if (!Array.isArray(evidence)) return null;
+  const entries = evidence
+    .filter((e: Row) => e?.type === 'timeline' && typeof e.fact === 'string' && e.fact.startsWith('Verified SLO onset ')
+      && typeof e.observed_at === 'string' && Number.isFinite(ms(e.observed_at))
+      && typeof e.service === 'string' && e.service.trim().length > 0)
+    .map((e: Row) => ({service: e.service.trim(), observedAt: e.observed_at, time: ms(e.observed_at)}))
+    .sort((a, b) => a.time - b.time || a.service.localeCompare(b.service));
+  const match = preferredService ? entries.find(e => e.service === preferredService) : undefined;
+  const chosen = match ?? entries[0];
+  return chosen ? {service: chosen.service, observedAt: chosen.observedAt} : null;
+}
+
 /** Seconds between the last warning start before onset and the onset (within 30 minutes), else null. */
 export function warningLead(episodes: string[], firstOnsetAt: string | null) {
   const onset = ms(firstOnsetAt);

@@ -17,7 +17,7 @@ import { INCIDENTS_PER_PAGE, Pagination } from '@/components/ui/pagination';
 import { cn, formatDateTime } from '@/lib/utils';
 import { useLocale } from '@/i18n/LocaleContext';
 import type { RemediationProposal, RemediationStatus } from '@/types/sentinelops';
-import { scoreValue } from '@/live/demoLogic';
+import { remediationSummary, scoreValue } from '@/live/demoLogic';
 
 export interface RemediationViewProps {
   live?: boolean;
@@ -94,9 +94,9 @@ export function RemediationView({
     return remediations.filter((r) => {
       if (statusFilter === 'all') return true;
       if (statusFilter === 'pending') return r.status === 'pending';
-      if (statusFilter === 'active') return r.status === 'approved' || r.status === 'running';
-      if (statusFilter === 'success') return r.status === 'success';
-      if (statusFilter === 'failed') return r.status === 'failed' || r.status === 'rejected';
+      if (statusFilter === 'active') return ['approved', 'running', 'dispatching', 'verifying', 'consumed'].includes(r.status);
+      if (statusFilter === 'success') return r.status === 'success' || r.status === 'recovered';
+      if (statusFilter === 'failed') return ['failed', 'engineer', 'blocked', 'escalated', 'rejected'].includes(r.status);
       return true;
     });
   }, [remediations, statusFilter]);
@@ -111,9 +111,10 @@ export function RemediationView({
     return filteredHistory.slice(start, start + INCIDENTS_PER_PAGE);
   }, [filteredHistory, safeHistoryPage]);
 
+  const executionSummary = remediationSummary(remediations);
   const pendingCount = remediations.filter((r) => r.status === 'pending').length;
-  const successCount = remediations.filter((r) => r.status === 'success').length;
-  const failedCount = remediations.filter((r) => r.status === 'failed' || r.status === 'engineer').length;
+  const successCount = executionSummary.successful;
+  const failedCount = executionSummary.completed - executionSummary.successful;
 
   const handleConfirm = () => {
     if (!activeProposal || !confirmMode) return;
@@ -170,19 +171,27 @@ export function RemediationView({
           </p>
           <p className="mt-1.5 text-3xl font-bold tabular-nums text-emerald-700">{successCount}</p>
           <p className="mt-1 text-xs text-slate-500">
-            {isEn ? 'SLO restored: Latency < 750 ms, Error Rate < 5%' : 'Đạt chuẩn SLO Latency < 750 ms và Error Rate < 5%'}
+            {live
+              ? (isEn ? 'Completed execution attempts verified recovery' : 'Lần thực thi đã hoàn tất và được xác minh hồi phục')
+              : (isEn ? 'SLO restored: Latency < 750 ms, Error Rate < 5%' : 'Đạt chuẩn SLO Latency < 750 ms và Error Rate < 5%')}
           </p>
         </Card>
 
         <Card accent={failedCount > 0 ? 'red' : 'none'} className="p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            {isEn ? 'Verification Failed / Escalated' : 'Verify thất bại / Chuyển kỹ sư'}
+            {live
+              ? (isEn ? 'Execution Failed' : 'Thực thi thất bại')
+              : (isEn ? 'Verification Failed / Escalated' : 'Verify thất bại / Chuyển kỹ sư')}
           </p>
           <p className="mt-1.5 text-3xl font-bold tabular-nums text-red-700">{failedCount}</p>
           <p className="mt-1 text-xs text-slate-500">
-            {isEn
-              ? 'Halted automatically when post-check verification fails'
-              : 'Tự động dừng an toàn khi kiểm chứng hậu khắc phục không đạt'}
+            {live
+              ? (isEn
+                ? 'Dispatched execution attempts that failed or escalated'
+                : 'Lần thực thi đã gửi nhưng thất bại hoặc chuyển kỹ sư')
+              : (isEn
+                ? 'Halted automatically when post-check verification fails'
+                : 'Tự động dừng an toàn khi kiểm chứng hậu khắc phục không đạt')}
           </p>
         </Card>
       </div>
@@ -229,9 +238,13 @@ export function RemediationView({
             </div>
 
             <div className="space-y-2.5">
-              {pagedHistory.map((item) => {
+              {pagedHistory.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+                  {isEn ? 'No proposals match this filter.' : 'Không có đề xuất nào khớp bộ lọc này.'}
+                </p>
+              ) : pagedHistory.map((item) => {
                 const selected = activeProposal?.id === item.id;
-                const isFailed = item.status === 'failed';
+                const isFailed = ['failed', 'engineer', 'blocked', 'escalated'].includes(item.status);
                 return (
                   <button
                     key={item.id}
@@ -491,7 +504,9 @@ export function RemediationView({
                 </div>
                 {activeProposal.status === 'success' && (
                   <Badge tone="success" dot>
-                    {isEn ? 'SLO Verified · Healthy' : 'SLO Verified · An toàn'}
+                    {live
+                      ? (isEn ? 'Recovery verified' : 'Đã xác minh hồi phục')
+                      : (isEn ? 'SLO Verified · Healthy' : 'SLO Verified · An toàn')}
                   </Badge>
                 )}
                 {activeProposal.status === 'failed' && (
@@ -501,24 +516,37 @@ export function RemediationView({
                 )}
               </CardHeader>
               <CardContent className="space-y-4">
-                {activeProposal.verificationSummaryVi && (
+                {activeProposal.verificationSummaryVi && (() => {
+                  const isSuccess = activeProposal.status === 'success' || activeProposal.status === 'recovered';
+                  const isFailure = ['failed', 'engineer', 'blocked', 'escalated'].includes(activeProposal.status);
+                  return (
                   <div
                     className={cn(
                       'rounded-xl border p-3.5 text-sm flex items-start gap-2.5',
-                      activeProposal.status === 'failed'
+                      isFailure
                         ? 'border-red-200 bg-red-50/70 text-red-900'
-                        : 'border-emerald-200 bg-emerald-50/60 text-emerald-950',
+                        : isSuccess
+                          ? 'border-emerald-200 bg-emerald-50/60 text-emerald-950'
+                          : 'border-slate-200 bg-slate-50 text-slate-700',
                     )}
                   >
-                    {activeProposal.status === 'failed' ? (
+                    {isFailure ? (
                       <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-                    ) : (
+                    ) : isSuccess ? (
                       <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <Clock className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" />
                     )}
                     <span className="min-w-0 break-words [overflow-wrap:anywhere]">{activeProposal.verificationSummaryVi}</span>
                   </div>
-                )}
+                  );
+                })()}
 
+                {activeProposal.verificationChecks.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-600">
+                    {isEn ? 'No post-remediation SLO verification recorded yet.' : 'Chưa có kết quả xác minh SLO sau khắc phục.'}
+                  </p>
+                ) : (
                 <div
                   tabIndex={0}
                   role="region"
@@ -562,6 +590,7 @@ export function RemediationView({
                     </tbody>
                   </table>
                 </div>
+                )}
               </CardContent>
             </Card>
           </motion.div>

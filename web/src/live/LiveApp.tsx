@@ -2,7 +2,7 @@ import * as React from 'react';
 import {LogIn,LogOut} from 'lucide-react';
 import App from '@/App';
 import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
-import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,warningLead,type RiskCard} from './demoLogic';
+import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,verifiedSloOnset,warningLead,type RiskCard} from './demoLogic';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -19,6 +19,7 @@ const CONTEXT_HYDRATE_CONCURRENCY = 6;
 type Row = Record<string, any>;
 type MemoryReview = (row: Row) => Row | null;
 type ExplanationSession = {controller:AbortController; seen:Set<string>; requested:Set<string>; hasFeed:boolean};
+type HydrationSession = {controller:AbortController; inFlight:Set<string>};
 const initial = {session:false, rows:[], filters:{state:'',service:''}};
 const stamp = formatVietnamStamp;
 const text = (v: any) => v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -65,12 +66,16 @@ export function RiskBanner({cards,isEn,loading=false,unavailable=false}:{cards:R
     </div>;})}</div>;
 }
 
-function WarningLead({lead,steps,isEn}:{lead:number|null,steps:{key:string,at:string,secondsFromPrevious:number|null}[],isEn:boolean}) {
+export function WarningLead({lead,steps,service,isEn}:{lead:number|null,steps:{key:string,at:string,secondsFromPrevious:number|null}[],service?:string|null,isEn:boolean}) {
   if(lead===null&&steps.length<2)return null;
-  const names:Record<string,[string,string]>={warning:['Cảnh báo sớm','Early warning'],breach:['Vi phạm SLO','SLO breach'],incident:['Mở sự cố','Incident opened'],approved:['Người trực duyệt','On-call approved'],recovered:['Đã hồi phục','Recovered']};
+  const breachLabel=service?(isEn?`${service} SLO breach`:`Vi phạm SLO (${service})`):(isEn?'SLO breach':'Vi phạm SLO');
+  const names:Record<string,[string,string]>={warning:['Cảnh báo sớm','Early warning'],breach:[breachLabel,breachLabel],incident:['Mở sự cố','Incident opened'],approved:['Người trực duyệt','On-call approved'],recovered:['Đã hồi phục','Recovered']};
   const gap=(s:number)=>`${Math.floor(s/60)}m ${String(s%60).padStart(2,'0')}s`;
+  const headline=lead!==null&&(service
+    ?(isEn?`Warned ${gap(lead)} before the ${service} SLO breach.`:`Đã cảnh báo trước ${gap(lead)} so với lúc ${service} vi phạm SLO.`)
+    :(isEn?`Warned ${gap(lead)} before the SLO breach.`:`Đã cảnh báo trước ${gap(lead)} so với lúc vi phạm SLO.`));
   return <div role="status" data-testid="warning-lead" className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 break-words">
-    {lead!==null&&<p className="font-semibold">{isEn?`Warned ${gap(lead)} before the SLO breach.`:`Đã cảnh báo trước ${gap(lead)} so với lúc vi phạm SLO.`}</p>}
+    {headline&&<p className="font-semibold">{headline}</p>}
     {steps.length>1&&<ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">{steps.map(step=><li key={step.key}>{names[step.key]?.[isEn?1:0]??step.key} · {formatVietnamStamp(step.at)}{step.secondsFromPrevious!==null?` (+${gap(step.secondsFromPrevious)})`:''}</li>)}</ol>}
   </div>;
 }
@@ -116,7 +121,7 @@ export function Proposal({row,state,engine,now,isEn,memoryReview,memoryRecoveryR
     {!state.canApprove&&<Notice>{isEn?'Read-only session: remediation.approve permission is required.':'Phiên chỉ đọc: cần quyền remediation.approve để quyết định.'}</Notice>}
     {row.approval&&<Raw value={row.approval}/>}
     {row.memory_action&&<Notice error={['blocked','escalated'].includes(row.memory_action.phase)}>{isEn?'Recovery: ':'Hồi phục: '}{row.memory_action.phase} · {row.memory_action.reason}</Notice>}
-    {row.outcome&&!row.memory_action&&row.outcome.phase!=='obsolete'&&<Notice error>{row.outcome.phase}: {row.outcome.reason}</Notice>}
+    {row.outcome&&!row.memory_action&&row.outcome.phase!=='obsolete'&&<Notice error={row.outcome.phase!=='recovered'}>{row.outcome.phase}: {row.outcome.reason}</Notice>}
     <p className="text-xs text-slate-500">{isMemory?
       (isEn?'Approve uses the normal OOM evidence policy, including freshness checks. Manual memory recovery is a separate choice and does not establish OOM cause or fresh failed-pod evidence.':'Duyệt dùng policy OOM thông thường, gồm kiểm tra tuổi bằng chứng. Khôi phục RAM thủ công là lựa chọn riêng, không xác lập nguyên nhân OOM hoặc bằng chứng Pod gặp lỗi mới.'):
       (isEn?'Approval records a human decision. The controller still checks evidence freshness, target, quarantine and recovery telemetry.':'Duyệt ghi nhận quyết định của người trực. Controller tiếp tục kiểm tra tuổi bằng chứng, target, quarantine và telemetry hồi phục.')}</p>
@@ -142,8 +147,7 @@ export default function LiveApp() {
   const [contexts,setContexts]=React.useState<Record<string,Row>>({});
   const contextsRef=React.useRef<Record<string,Row>>({});
   contextsRef.current=contexts;
-  const hydratedContextsRef=React.useRef<Set<string>>(new Set());
-  const hydrationControllerRef=React.useRef<AbortController|null>(null);
+  const hydrationSessionRef=React.useRef<HydrationSession|null>(null);
   const [explanations,setExplanations]=React.useState<Record<string,ExplanationLoad>>({});
   const explanationSession=React.useRef<ExplanationSession|null>(null);
   const [overview,setOverview]=React.useState<Row|null>(null),[telemetryError,setTelemetryError]=React.useState('');
@@ -163,11 +167,12 @@ export default function LiveApp() {
   const tr=(vi:string,en:string)=>isEn?en:vi;
   const disconnect=React.useCallback(()=>{
     activeDrainRef.current?.abort();activeDrainRef.current=null;
-    hydrationControllerRef.current?.abort();hydrationControllerRef.current=null;
-    hydratedContextsRef.current.clear();
+    hydrationSessionRef.current?.controller.abort();hydrationSessionRef.current=null;
+    contextsRef.current={};
     lastDrainedRowsRef.current=null;
     client.current=null; login.current?.clear();engine.current?.disconnect();
     setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
+    setContexts({});setEpisodes(null);
     setAllProposals(null);setLinkedIncidentId(null);
     actionFeedRef.current={};setProposalActions([]);
   },[]);
@@ -383,47 +388,59 @@ export default function LiveApp() {
   // scores and suspected services instead of falling back to abstained/unconcluded placeholders.
   React.useEffect(()=>{
     if(!state.session){
-      hydrationControllerRef.current?.abort();
-      hydrationControllerRef.current=null;
-      hydratedContextsRef.current.clear();
+      hydrationSessionRef.current?.controller.abort();
+      hydrationSessionRef.current=null;
       return;
     }
-    const controller=new AbortController();
-    hydrationControllerRef.current=controller;
+    const session={controller:new AbortController(),inFlight:new Set<string>()};
+    hydrationSessionRef.current=session;
     return()=>{
-      controller.abort();
-      if(hydrationControllerRef.current===controller) hydrationControllerRef.current=null;
-      hydratedContextsRef.current.clear();
+      session.controller.abort();
+      if(hydrationSessionRef.current===session) hydrationSessionRef.current=null;
     };
   },[state.session]);
 
   React.useEffect(()=>{
     const activeClient=client.current;
-    const controller=hydrationControllerRef.current;
-    if(!state.session || !activeClient || !controller || !loadedRows.length) return;
-    const pending=contextsToHydrate(loadedRows,contextsRef.current,hydratedContextsRef.current,CONTEXT_HYDRATE_LIMIT);
+    const session=hydrationSessionRef.current;
+    if(!state.session || !activeClient || !session || !loadedRows.length) return;
+    const pending=contextsToHydrate(loadedRows,contextsRef.current,session.inFlight,CONTEXT_HYDRATE_LIMIT);
     if(!pending.length) return;
-    pending.forEach(row=>hydratedContextsRef.current.add(explanationKey(row.incident_id,row.revision)));
-    const signal=controller.signal;
+    const pendingKeys=pending.map(row=>explanationKey(row.incident_id,row.revision));
+    pendingKeys.forEach(key=>session.inFlight.add(key));
+    const {controller:{signal},inFlight}=session;
+    const isCurrent=()=>!signal.aborted && hydrationSessionRef.current===session && activeClient===client.current;
     let cursorIndex=0;
     const worker=async()=>{
-      while(!signal.aborted && activeClient===client.current){
-        const row=pending[cursorIndex++];
+      while(isCurrent()){
+        const index=cursorIndex++;
+        const row=pending[index];
         if(!row) return;
-        const key=explanationKey(row.incident_id,row.revision);
+        const key=pendingKeys[index];
+        let keepBlocked=false;
         try{
           const envelope=await activeClient.context(row.incident_id,row.revision,0,signal);
-          if(signal.aborted || activeClient!==client.current) return;
-          setContexts(old=>old[row.incident_id]?.revision>=envelope.revision?old:{...old,[row.incident_id]:envelope});
+          if(!isCurrent()) return;
+          if(envelope?.incident_id && Number.isSafeInteger(envelope.revision) && envelope.revision>=1
+            && !(contextsRef.current[envelope.incident_id]?.revision>=envelope.revision)){
+            contextsRef.current={...contextsRef.current,[envelope.incident_id]:envelope};
+            setContexts(old=>old[envelope.incident_id]?.revision>=envelope.revision?old:{...old,[envelope.incident_id]:envelope});
+          }
         }catch(e:any){
-          if(signal.aborted || e?.name==='AbortError'){hydratedContextsRef.current.delete(key);return;}
-          if(e.status===401 || (e.status===403 && e.code==='insufficient_scope')){disconnect();return;}
+          if(!isCurrent() || e?.name==='AbortError') return;
+          if(e?.status===401 || (e?.status===403 && e?.code==='insufficient_scope')){disconnect();return;}
+          const retryable=e?.status===undefined || e?.status===0 || e?.status===429 || e?.status>=500;
+          if(!retryable) keepBlocked=true;
+        }finally{
+          if(!keepBlocked) inFlight.delete(key);
         }
       }
     };
     const count=Math.min(CONTEXT_HYDRATE_CONCURRENCY,pending.length);
-    for(let i=0;i<count;i++) void worker();
-  },[state.session,loadedRows,disconnect]);
+    void Promise.all(Array.from({length:count},()=>worker())).finally(()=>{
+      for(let i=cursorIndex;i<pendingKeys.length;i++) inFlight.delete(pendingKeys[i]);
+    });
+  },[state.session,loadedRows,feedUpdatedAt,disconnect]);
 
   React.useEffect(()=>{
     if (!state.session) {
@@ -443,7 +460,7 @@ export default function LiveApp() {
     const session=explanationSession.current;
     const key=explanationKey(id,revision);
     const isRecovered=()=>loadedRowsRef.current.find((row:Row)=>row.incident_id===id)?.state==='recovered';
-    if (!activeClient || !session || session.requested.has(key) || isRecovered() || detail?.payload.state==='recovered') return;
+    if (!activeClient || !session || session.requested.has(key) || isRecovered() || detail?.payload?.state==='recovered') return;
 
     const signal=session.controller.signal;
     const current=()=>!signal.aborted && activeClient===client.current && engine.current?.state.session;
@@ -454,7 +471,7 @@ export default function LiveApp() {
       const context=detail??(cached?.revision===revision?cached:await activeClient.context(id,revision,0,signal));
       if (!current()) return;
       setContexts(old=>old[id]?.revision>=context.revision?old:{...old,[id]:context});
-      if (context.payload.state==='recovered' || isRecovered()) {
+      if (context.payload?.state==='recovered' || isRecovered()) {
         session.requested.delete(key);
         setExplanations(previous=>{
           const next={...previous};
@@ -463,7 +480,7 @@ export default function LiveApp() {
         });
         return;
       }
-      const evidenceIds=context.payload.evidence.map((item:Row)=>item.id);
+      const evidenceIds=(context.payload?.evidence||[]).map((item:Row)=>item.id);
       const response=await activeClient.explanation(id,revision,evidenceIds,signal);
       if (!current()) return;
       const aiExplanation=mapExplanation(response);
@@ -548,18 +565,27 @@ export default function LiveApp() {
   },[state.session,disconnect]);
   const detailPayload=state.detail?.payload;
   const leadService=detailPayload?.root_cause_ranking?.[0]?.service as string|undefined;
-  // SLO breach onset of the root service, as recorded in the incident (never the later publish time).
-  const leadOnset=(detailPayload?.service_signals??[]).find((item:Row)=>item?.service===leadService)?.first_anomaly_at as string|undefined;
+  // Verified SLO onset evidence from the incident worker (never detected_at, first_anomaly_at or risk score).
+  const onsetRecord=state.detail?verifiedSloOnset(detailPayload?.evidence,leadService):null;
+  const episodeKey=state.session&&selectedId&&onsetRecord?JSON.stringify([selectedId,onsetRecord.service,onsetRecord.observedAt]):null;
   React.useEffect(()=>{
-    if(!state.session||!leadService||!leadOnset){setEpisodes(null);return;}
-    const onset=Date.parse(leadOnset);if(!Number.isFinite(onset)){setEpisodes(null);return;}
+    if(!state.session||!episodeKey||!onsetRecord){setEpisodes(null);return;}
+    const activeClient=client.current;
+    if(!activeClient){setEpisodes(null);return;}
+    const {service,observedAt}=onsetRecord;
+    const onset=Math.floor(Date.parse(observedAt)/1000);
+    setEpisodes(previous=>previous?.key===episodeKey?previous:null);
     let cancelled=false;const abort=new AbortController();
-    const query=new URLSearchParams({service:leadService,start:String(Math.floor(onset/1000)-1800),end:String(Math.floor(onset/1000))});
-    client.current.get('/v1/observability/risk/episodes?'+query,abort.signal,{timeoutMs:15000})
-      .then((value:Row)=>{if(!cancelled)setEpisodes({key:leadService+leadOnset,values:Array.isArray(value?.episodes)?value.episodes:[]});})
-      .catch(()=>{if(!cancelled)setEpisodes(null);});
+    const query=new URLSearchParams({service,start:String(Math.max(0,onset-1800)),end:String(onset)});
+    activeClient.get('/v1/observability/risk/episodes?'+query,abort.signal,{timeoutMs:15000})
+      .then((value:Row)=>{
+        if(cancelled||abort.signal.aborted||activeClient!==client.current)return;
+        if(value?.service!==undefined&&value.service!==service){setEpisodes(null);return;}
+        setEpisodes({key:episodeKey,values:Array.isArray(value?.episodes)?value.episodes:[]});
+      })
+      .catch(()=>{if(!cancelled&&!abort.signal.aborted&&activeClient===client.current)setEpisodes(null);});
     return()=>{cancelled=true;abort.abort();};
-  },[state.session,leadService,leadOnset]);
+  },[state.session,episodeKey]);
   const loadTraces=React.useCallback(async(recent=false)=>{
     const value=engine.current?.state.detail,active=client.current;if(!value||!active)return;
     const run=++traceRun.current,id=value.incident_id,rev=value.revision;
@@ -612,12 +638,12 @@ export default function LiveApp() {
   const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2><p className="text-sm text-slate-500">{tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={async()=>{try{setLocale(locale);window.location.assign(await login.current.begin(requestedIncidentId));}catch(e:any){setError(e.message);}}}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';setLinkedIncidentId(requestedIncidentId);await engine.current.connect(value,{incidentId:requestedIncidentId});}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a></Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
-  const lead=episodes&&leadOnset?warningLead(episodes.values,leadOnset):null;
+  const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;
   const recoveredAt=(state.proposals??[]).map((r:Row)=>r.final?.phase==='recovered'?r.final.recorded_at:null).find(Boolean)??null;
   const approvedAt=(state.proposals??[]).map((r:Row)=>r.approval?.decision==='approve'?r.approval.approved_at:null).find(Boolean)??null;
-  const steps=state.detail&&lead!==null?incidentTimeline({warning:new Date(Date.parse(leadOnset as string)-lead*1000).toISOString().replace('.000Z','Z'),
-    breach:leadOnset??null,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
-  const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
+  const steps=state.detail&&lead!==null&&onsetRecord?incidentTimeline({warning:new Date(Date.parse(onsetRecord.observedAt)-lead*1000).toISOString().replace('.000Z','Z'),
+    breach:onsetRecord.observedAt,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
+  const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
   return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
     header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,

@@ -469,8 +469,21 @@ function overview(detail) {
     fact('Revision recorded',date(detail.recorded_at)));
   target.append(helpDisclosure('Revision context',grid));
   target.append(section('Root-cause hypotheses',`${payload.root_cause_ranking.length} ranked`));
-  target.append(helpDisclosure('Diagnostic qualification not exposed',node('p',
-    'The ranking shows relative evidence support. This revision omits RCA coverage, margin and a qualified diagnostic decision.')));
+  if (detail.rca_assessment) {
+    const assessment = detail.rca_assessment;
+    const coverageEntries = Object.entries(assessment.coverage || {});
+    const coverageText = coverageEntries.length ?
+      coverageEntries.map(([name,value]) => `${name}: ${score(value)}`).join(' · ') : 'No coverage recorded';
+    target.append(helpDisclosure(
+      assessment.abstained ? 'RCA abstained' : 'RCA qualification recorded',
+      node('p',assessment.abstained ?
+        `Abstained: ${assessment.reasons.join(', ') || 'No reason recorded'}.` :
+        'Qualified ranking recorded; ranking still represents relative evidence support, not a confirmed cause.'),
+      node('p',`Coverage: ${coverageText}`,'subtle')));
+  } else {
+    target.append(helpDisclosure('Diagnostic qualification not exposed',node('p',
+      'The ranking shows relative evidence support. This revision omits RCA coverage, margin and a qualified diagnostic decision.')));
+  }
   if (!payload.root_cause_ranking.length) target.append(node('p','No root-cause hypotheses were recorded.','subtle'));
   payload.root_cause_ranking.forEach((candidate,index) => {
     const card = node('div',null,'hypothesis'), heading = node('div',null,'hypothesis-heading');

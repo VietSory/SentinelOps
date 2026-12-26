@@ -100,7 +100,7 @@ export function ReportsView({
   }, [scopedIncidents]);
 
   const trends = getReportTrends(locale);
-  const trendData = live ? Array.from({length:period==='daily'?7:4},(_,i)=>{const days=period==='daily'?1:7;const end=Date.now()-(period==='daily'?6-i:3-i)*days*86400000;const group=scopedIncidents.filter(r=>Date.parse(r.detectedAt)>end-days*86400000&&Date.parse(r.detectedAt)<=end);return {label:formatDateTime(new Date(end).toISOString(),locale),incidents:group.length,mttd:avg(group.map(r=>r.timingsMin.mttd)),mtti:avg(group.map(r=>r.timingsMin.mtti)),mttrMin:avg(group.map(r=>r.timingsMin.mttr??NaN))};}) : period === 'daily' ? trends.daily : trends.weekly;
+  const trendData = live ? Array.from({length:period==='daily'?7:4},(_,i)=>{const days=period==='daily'?1:7;const end=Date.now()-(period==='daily'?6-i:3-i)*days*86400000;const group=scopedIncidents.filter(r=>{const t=Date.parse(r.detectedAt||r.startedAt);return Number.isFinite(t)&&t>end-days*86400000&&t<=end;});const mttrVal=avg(group.map(r=>r.timingsMin.mttr??NaN));return {label:formatDateTime(new Date(end).toISOString(),locale),incidents:group.length,mttd:avg(group.map(r=>r.timingsMin.mttd)),mtti:avg(group.map(r=>r.timingsMin.mtti)),mttrMin:Number.isFinite(mttrVal)?mttrVal:null};}) : period === 'daily' ? trends.daily : trends.weekly;
   const minUnit = isEn ? 'min' : 'phút';
   const shortMin = isEn ? 'm' : 'p';
 
@@ -169,8 +169,10 @@ export function ReportsView({
             Mean Time to Detect (MTTD)
           </p>
           <p className="mt-2 text-3xl font-bold tabular-nums text-slate-900">
-            {formatNumber(mttd, 1, locale)}{' '}
-            <span className="text-sm font-medium text-slate-500">{minUnit}</span>
+            {formatNumber(mttd, 1, locale)}
+            {Number.isFinite(mttd) && (
+              <> <span className="text-sm font-medium text-slate-500">{minUnit}</span></>
+            )}
           </p>
           <p className="mt-1.5 text-xs text-emerald-700 font-medium">
             {isEn ? 'Automated SLO & ML detection' : 'Phát hiện tự động qua SLO bucket + ML'}
@@ -182,8 +184,10 @@ export function ReportsView({
             Mean Time to Investigate (MTTI)
           </p>
           <p className="mt-2 text-3xl font-bold tabular-nums text-orange-600">
-            {formatNumber(mtti, 1, locale)}{' '}
-            <span className="text-sm font-medium text-slate-500">{minUnit}</span>
+            {formatNumber(mtti, 1, locale)}
+            {Number.isFinite(mtti) && (
+              <> <span className="text-sm font-medium text-slate-500">{minUnit}</span></>
+            )}
           </p>
           <p className="mt-1.5 text-xs text-slate-500">
             {live?(isEn?'Only recorded lifecycle timings are used.':'Chỉ dùng thời gian lifecycle đã ghi nhận.'):(isEn ? '68% faster with automated RCA & Evidence' : 'Rút ngắn 68% nhờ Evidence & RCA tự động')}
@@ -195,8 +199,10 @@ export function ReportsView({
             Mean Time to Resolve (MTTR)
           </p>
           <p className="mt-2 text-3xl font-bold tabular-nums text-slate-900">
-            {formatNumber(mttr, 1, locale)}{' '}
-            <span className="text-sm font-medium text-slate-500">{minUnit}</span>
+            {formatNumber(mttr, 1, locale)}
+            {Number.isFinite(mttr) && (
+              <> <span className="text-sm font-medium text-slate-500">{minUnit}</span></>
+            )}
           </p>
           <p className="mt-1.5 text-xs text-slate-500">
             {isEn
@@ -209,7 +215,9 @@ export function ReportsView({
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
             Remediation Success Rate
           </p>
-          <p className="mt-2 text-3xl font-bold tabular-nums text-emerald-700">{formatNumber(successRate,0,locale)}%</p>
+          <p className={`mt-2 text-3xl font-bold tabular-nums ${Number.isFinite(successRate) ? 'text-emerald-700' : 'text-slate-500'}`}>
+            {Number.isFinite(successRate) ? `${formatNumber(successRate, 0, locale)}%` : '—'}
+          </p>
           <p className="mt-1.5 text-xs text-slate-600 tabular-nums">
             {isEn
               ? `${executionSummary.successful}/${executionSummary.completed} completed execution attempts verified recovery`
@@ -386,10 +394,13 @@ export function ReportsView({
                       data-label="MTTD / MTTI / MTTR"
                       className="px-4 py-3 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap"
                     >
-                      {formatNumber(inc.timingsMin.mttd,1,locale)}{shortMin} · {formatNumber(inc.timingsMin.mtti,1,locale)}{shortMin} ·{' '}
-                      {inc.timingsMin.mttr !== null
-                        ? `${formatNumber(inc.timingsMin.mttr,1,locale)}${shortMin}`
-                        : isEn ? 'Open' : 'Đang mở'}
+                      {Number.isFinite(inc.timingsMin.mttd) ? `${formatNumber(inc.timingsMin.mttd, 1, locale)}${shortMin}` : '—'} ·{' '}
+                      {Number.isFinite(inc.timingsMin.mtti) ? `${formatNumber(inc.timingsMin.mtti, 1, locale)}${shortMin}` : '—'} ·{' '}
+                      {inc.timingsMin.mttr !== null && Number.isFinite(inc.timingsMin.mttr)
+                        ? `${formatNumber(inc.timingsMin.mttr, 1, locale)}${shortMin}`
+                        : inc.status === 'recovered'
+                          ? isEn ? 'Not measured' : 'Chưa đo'
+                          : isEn ? 'Open' : 'Đang mở'}
                     </td>
                     <td
                       data-label={isEn ? 'Started' : 'Thời điểm'}
