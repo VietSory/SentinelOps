@@ -136,3 +136,5 @@ PYTHONPATH=src:. python -m scripts.admin_demo.check_academic --bin-dir /path/to/
 ```
 
 Bộ kiểm tra tự dựng sáu tiến trình với cổng ngẫu nhiên, SQLite và kho telemetry tạm. Bộ kiểm tra đối chiếu trace, bộ đếm, histogram và quy tắc RCA cho sáu ca bình thường, Course 503, Course chậm, mất span Course, Student 503 và gỡ lỗi. Bộ kiểm tra dừng các tiến trình do nó khởi động khi kết thúc. Chạy riêng bài nghiệm thu incident theo cửa sổ SLO để kiểm tra mở và đóng sự cố.
+
+Để kiểm tra việc mở và tự phục hồi sự cố, dùng `python -m scripts.admin_demo.check_investigation --bin-dir "$BIN_DIR"`. Thêm `--slow` để kiểm tra độ trễ khi HTTP vẫn trả 200. Xem [chạy Phase 2](../../docs/delivery/ADMIN_PHASE2.md) để cấu hình `SENTINELOPS_ENABLE_ENDPOINTS`, `SENTINELOPS_ADMIN_JAEGER_URL`, cặp SQLite và quyền truy cập.
