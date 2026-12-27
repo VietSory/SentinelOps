@@ -70,16 +70,39 @@ def _resolve_binary(value: str | None, name: str) -> Path:
     raise SystemExit(f"missing {name} binary; pass --{name} PATH or add {name} to PATH")
 
 
-def _wait_http(url: str, timeout_s: float = 15.0) -> None:
+def _tail_log(log_path: Path | None, max_chars: int = 2000) -> str:
+    if log_path is None or not log_path.is_file():
+        return ""
+    text = log_path.read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    return f"stderr/stdout:\n{text[-max_chars:]}"
+
+
+def _wait_http(
+    url: str,
+    *,
+    proc: subprocess.Popen | None = None,
+    log_path: Path | None = None,
+    name: str = "service",
+    timeout_s: float = 15.0,
+) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            detail = _tail_log(log_path)
+            raise RuntimeError(
+                f"{name} exited early (code {proc.returncode}) before {url} became ready"
+                + (f"\n{detail}" if detail else "")
+            )
         try:
             if httpx.get(url, timeout=1.0, trust_env=False).status_code == 200:
                 return
         except httpx.HTTPError:
             pass
         time.sleep(0.1)
-    raise RuntimeError(f"timed out waiting for {url}")
+    detail = _tail_log(log_path)
+    raise RuntimeError(f"timed out waiting for {url}" + (f"\n{detail}" if detail else ""))
 
 
 def _make_emitter(
@@ -141,6 +164,9 @@ exporters:
   prometheus:
     endpoint: 127.0.0.1:{metrics_port}
 service:
+  telemetry:
+    metrics:
+      level: none
   extensions: [health_check]
   pipelines:
     metrics:
@@ -165,10 +191,14 @@ scrape_configs:
             encoding="utf-8",
         )
 
+        otel_log_path = root / "otelcol.log"
+        prom_log_path = root / "prometheus.log"
+        otel_log = otel_log_path.open("w+", encoding="utf-8")
+        prom_log = prom_log_path.open("w+", encoding="utf-8")
         otel = subprocess.Popen(
             [str(otelcol_bin), f"--config={otel_cfg}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stdout=otel_log,
+            stderr=subprocess.STDOUT,
         )
         prom = subprocess.Popen(
             [
@@ -177,13 +207,23 @@ scrape_configs:
                 f"--storage.tsdb.path={root / 'tsdb'}",
                 f"--web.listen-address=127.0.0.1:{prom_port}",
             ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stdout=prom_log,
+            stderr=subprocess.STDOUT,
         )
         emitters: list[MeterProvider] = []
         try:
-            _wait_http(f"http://127.0.0.1:{health_port}/")
-            _wait_http(f"{prom_endpoint}/-/ready")
+            _wait_http(
+                f"http://127.0.0.1:{health_port}/",
+                proc=otel,
+                log_path=otel_log_path,
+                name="otelcol",
+            )
+            _wait_http(
+                f"{prom_endpoint}/-/ready",
+                proc=prom,
+                log_path=prom_log_path,
+                name="prometheus",
+            )
 
             # Service A: no service.namespace -> job="orders-api".
             orders_mp, orders_req, orders_dur, orders_err = _make_emitter(
@@ -319,6 +359,8 @@ scrape_configs:
             prom.terminate()
             otel.wait(timeout=5)
             prom.wait(timeout=5)
+            otel_log.close()
+            prom_log.close()
 
 
 def main() -> None:
