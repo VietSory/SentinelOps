@@ -28,18 +28,33 @@ class Settings:
     llm_actor_authorization: str | None = field(default=None,repr=False)
     incident_artifact_store: str | None = None
     health_artifact_store: str | None = None
+    admin_enabled: bool = False
+    admin_database_path: str | None = None
+    admin_token: str | None = field(default=None,repr=False)
 
     def __post_init__(self):
-        if self.oidc is not None and (self.api_token or self.operator_token):
+        if self.oidc is not None and (self.api_token or self.operator_token or self.admin_token):
             raise ValueError("configure either OIDC or static bearer tokens, not both")
-        if self.environment not in LOCAL_ENVIRONMENTS and (self.api_token or self.operator_token):
+        if self.environment not in LOCAL_ENVIRONMENTS and (self.api_token or self.operator_token or self.admin_token):
             raise ValueError("static bearer tokens are restricted to local/test environments; configure OIDC")
         if self.api_token is not None and len(self.api_token)<32:
             raise ValueError("SENTINELOPS_API_TOKEN must contain at least 32 characters")
         if self.operator_token is not None and (not isinstance(self.operator_token,str) or len(self.operator_token)<32):
             raise ValueError("SENTINELOPS_OPERATOR_TOKEN must contain at least 32 characters")
+        if self.admin_token is not None and (not isinstance(self.admin_token,str) or len(self.admin_token)<32):
+            raise ValueError("SENTINELOPS_ADMIN_TOKEN must contain at least 32 characters")
         if self.api_token is not None and self.operator_token == self.api_token:
             raise ValueError("operator and producer credentials must be distinct")
+        if self.admin_token is not None and self.admin_token in (self.api_token, self.operator_token):
+            raise ValueError("admin credentials must be distinct from operator and producer credentials")
+        if self.admin_database_path is not None and (
+            not isinstance(self.admin_database_path, str)
+            or not self.admin_database_path.strip()
+            or self.admin_database_path == ":memory:"
+            or "://" in self.admin_database_path
+            or "\x00" in self.admin_database_path
+        ):
+            raise ValueError("SENTINELOPS_ADMIN_DATABASE_PATH must be a local SQLite file path")
         if self.demo_mode and self.environment not in ("local","test"):
             raise ValueError("demo mode is restricted to local/test environments")
         if bool(self.model_store) != bool(self.model_release_ref):
@@ -95,13 +110,17 @@ class Settings:
                    llm_actor_authorization=os.getenv("SENTINELOPS_LLM_ACTOR_AUTHORIZATION"),
                    incident_artifact_store=os.getenv("SENTINELOPS_INCIDENT_ARTIFACT_STORE"),
                    health_artifact_store=os.getenv("SENTINELOPS_HEALTH_ARTIFACT_STORE"),
+                   admin_enabled=os.getenv("SENTINELOPS_ENABLE_ADMIN","false").lower()=="true",
+                   admin_database_path=os.getenv("SENTINELOPS_ADMIN_DATABASE_PATH"),
+                   admin_token=os.getenv("SENTINELOPS_ADMIN_TOKEN"),
                    oidc=oidc_from_env())
 
 
 OIDC_ENV = {"issuer":"SENTINELOPS_OIDC_ISSUER","audience":"SENTINELOPS_OIDC_AUDIENCE",
             "jwks_url":"SENTINELOPS_OIDC_JWKS_URL","audience_claim":"SENTINELOPS_OIDC_AUDIENCE_CLAIM",
             "producer_scope":"SENTINELOPS_OIDC_PRODUCER_SCOPE","operator_scope":"SENTINELOPS_OIDC_OPERATOR_SCOPE",
-            "approval_scope":"SENTINELOPS_OIDC_APPROVAL_SCOPE","login_domain":"SENTINELOPS_OIDC_LOGIN_DOMAIN"}
+            "approval_scope":"SENTINELOPS_OIDC_APPROVAL_SCOPE","admin_scope":"SENTINELOPS_OIDC_ADMIN_SCOPE",
+            "login_domain":"SENTINELOPS_OIDC_LOGIN_DOMAIN"}
 
 
 def oidc_from_env():
