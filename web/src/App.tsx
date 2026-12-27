@@ -117,6 +117,7 @@ export interface LiveVisualBinding {
   onRefresh:()=>void; onRecentTraces:()=>void;
   adminHref?: string | null;
   onOpenAdmin?: () => void;
+  externalIncidentsPanel?: React.ReactNode;
   buildVerificationRecord?: (
     incident: Incident,
     remediation?: RemediationProposal,
@@ -692,6 +693,9 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                 )}
               </motion.div>
             </AnimatePresence>}
+            {section === 'incidents' && live?.connected && live.externalIncidentsPanel && (
+              <div className="mt-6 min-w-0">{live.externalIncidentsPanel}</div>
+            )}
             </>}
           </main>
         </div>

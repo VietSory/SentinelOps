@@ -22,8 +22,10 @@ const { LocaleProvider } = await server.ssrLoadModule('/src/i18n/LocaleContext.t
 const {
   default: ExternalIncidents,
   EXTERNAL_INCIDENTS_PATHS,
+  createExternalIncidentsRequester,
   parseExternalIncidentList,
   parseExternalIncidentDetail,
+  validateExternalIncidentsPath,
 } = await server.ssrLoadModule('/src/live/ExternalIncidents.tsx');
 
 const SAMPLE_SUMMARY = {
@@ -154,4 +156,89 @@ test('ExternalIncidents SSR renders collapsible Operations-aligned shell without
   assert.match(html, /Thu gọn/);
   assert.match(html, /Không có AI RCA hoặc tự động khắc phục/);
   assert.doesNotMatch(html, /Approve|Phê duyệt|Runbook/);
+});
+
+test('validateExternalIncidentsPath allows only same-origin Operations external-incidents paths', () => {
+  const origin = 'https://ops.example.test';
+  assert.equal(
+    validateExternalIncidentsPath('/v1/operations/external-incidents', origin),
+    '/v1/operations/external-incidents',
+  );
+  assert.equal(
+    validateExternalIncidentsPath('/v1/operations/external-incidents?status=open', origin),
+    '/v1/operations/external-incidents?status=open',
+  );
+  assert.equal(
+    validateExternalIncidentsPath('/v1/operations/external-incidents/dslo-0123', origin),
+    '/v1/operations/external-incidents/dslo-0123',
+  );
+
+  for (const bad of [
+    'https://evil.example/v1/operations/external-incidents',
+    '//evil.example/v1/operations/external-incidents',
+    '/v1/admin/services',
+    '/v1/operations/external-incidents/',
+    '/v1/operations/external-incidents/a/b',
+    '/v1/operations/external-incidents/../admin/services',
+    '/v1/operations/external-incidents/%2e%2e/x',
+    '/v1/operations/external-incidents/a%2fb',
+    '/v1/operations/external-incidents\\bad',
+  ]) {
+    assert.throws(() => validateExternalIncidentsPath(bad, origin), `expected rejection for ${bad}`);
+  }
+});
+
+test('createExternalIncidentsRequester enforces GET, Bearer token, safe options, and 401 callback', async () => {
+  const origin = 'https://ops.example.test';
+  const calls = [];
+  let unauthorized = 0;
+
+  const requester = createExternalIncidentsRequester({
+    origin,
+    getToken: () => 'live-token-123',
+    onUnauthorized: () => {
+      unauthorized += 1;
+    },
+    fetcher: async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ items: [], total: 0, limit: 100, offset: 0 }), {
+        status: calls.length === 2 ? 401 : 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  await assert.rejects(
+    () => requester('/v1/operations/external-incidents', { method: 'POST' }),
+    /only allow GET/,
+  );
+  await assert.rejects(
+    () => requester('https://evil.example/v1/operations/external-incidents'),
+  );
+  assert.equal(calls.length, 0);
+
+  await requester('/v1/operations/external-incidents', {
+    headers: { Authorization: 'Bearer spoofed' },
+  });
+  assert.equal(calls[0].url, '/v1/operations/external-incidents');
+  assert.equal(calls[0].init.method, 'GET');
+  assert.equal(calls[0].init.credentials, 'omit');
+  assert.equal(calls[0].init.cache, 'no-store');
+  assert.equal(calls[0].init.redirect, 'error');
+  assert.equal(calls[0].init.headers.get('Authorization'), 'Bearer live-token-123');
+  assert.equal(unauthorized, 0);
+
+  await requester('/v1/operations/external-incidents/dslo-1');
+  assert.equal(unauthorized, 1);
+
+  const noTokenReq = createExternalIncidentsRequester({
+    origin,
+    getToken: () => null,
+    onUnauthorized: () => {
+      unauthorized += 1;
+    },
+    fetcher: async () => new Response('nope', { status: 200 }),
+  });
+  await assert.rejects(() => noTokenReq('/v1/operations/external-incidents'), /Authentication required/);
+  assert.equal(unauthorized, 2);
 });
