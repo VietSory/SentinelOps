@@ -1,6 +1,6 @@
 # Phase 2 — Điều tra sự cố cho dịch vụ bên ngoài
 
-**Trạng thái** — Đã duyệt mục tiêu và nhận sáu khảo sát. Đang phản biện chéo. Chưa duyệt thay đổi schema hay API.
+**Trạng thái** — Đã nhận sáu khảo sát và sáu phản biện chéo. Bước A chưa đạt. Chỉ thử trên dữ liệu giả và bản sao cô lập.
 
 **Mốc đối chiếu** — `main` tại `1a275dc`, sau [Phase 1](ADMIN_PHASE1.md). Dùng [hướng dẫn phát hành Phase 1](ADMIN_RELEASE.md) để đối chiếu quyền truy cập, hành vi khi tắt tính năng và quy trình quay lui.
 
@@ -94,3 +94,17 @@ Không phát hành nếu sai quyền, mất dữ liệu, quy sai sự cố, kế
 - Operations tiếp tục dùng `/v1/operations/external-incidents`. Máy chủ thu thập và lọc bằng chứng. Trình duyệt không nhận địa chỉ nguồn tùy ý hay khóa truy cập telemetry. Kết quả phải gắn với incident, endpoint, phiên bản cấu hình, cửa sổ đo và phiên bản chính sách.
 - Tái sử dụng luồng xuất hồ sơ hiện có với nguồn dữ liệu dịch vụ ngoài riêng. Không suy ra người phê duyệt, hành động hay chỉ số chưa có. Số liệu và lý do từ chối kết luận phải khớp trên màn hình và trong tệp.
 - Bước tiếp theo là phản biện chéo theo bảng phân công, sau đó thử một đường đi hoàn chỉnh từ request đến bằng chứng. Chỉ mở rộng giao diện khi đã kiểm chứng được nguồn dữ liệu cần hiển thị.
+
+## 5. Biên bản phản biện vòng 1
+
+HQ giữ bước A mở. Các lỗi trong bản thử di chuyển dữ liệu và RCA dưới đây chưa tồn tại trong mã sản phẩm Phase 1. Không dùng kết quả kiểm thử nguyên mẫu để tuyên bố tính năng đã sẵn sàng.
+
+| Hạng mục | Phát hiện | Quyết định và điều kiện kiểm lại |
+| --- | --- | --- |
+| P2-01, #0133 | Khi đổi A sang B rồi về A, trạng thái lưu chậm có thể làm mất bằng chứng tắt B. Bản cũ có thể ghi vào bảng đã ngừng sử dụng. Dữ liệu thiếu lịch sử có thể bị bỏ sót. | Giữ revision gốc. Dừng chuyển đổi nếu không đối soát được dữ liệu. Kiểm cả hai chiều lệch phiên bản. Chặn ghi bằng phiên bản cũ. Không khôi phục đè lên dữ liệu mới. Phải diễn tập cách giữ và đối soát các thay đổi sau nâng cấp. |
+| P2-02 và P2-05, #0131 | Bộ truy vấn cũ không nhận dịch vụ sinh viên. Thiếu trace ID đầu vào, span có thể nằm ở nhiều phần phản hồi và mã HTTP có cả kiểu số lẫn chuỗi. Phép thử đọc ngay thấy 0/3 trace, sau 500 ms thấy 3/3. | Dùng truy vấn chỉ đọc phía máy chủ, tách khỏi bộ lọc ba dịch vụ lõi. Phân biệt chậm xuất với mất dữ liệu. Kiểm tra theo số lượng đã nhận và thời hạn, không coi chờ cố định là thành công. Không suy ra cạnh từ span thiếu cha. |
+| P2-03, #0132 | Sáu ca mới phát hiện nhận nhầm retry, lỗi phụ lấn át độ trễ chính, tính thiếu các lần gọi nối tiếp, quy oan caller khi timeout và thiếu tham chiếu span. | Thử lại cần cùng đích, method, route và bằng chứng cùng thao tác. Phân tích theo triệu chứng của sự cố. Hợp khoảng thời gian, tránh cộng trùng. Nếu không phân biệt được timeout, trả chưa đủ bằng chứng. Kiểm lại cả 12 ca cũ và 6 ca mới. |
+| P2-04, #0134 | Bản đo cục bộ trả gần 1,95 MB cho 5.000 dòng bằng chứng. Một chu kỳ hiện có thể cần 35 truy vấn mỗi endpoint. | Đo giới hạn byte, đồng thời, phân trang và thời gian. Kiểm khi truy vấn bị giới hạn vẫn phân biệt được dữ liệu thiếu. Không cho trình duyệt nhập URL nguồn. Ghi riêng rủi ro hạ tầng AWS ngoài phạm vi laptop. |
+| P2-06 | Đề xuất ghi theo lô và khóa theo tên xung đột với mô hình nhiều endpoint. Một số trạng thái quyền và lý do từ chối kết luận chưa được mô tả. | Thống nhất tạo bằng POST, sửa theo ID bằng PUT, từng endpoint một. Kiểm đủ Producer, Operator, Approver và Admin. Hồ sơ VI/EN nêu rõ suy luận từ quy tắc, có tham chiếu nguồn và không lẫn sự cố lõi. |
+
+Chỉ chuyển sang B khi người phản biện xác nhận lại bằng phép thử độc lập. Nếu chưa có Jaeger thật, ghi rõ phần chưa kiểm chứng và giữ điều kiện nghiệm thu truy vấn thật cho B2/B3.
