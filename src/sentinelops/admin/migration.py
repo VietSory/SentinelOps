@@ -151,14 +151,23 @@ def _convert_slo(path: Path, pair: str, latest: dict, revisions: dict, now: str)
         db.execute("""CREATE UNIQUE INDEX idx_open_endpoint ON episodes(service_name,method,route)
                       WHERE status='open'""")
         for table, column in (("legacy_states", "config_revision"), ("processed_buckets", "config_revision"),
-                              ("episodes", "opened_revision")):
-            for name, method, route, rev in db.execute(f"SELECT DISTINCT service_name,method,route,{column} FROM {table}"):
+                              ("episodes", "opened_revision"), ("episodes", "recovered_revision")):
+            where = f" WHERE {column} IS NOT NULL" if column == "recovered_revision" else ""
+            for name, method, route, rev in db.execute(
+                f"SELECT DISTINCT service_name,method,route,{column} FROM {table}{where}"
+            ):
                 config = revisions.get((name, rev))
                 if not config or (config["method"], config["route"]) != (method, route):
                     raise RegistryIntegrityError("SLO data does not match registry history")
         for name, rev in db.execute("SELECT DISTINCT service_name,last_revision FROM episodes"):
             if (name, rev) not in revisions:
                 raise RegistryIntegrityError("SLO data is newer than registry")
+        for name, rev in db.execute(
+            "SELECT DISTINCT e.service_name, ev.config_revision "
+            "FROM episode_evidence ev JOIN episodes e ON e.incident_id = ev.incident_id"
+        ):
+            if (name, rev) not in revisions:
+                raise RegistryIntegrityError("SLO evidence does not match registry history")
         for row in db.execute("SELECT * FROM legacy_states"):
             if row["config_hash"] != _config_hash(revisions[row["service_name"], row["config_revision"]]):
                 raise RegistryIntegrityError("legacy SLO state has mismatched configuration")
@@ -177,6 +186,15 @@ def _convert_slo(path: Path, pair: str, latest: dict, revisions: dict, now: str)
             if active and not state["active_incident_id"]:
                 state.update(active_incident_id=active["incident_id"], last_bucket_end=active["last_bucket_end"],
                              health_status="incident" if config["enabled"] else "disabled")
+                evaluator._persist_state(state)
+            latest_bucket = db.execute(
+                "SELECT MAX(end_at) FROM processed_buckets WHERE service_name=? AND method=? AND route=?",
+                identity,
+            ).fetchone()[0]
+            if latest_bucket and (
+                not state["last_bucket_end"] or utc_time(latest_bucket) > utc_time(state["last_bucket_end"])
+            ):
+                state["last_bucket_end"] = latest_bucket
                 evaluator._persist_state(state)
             evaluator.evaluate_buckets(config, [], evaluated_at=now)
             if active and not config["enabled"]:
@@ -198,6 +216,8 @@ def prepare_pair(target: Path, source: Path | None = None) -> str:
     """Publish copies without replacing existing files. Manifest is the activation barrier."""
     target = target.resolve()
     source = source.resolve() if source else None
+    if source and ({source, slo_path(source), _manifest(source)} & {target, slo_path(target), _manifest(target)}):
+        raise RegistryIntegrityError("migration source and target paths overlap")
     if _manifest(target).exists():
         if _metadata(target)["source"] != (str(source) if source else None):
             raise RegistryIntegrityError("different migration source")
@@ -230,9 +250,21 @@ def prepare_pair(target: Path, source: Path | None = None) -> str:
                        "pair_id": pair, "snapshots": snapshots}, out)
             out.flush()
             os.fsync(out.fileno())
-        for staged, final in ((admin, target), (slo, slo_path(target)), (manifest, _manifest(target))):
-            staged.chmod(0o600)
-            os.link(staged, final)
+        linked: list[Path] = []
+        try:
+            for staged, final in ((admin, target), (slo, slo_path(target)), (manifest, _manifest(target))):
+                staged.chmod(0o600)
+                os.link(staged, final)
+                linked.append(final)
+            dir_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except Exception:
+            for final in reversed(linked):
+                final.unlink(missing_ok=True)
+            raise
     return verify_pair(target)
 
 
