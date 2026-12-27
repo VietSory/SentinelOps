@@ -29,6 +29,8 @@ from sentinelops.ui.routes import router as ui_router, ui_index, HEADERS as UI_H
 from sentinelops.remediation.reader import ActionReader, decode_cursor as decode_action_cursor
 from sentinelops.operator_evidence import rca_assessment
 from sentinelops.remediation.proposal_api import install_routes as install_proposal_routes
+from sentinelops.admin.registry import AdminServiceRegistry
+from sentinelops.admin.routes import install_routes as install_admin_routes
 from sentinelops.explanations.service import ExplanationProvider, explain_incident
 from sentinelops.explanations.bedrock import bedrock_runtime_provider
 from sentinelops.explanations.openai_compatible import openai_responses_provider
@@ -104,7 +106,8 @@ def _reject_direct_inference(registry):
 
 
 def create_app(settings: Settings | None = None,*,repository=None,model_registry=None,action_reader=None,
-               explanation_provider: ExplanationProvider | None = None, identity_verifier=None) -> FastAPI:
+               explanation_provider: ExplanationProvider | None = None, identity_verifier=None,
+               admin_registry: AdminServiceRegistry | None = None, admin_provider=None) -> FastAPI:
     settings = settings or Settings.from_env()
     if explanation_provider is not None and not isinstance(explanation_provider, ExplanationProvider):
         raise ValueError("explanation provider must use the bounded backend adapter")
@@ -225,7 +228,12 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             except TokenRejected:
                 raise ApiError(401,"unauthorized","A valid bearer token is required") from None
             except ScopeMissing:
-                code = 'approval_scope_required' if settings.oidc and required_scope == settings.oidc.approval_scope else 'insufficient_scope'
+                if settings.oidc and required_scope == settings.oidc.approval_scope:
+                    code = 'approval_scope_required'
+                elif settings.oidc and required_scope == settings.oidc.admin_scope:
+                    code = 'admin_scope_required'
+                else:
+                    code = 'insufficient_scope'
                 raise ApiError(403,code,"The token does not carry the required SentinelOps scope") from None
             except VerifierUnavailable:
                 raise ApiError(503,"authentication_unavailable","The identity provider keys are unavailable") from None
@@ -263,6 +271,24 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         if verifier is None:
             return await authorize_operator(request)
         return await authenticate(request, required_scope=settings.oidc.approval_scope)
+
+    async def authorize_admin(request: Request) -> str:
+        if verifier is not None:
+            return await authenticate(request, required_scope=settings.oidc.admin_scope)
+        if settings.environment not in LOCAL_ENVIRONMENTS:
+            raise ApiError(503,"authentication_adapter_unavailable","Production identity adapter is not configured")
+        if not settings.admin_token:
+            raise ApiError(503,"authentication_unavailable","Admin API authentication is not configured")
+        scheme,_,token = request.headers.get("authorization","").partition(" ")
+        if scheme.lower()!="bearer":
+            raise ApiError(401,"unauthorized","A valid bearer token is required")
+        presented = token.encode()
+        if secrets.compare_digest(presented,settings.admin_token.encode()):
+            return "local-admin:" + stable_id(settings.admin_token)[:24]
+        if ((settings.api_token and secrets.compare_digest(presented,settings.api_token.encode()))
+                or (settings.operator_token and secrets.compare_digest(presented,settings.operator_token.encode()))):
+            raise ApiError(403,"admin_scope_required","An admin credential is required")
+        raise ApiError(401,"unauthorized","A valid bearer token is required")
 
     async def require_repository(request: Request):
         repo = request.app.state.incident_repository
@@ -543,4 +569,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
 
     install_proposal_routes(app, settings, authorize_operator=authorize_operator,
                            authorize_decider=authorize_approver, require_repository=require_repository, call=call)
+    resolved_admin_registry = admin_registry
+    if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
+        resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
+    app.state.admin_registry = resolved_admin_registry
+    app.state.admin_provider = admin_provider
+    install_admin_routes(app, settings, authorize_admin=authorize_admin,
+                         registry=resolved_admin_registry, provider=admin_provider)
     return app

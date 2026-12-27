@@ -1,0 +1,250 @@
+"""SQLite-backed admin service configuration registry with atomic revision history."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import threading
+from typing import Any
+
+from sentinelops.telemetry.core import BUSINESS_ROUTES, timestamp
+
+HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+SERVICE_NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+ROUTE_RE = re.compile(r"/[A-Za-z0-9._~/{}:-]*")
+SERVICE_KEYS = frozenset({"name", "method", "route", "p95_ms", "error_rate_pct", "enabled", "revision"})
+MAX_REVISION = 2**63 - 2
+BUSY_TIMEOUT_MS = 5000
+
+
+class ServiceValidationError(ValueError):
+    """Service configuration payload violates contract rules."""
+
+
+class ServiceConflict(Exception):
+    """Service expected revision does not match stored state."""
+
+
+class ServiceNotFound(Exception):
+    """Service does not exist in the registry."""
+
+
+class RegistryIntegrityError(RuntimeError):
+    """Stored SQLite record failed integrity checks."""
+
+
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def validate_endpoint(name: Any, method: Any, route: Any) -> tuple[str, str, str]:
+    if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
+        raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")
+    if not isinstance(method, str) or method not in HTTP_METHODS:
+        raise ServiceValidationError("method must be an uppercase HTTP method")
+    if (not isinstance(route, str) or not 1 <= len(route) <= 256
+            or not ROUTE_RE.fullmatch(route) or "//" in route or ".." in route.split("/")):
+        raise ServiceValidationError("route must be a valid path starting with '/'")
+    return name, method, route
+
+
+def validate_service_payload(payload: Any, *, expected_name: str | None = None) -> dict[str, Any]:
+    if not isinstance(payload, dict) or set(payload) != SERVICE_KEYS:
+        raise ServiceValidationError("Service payload must contain exactly name, method, route, p95_ms, error_rate_pct, enabled, revision")
+    name, method, route = validate_endpoint(payload["name"], payload["method"], payload["route"])
+    if expected_name is not None and name != expected_name:
+        raise ServiceValidationError("path and payload service names differ")
+    if name in BUSINESS_ROUTES and (method, route) != BUSINESS_ROUTES[name]:
+        raise ServiceValidationError("core service method and route must match BUSINESS_ROUTES")
+    p95_ms = payload["p95_ms"]
+    if not _is_finite_number(p95_ms) or p95_ms <= 0:
+        raise ServiceValidationError("p95_ms must be a finite number greater than 0")
+    error_rate_pct = payload["error_rate_pct"]
+    if not _is_finite_number(error_rate_pct) or not 0 <= error_rate_pct <= 100:
+        raise ServiceValidationError("error_rate_pct must be a finite number in [0, 100]")
+    enabled = payload["enabled"]
+    if not isinstance(enabled, bool):
+        raise ServiceValidationError("enabled must be a boolean")
+    revision = payload["revision"]
+    if not isinstance(revision, int) or isinstance(revision, bool) or not 0 <= revision <= MAX_REVISION:
+        raise ServiceValidationError("revision must be a nonnegative integer within bounds")
+    return {
+        "name": name,
+        "method": method,
+        "route": route,
+        "p95_ms": float(p95_ms),
+        "error_rate_pct": float(error_rate_pct),
+        "enabled": enabled,
+        "revision": revision,
+    }
+
+
+def _row_to_service(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "name": row["name"],
+        "method": row["method"],
+        "route": row["route"],
+        "p95_ms": float(row["p95_ms"]),
+        "error_rate_pct": float(row["error_rate_pct"]),
+        "enabled": bool(row["enabled"]),
+        "revision": int(row["revision"]),
+    }
+
+
+class AdminServiceRegistry:
+    """Thread-safe and process-safe local SQLite store for admin service configs."""
+
+    def __init__(self, path: str | Path):
+        raw = str(path)
+        if not raw.strip() or raw == ":memory:" or "://" in raw or "\x00" in raw:
+            raise ValueError("admin registry requires a local SQLite file path")
+        self.path = Path(raw)
+        self._lock = threading.Lock()
+        self._initialized = False
+
+    def _connect(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(
+            str(self.path),
+            timeout=BUSY_TIMEOUT_MS / 1000,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = FULL")
+        return conn
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        if self._initialized:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admin_services (
+                    name TEXT PRIMARY KEY,
+                    method TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    p95_ms REAL NOT NULL,
+                    error_rate_pct REAL NOT NULL,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                    revision INTEGER NOT NULL CHECK (revision >= 1)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admin_service_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service_name TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK (revision >= 1),
+                    config_json TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    at TEXT NOT NULL,
+                    UNIQUE (service_name, revision),
+                    FOREIGN KEY (service_name) REFERENCES admin_services(name)
+                )
+                """
+            )
+            conn.execute("COMMIT")
+            self._initialized = True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def check_ready(self) -> None:
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("SELECT 1 FROM admin_services LIMIT 1").fetchall()
+
+    def list_services(self) -> list[dict[str, Any]]:
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            rows = conn.execute(
+                "SELECT name, method, route, p95_ms, error_rate_pct, enabled, revision "
+                "FROM admin_services ORDER BY name ASC"
+            ).fetchall()
+            return [_row_to_service(row) for row in rows]
+
+    def put_service(self, name: str, payload: Any, *, actor: str, at: str | None = None) -> dict[str, Any]:
+        if not isinstance(actor, str) or not 1 <= len(actor.strip()) <= 256:
+            raise ValueError("actor must be a bounded non-empty string")
+        normalized = validate_service_payload(payload, expected_name=name)
+        expected_revision = normalized["revision"]
+        new_revision = expected_revision + 1
+        saved = {**normalized, "revision": new_revision}
+        recorded_at = at if at is not None else timestamp(datetime.now(timezone.utc))
+        config_json = json.dumps(saved, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if expected_revision == 0:
+                    try:
+                        conn.execute(
+                            "INSERT INTO admin_services (name, method, route, p95_ms, error_rate_pct, enabled, revision) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                saved["name"], saved["method"], saved["route"],
+                                saved["p95_ms"], saved["error_rate_pct"], int(saved["enabled"]), new_revision,
+                            ),
+                        )
+                    except sqlite3.IntegrityError:
+                        raise ServiceConflict("service already exists") from None
+                else:
+                    cursor = conn.execute(
+                        "UPDATE admin_services "
+                        "SET method = ?, route = ?, p95_ms = ?, error_rate_pct = ?, enabled = ?, revision = ? "
+                        "WHERE name = ? AND revision = ?",
+                        (
+                            saved["method"], saved["route"], saved["p95_ms"],
+                            saved["error_rate_pct"], int(saved["enabled"]), new_revision,
+                            saved["name"], expected_revision,
+                        ),
+                    )
+                    if cursor.rowcount != 1:
+                        raise ServiceConflict("service revision is stale or service does not exist")
+                conn.execute(
+                    "INSERT INTO admin_service_history (service_name, revision, config_json, actor, at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (saved["name"], new_revision, config_json, actor.strip(), recorded_at),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return saved
+
+    def history(self, name: str) -> list[dict[str, Any]]:
+        if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
+            raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            exists = conn.execute("SELECT 1 FROM admin_services WHERE name = ?", (name,)).fetchone()
+            if exists is None:
+                raise ServiceNotFound(name)
+            rows = conn.execute(
+                "SELECT config_json, actor, at FROM admin_service_history "
+                "WHERE service_name = ? ORDER BY revision DESC",
+                (name,),
+            ).fetchall()
+            items = []
+            for row in rows:
+                try:
+                    config = json.loads(row["config_json"])
+                    validated = validate_service_payload(config, expected_name=name)
+                    if validated["revision"] < 1:
+                        raise ValueError("stored history revision must be >= 1")
+                except (ValueError, TypeError) as exc:
+                    raise RegistryIntegrityError("stored service history failed integrity checks") from exc
+                items.append({"config": validated, "actor": row["actor"], "at": row["at"]})
+            return items
