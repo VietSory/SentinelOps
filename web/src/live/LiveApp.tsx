@@ -17,6 +17,7 @@ import {
   type AppRoute,
 } from './adminSession';
 import {contextsToHydrate,dataset,explanationKey,incidentTime,mapExplanation,traceRecord,type ExplanationLoad} from './adapters';
+import ExternalIncidents, { createExternalIncidentsRequester } from './ExternalIncidents';
 import {incidentTimeline,proposalStatusLabel,proposalTiming,riskCards,scoreLabel,verifiedSloOnset,warningLead,type RiskCard} from './demoLogic';
 import {
   fetchVerificationExportHistory,
@@ -253,6 +254,10 @@ export default function LiveApp() {
     getToken:()=>accessTokenRef.current,
     onUnauthorized:disconnect,
     onForbidden:()=>setAdminForbidden(true),
+  }),[disconnect]);
+  const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
+    getToken:()=>accessTokenRef.current,
+    onUnauthorized:disconnect,
   }),[disconnect]);
   React.useEffect(()=>{
     let disposed=false;
@@ -891,6 +896,7 @@ export default function LiveApp() {
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
+    externalIncidentsPanel:state.session&&adminScope&&!isAdmin?<ExternalIncidents request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,
     buildVerificationRecord}}/>;

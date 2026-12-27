@@ -81,6 +81,120 @@ export const EXTERNAL_INCIDENTS_PATHS = {
     `/v1/operations/external-incidents/${encodeURIComponent(incidentId)}`,
 } as const;
 
+const EXTERNAL_INCIDENTS_DETAIL_PREFIX = `${EXTERNAL_INCIDENTS_PATHS.list}/`;
+const DEFAULT_EXTERNAL_TIMEOUT_MS = 10 * 1000;
+
+/**
+ * Allow strictly same-origin GET paths for the Operations external-incidents API.
+ * Blocks cross-origin URLs, protocol-relative URLs, dot traversal, and encoded separators.
+ */
+export function validateExternalIncidentsPath(path: string, origin: string): string {
+  if (typeof path !== 'string' || !path) {
+    throw new Error('External incidents API path must be a non-empty string');
+  }
+  if (/[\x00-\x1f\x7f\s\\]/.test(path)) {
+    throw new Error('External incidents API path contains forbidden characters');
+  }
+  if (path.startsWith('//')) {
+    throw new Error('External incidents requests must be same-origin');
+  }
+  const queryIndex = path.indexOf('?');
+  const hashIndex = path.indexOf('#');
+  const endOfPath = [queryIndex, hashIndex].filter((i) => i >= 0).sort((a, b) => a - b)[0] ?? path.length;
+  const rawPathname = path.slice(0, endOfPath);
+  const isList = rawPathname === EXTERNAL_INCIDENTS_PATHS.list;
+  const isDetail =
+    rawPathname.startsWith(EXTERNAL_INCIDENTS_DETAIL_PREFIX) &&
+    rawPathname.length > EXTERNAL_INCIDENTS_DETAIL_PREFIX.length &&
+    !rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length).includes('/');
+  if (!isList && !isDetail) {
+    throw new Error('External incidents requests may only target /v1/operations/external-incidents');
+  }
+  if (
+    rawPathname.includes('..') ||
+    rawPathname.includes('/./') ||
+    rawPathname.endsWith('/.') ||
+    /%(?:2e|2f|5c)/i.test(rawPathname)
+  ) {
+    throw new Error('External incidents API path traversal is not allowed');
+  }
+  const parsed = new URL(path, origin);
+  if (
+    parsed.origin !== origin ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.pathname !== EXTERNAL_INCIDENTS_PATHS.list &&
+      !parsed.pathname.startsWith(EXTERNAL_INCIDENTS_DETAIL_PREFIX))
+  ) {
+    throw new Error('External incidents requests may only target same-origin Operations endpoints');
+  }
+  return parsed.pathname + parsed.search;
+}
+
+export interface ExternalIncidentsRequesterOptions {
+  getToken: () => string | null;
+  fetcher?: typeof globalThis.fetch;
+  origin?: string;
+  onUnauthorized?: () => void;
+  timeoutMs?: number;
+}
+
+export function createExternalIncidentsRequester({
+  getToken,
+  fetcher = globalThis.fetch.bind(globalThis),
+  origin = globalThis.location?.origin ?? '',
+  onUnauthorized,
+  timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS,
+}: ExternalIncidentsRequesterOptions): ExternalRequestFn {
+  return async (path: string, init?: RequestInit): Promise<Response> => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method !== 'GET') {
+      throw new Error('External incidents requests only allow GET');
+    }
+    const safePath = validateExternalIncidentsPath(path, origin);
+    const token = getToken();
+    if (!token) {
+      const error = new Error('Authentication required') as Error & { status?: number };
+      error.status = 401;
+      onUnauthorized?.();
+      throw error;
+    }
+
+    const headers = new Headers(init?.headers);
+    if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+    headers.set('Authorization', `Bearer ${token}`);
+
+    const controller = new AbortController();
+    const callerSignal = init?.signal;
+    const onAbort = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort(callerSignal.reason);
+      else callerSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(
+      () => controller.abort(new DOMException('External incidents request timed out', 'TimeoutError')),
+      timeoutMs,
+    );
+
+    try {
+      const response = await fetcher(safePath, {
+        ...init,
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+      });
+      if (response.status === 401) onUnauthorized?.();
+      return response;
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
 type StatusFilter = 'all' | 'open' | 'recovered';
 
 function isFiniteNumber(value: unknown): value is number {
@@ -235,6 +349,30 @@ function outcomeTone(outcome: string | null): 'critical' | 'success' | 'medium' 
     return 'medium';
   }
   return 'neutral';
+}
+
+function ThresholdMetric({
+  label,
+  value,
+  threshold,
+  over,
+}: {
+  label: string;
+  value: string;
+  threshold: string;
+  over: boolean;
+}) {
+  return (
+    <div className="rounded-lg bg-slate-50 px-3 py-2">
+      <span className="block text-slate-500">{label}</span>
+      <span className="mt-0.5 flex items-center gap-1 font-semibold">
+        {over && <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />}
+        <span className={over ? 'text-red-700' : 'text-slate-900'}>{value}</span>
+        <span className="text-slate-400">/</span>
+        <span className="text-slate-700">{threshold}</span>
+      </span>
+    </div>
+  );
 }
 
 function evidenceKindLabel(kind: string, isEn: boolean): string {
@@ -655,41 +793,18 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
-                        <div className="rounded-lg bg-slate-50 px-3 py-2">
-                          <span className="block text-slate-500">
-                            {isEn ? 'Peak p95 / Threshold' : 'Đỉnh p95 / Ngưỡng'}
-                          </span>
-                          <span className="mt-0.5 flex items-center gap-1 font-semibold">
-                            {p95Over && (
-                              <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
-                            )}
-                            <span className={p95Over ? 'text-red-700' : 'text-slate-900'}>
-                              {formatNumber(item.peak_p95_ms, 1, locale)} ms
-                            </span>
-                            <span className="text-slate-400">/</span>
-                            <span className="text-slate-700">
-                              {formatNumber(item.thresholds.p95_ms, 0, locale)} ms
-                            </span>
-                          </span>
-                        </div>
-
-                        <div className="rounded-lg bg-slate-50 px-3 py-2">
-                          <span className="block text-slate-500">
-                            {isEn ? 'Peak error / Threshold' : 'Đỉnh lỗi / Ngưỡng'}
-                          </span>
-                          <span className="mt-0.5 flex items-center gap-1 font-semibold">
-                            {errOver && (
-                              <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
-                            )}
-                            <span className={errOver ? 'text-red-700' : 'text-slate-900'}>
-                              {formatNumber(item.peak_error_rate_pct, 2, locale)}%
-                            </span>
-                            <span className="text-slate-400">/</span>
-                            <span className="text-slate-700">
-                              {formatNumber(item.thresholds.error_rate_pct, 2, locale)}%
-                            </span>
-                          </span>
-                        </div>
+                        <ThresholdMetric
+                          label={isEn ? 'Peak p95 / Threshold' : 'Đỉnh p95 / Ngưỡng'}
+                          value={`${formatNumber(item.peak_p95_ms, 1, locale)} ms`}
+                          threshold={`${formatNumber(item.thresholds.p95_ms, 0, locale)} ms`}
+                          over={p95Over}
+                        />
+                        <ThresholdMetric
+                          label={isEn ? 'Peak error / Threshold' : 'Đỉnh lỗi / Ngưỡng'}
+                          value={`${formatNumber(item.peak_error_rate_pct, 2, locale)}%`}
+                          threshold={`${formatNumber(item.thresholds.error_rate_pct, 2, locale)}%`}
+                          over={errOver}
+                        />
 
                         <div className="rounded-lg bg-slate-50 px-3 py-2">
                           <span className="block text-slate-500">
