@@ -290,10 +290,11 @@ export async function loadExternalIncidents(request: ExternalRequestFn, signal: 
   return items;
 }
 
-export function parseExternalIncidentDetail(body: unknown): ExternalIncidentDetail {
+export function parseExternalIncidentDetail(body: unknown, expectedId: string): ExternalIncidentDetail {
   if (!isValidExternalIncidentSummary(body) || !isRecord(body)) {
     throw new Error('Invalid external incident detail payload.');
   }
+  if (body.incident_id !== expectedId) throw new Error('Unexpected external incident ID.');
   const raw = body as unknown as Record<string, unknown>;
   if (!isRecord(raw.config_snapshot) || !Array.isArray(raw.evidence)) {
     throw new Error('Missing config_snapshot or evidence in external incident detail.');
@@ -309,7 +310,7 @@ export function parseExternalIncidentDetail(body: unknown): ExternalIncidentDeta
       (entry.outcome === null || typeof entry.outcome === 'string') &&
       isRecord(entry.payload),
   );
-  if (!validEvidence) {
+  if (!validEvidence || raw.evidence.length !== body.evidence_count) {
     throw new Error('Invalid evidence entry in external incident detail.');
   }
   return {
@@ -493,9 +494,9 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
 
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
-  const [detailsById, setDetailsById] = React.useState<Record<string, ExternalIncidentDetail>>({});
+  const [detail, setDetail] = React.useState<ExternalIncidentDetail | null>(null);
   const [detailLoadingId, setDetailLoadingId] = React.useState<string | null>(null);
-  const [detailErrors, setDetailErrors] = React.useState<Record<string, string>>({});
+  const [detailError, setDetailError] = React.useState<string | null>(null);
 
   const listSeqRef = React.useRef(0);
   const listCtrlRef = React.useRef<AbortController | null>(null);
@@ -513,6 +514,8 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
     try {
       const loaded = await loadExternalIncidents(request, controller.signal, isEn);
       if (seq !== listSeqRef.current) return;
+      setDetail(null);
+      setDetailError(null);
       setItems(loaded);
     } catch (err) {
       if (isAbortError(err) || seq !== listSeqRef.current) return;
@@ -536,11 +539,8 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
       const seq = ++detailSeqRef.current;
 
       setDetailLoadingId(incidentId);
-      setDetailErrors((prev) => {
-        const next = { ...prev };
-        delete next[incidentId];
-        return next;
-      });
+      setDetail(null);
+      setDetailError(null);
       try {
         const response = await request(EXTERNAL_INCIDENTS_PATHS.detail(incidentId), {
           method: 'GET',
@@ -550,12 +550,12 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
         if (!response.ok) {
           const message = await readErrorMessage(response, isEn);
           if (seq !== detailSeqRef.current) return;
-          setDetailErrors((prev) => ({ ...prev, [incidentId]: message }));
+          setDetailError(message);
           return;
         }
-        const parsed = parseExternalIncidentDetail(await response.json());
+        const parsed = parseExternalIncidentDetail(await response.json(), incidentId);
         if (seq !== detailSeqRef.current) return;
-        setDetailsById((prev) => ({ ...prev, [incidentId]: parsed }));
+        setDetail(parsed);
       } catch (err) {
         if (isAbortError(err) || seq !== detailSeqRef.current) return;
         const message =
@@ -564,7 +564,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
             : isEn
               ? 'Could not load incident evidence.'
               : 'Không tải được bằng chứng sự cố.';
-        setDetailErrors((prev) => ({ ...prev, [incidentId]: message }));
+        setDetailError(message);
       } finally {
         if (seq === detailSeqRef.current) setDetailLoadingId(null);
       }
@@ -580,16 +580,19 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
     };
   }, [loadList]);
 
-  const toggleIncident = (incidentId: string) => {
-    if (expandedId === incidentId) {
+  React.useEffect(() => {
+    if (!expandedId || !items.some(item => item.incident_id === expandedId)) return;
+    void loadDetail(expandedId);
+    return () => {
       detailCtrlRef.current?.abort();
       detailSeqRef.current += 1;
-      setExpandedId(null);
-      setDetailLoadingId(null);
-      return;
-    }
-    setExpandedId(incidentId);
-    void loadDetail(incidentId);
+    };
+  }, [expandedId, items, loadDetail]);
+
+  const toggleIncident = (incidentId: string) => {
+    setDetail(null);
+    setDetailError(null);
+    setExpandedId(expandedId === incidentId ? null : incidentId);
   };
 
   const openCount = items.filter((item) => item.status === 'open').length;
@@ -741,9 +744,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
             <div className="space-y-3">
               {filteredItems.map((item) => {
                 const expanded = expandedId === item.incident_id;
-                const detail = detailsById[item.incident_id];
                 const detailLoading = detailLoadingId === item.incident_id;
-                const detailError = detailErrors[item.incident_id];
                 const badge = statusBadgeMeta(item.status, item.state, isEn);
                 const p95Over = item.peak_p95_ms > item.thresholds.p95_ms;
                 const errOver = item.peak_error_rate_pct > item.thresholds.error_rate_pct;
@@ -883,7 +884,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                           </div>
                         )}
 
-                        {detail && (
+                        {detail?.incident_id === item.incident_id && (
                           <>
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 tabular-nums">
                               <div title={detail.started_at}>

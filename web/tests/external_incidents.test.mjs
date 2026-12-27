@@ -56,6 +56,7 @@ const SAMPLE_SUMMARY = {
 
 const SAMPLE_DETAIL = {
   ...SAMPLE_SUMMARY,
+  evidence_count: 1,
   config_snapshot: {
     name: 'billing-api',
     method: 'POST',
@@ -142,16 +143,19 @@ test('parseExternalIncidentList validates list_incidents contract strictly', () 
 });
 
 test('parseExternalIncidentDetail validates get_incident contract strictly', () => {
-  const parsed = parseExternalIncidentDetail(SAMPLE_DETAIL);
+  const id = SAMPLE_DETAIL.incident_id;
+  const parsed = parseExternalIncidentDetail(SAMPLE_DETAIL, id);
   assert.equal(parsed.evidence.length, 1);
   assert.equal(parsed.config_snapshot.revision, 2);
 
-  assert.throws(() => parseExternalIncidentDetail(SAMPLE_SUMMARY));
+  assert.throws(() => parseExternalIncidentDetail(SAMPLE_SUMMARY, id));
+  assert.throws(() => parseExternalIncidentDetail(SAMPLE_DETAIL, 'wrong-id'));
+  assert.throws(() => parseExternalIncidentDetail({ ...SAMPLE_DETAIL, evidence_count: 2 }, id));
   assert.throws(() =>
     parseExternalIncidentDetail({
       ...SAMPLE_DETAIL,
       evidence: [{ seq: 'bad' }],
-    }),
+    }, id),
   );
 });
 
