@@ -3,7 +3,8 @@
 Locked metric convention for external demo apps sending OTLP to the existing
 collector (``observability/otel-collector-config.yaml``, gRPC ``:4317`` or
 HTTP ``:4318``, scraped by Prometheus at ``:8889`` with ``job="otel-collector"``
-and ``scrape_interval=5s``; ``processors: []`` keeps 60s buckets unbuffered):
+and ``scrape_interval=5s``; ``processors: []`` keeps 60s buckets unbuffered;
+OTel SDK default **cumulative** temporality is required):
 
 - Counter ``sentinelops_http_requests`` (``unit="{request}"``) exported as
   ``sentinelops_http_requests_total``.
@@ -25,10 +26,20 @@ attributes alone because the shared collector does not enable
   query strings, fragments, ``__unmatched__``, or probe/internal routes).
 - ``status_code``: numeric HTTP status code (e.g. ``200``, ``503``).
 
-No separate collector config is required; because the shared Prometheus job uses
-``honor_labels: true``, this provider pins ``job``, validates every label and
-response shape, rejects core/probe/arbitrary labels, and never turns source
-errors into healthy or empty observations.
+Important ``honor_labels: true`` behavior verified against ``otelcol 0.162.0``
+and ``prometheus 3.5.0``:
+
+- Prometheus's own ``up`` metric keeps ``job="otel-collector"``.
+- OTLP metric series keep the collector-exported ``job`` label derived from
+  resource attributes: ``<service.namespace>/<service.name>`` when
+  ``service.namespace`` is set (matching ``services/common/observability.py``
+  using ``"sentinelops"``), or ``<service.name>`` when omitted.
+- Demo apps MUST set ``service.name`` equal to the datapoint ``service`` label
+  (and optionally ``service.namespace="sentinelops"``). This provider only
+  accepts metric series whose ``job`` matches ``self.job`` (for
+  ``honor_labels: false``), ``service``, or ``<service_namespace>/<service>``,
+  rejecting ``unknown_service:*``, mismatched ``job`` spoofs, core services,
+  probe routes, and unexpected labels.
 """
 from __future__ import annotations
 
@@ -63,6 +74,7 @@ DURATION_HISTOGRAM_BOUNDARIES_MS = (
 )
 
 DEFAULT_JOB = "otel-collector"
+DEFAULT_SERVICE_NAMESPACE = "sentinelops"
 DEFAULT_SCRAPE_INTERVAL_SECONDS = 5
 DEFAULT_WATERMARK_SECONDS = 30
 DEFAULT_MAX_AGE_SECONDS = 120
@@ -137,11 +149,30 @@ def _epoch_to_utc(epoch: float) -> str:
     return timestamp(datetime.fromtimestamp(epoch, timezone.utc))
 
 
-def _selector(job: str, name: str, method: str, route: str) -> str:
-    return ",".join(
+def _selector(job_selector: str, name: str, method: str, route: str) -> str:
+    extra = ",".join(
         f"{key}={json.dumps(value)}"
-        for key, value in (("job", job), ("service", name), ("method", method), ("route", route))
+        for key, value in (("service", name), ("method", method), ("route", route))
     )
+    return f"{job_selector},{extra}"
+
+
+def _allowed_jobs(job: str, name: str, service_namespace: str | None) -> frozenset[str]:
+    allowed = {job, name}
+    if service_namespace:
+        allowed.add(f"{service_namespace}/{name}")
+    return frozenset(allowed)
+
+
+def _job_selector(job: str, name: str, service_namespace: str | None) -> str:
+    allowed = [job, name]
+    if service_namespace:
+        allowed.append(f"{service_namespace}/{name}")
+    unique = list(dict.fromkeys(allowed))
+    if len(unique) == 1:
+        return f"job={json.dumps(unique[0])}"
+    pattern = "|".join(re.escape(item) for item in unique)
+    return f"job=~{json.dumps(pattern)}"
 
 
 def _parse_vector(body: Any, *, max_timestamp: float) -> list[tuple[dict[str, str], float]]:
@@ -242,6 +273,7 @@ class PrometheusAdminTelemetry:
         endpoint: str = "http://127.0.0.1:9090",
         *,
         job: str = DEFAULT_JOB,
+        service_namespace: str | None = DEFAULT_SERVICE_NAMESPACE,
         headers: Mapping[str, str] | None = None,
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -256,6 +288,8 @@ class PrometheusAdminTelemetry:
         self.endpoint = _validate_endpoint(endpoint)
         if not isinstance(job, str) or not _JOB_RE.fullmatch(job):
             raise ValueError("invalid Prometheus job label")
+        if service_namespace is not None and (not isinstance(service_namespace, str) or not _SERVICE_RE.fullmatch(service_namespace)):
+            raise ValueError("invalid service_namespace")
         if type(scrape_interval_seconds) is not int or not 1 <= scrape_interval_seconds <= 60 or 60 % scrape_interval_seconds:
             raise ValueError("scrape_interval_seconds must divide 60")
         if type(watermark_seconds) is not int or not 0 <= watermark_seconds <= 300:
@@ -269,6 +303,7 @@ class PrometheusAdminTelemetry:
         if type(bucket_count) is not int or not 1 <= bucket_count <= 60:
             raise ValueError("bucket_count must be between 1 and 60")
         self.job = job
+        self.service_namespace = service_namespace
         self.scrape_interval_seconds = scrape_interval_seconds
         self.expected_scrapes = 60 / scrape_interval_seconds
         self.watermark_seconds = watermark_seconds
@@ -297,14 +332,16 @@ class PrometheusAdminTelemetry:
     def _now(self) -> datetime:
         current = self._clock()
         timestamp(current)
-        return current
+        # Prometheus evaluates instant queries at millisecond precision and may
+        # round fractional microseconds up, tripping strict future-sample checks.
+        return datetime.fromtimestamp(math.floor(current.timestamp() * 1000) / 1000, timezone.utc)
 
     async def _query(self, expression: str, at: datetime) -> list[tuple[dict[str, str], float]]:
-        eval_time = at.timestamp()
+        eval_time = math.floor(at.timestamp() * 1000) / 1000
         try:
             response = await self._client.get(
                 f"{self.endpoint}/api/v1/query",
-                params={"query": expression, "time": eval_time},
+                params={"query": expression, "time": f"{eval_time:.3f}"},
             )
             response.raise_for_status()
             body = response.json()
@@ -312,8 +349,11 @@ class PrometheusAdminTelemetry:
             raise TelemetrySourceError(f"Prometheus query failed: {type(exc).__name__}") from exc
         return _parse_vector(body, max_timestamp=eval_time)
 
+    def _endpoint_selector(self, name: str, method: str, route: str) -> str:
+        return _selector(_job_selector(self.job, name, self.service_namespace), name, method, route)
+
     def _bucket_queries(self, name: str, method: str, route: str) -> dict[str, str]:
-        sel = _selector(self.job, name, method, route)
+        sel = self._endpoint_selector(name, method, route)
         job_sel = f"job={json.dumps(self.job)}"
         return {
             "requests": f"sum(increase({REQUESTS}{{{sel}}}[60s]))",
@@ -353,16 +393,17 @@ class PrometheusAdminTelemetry:
     async def discover(self) -> list[dict[str, str]]:
         """Discover non-core external HTTP endpoints with valid canonical labels."""
         now = self._now()
-        job_sel = f"job={json.dumps(self.job)}"
-        expression = f"max by (service, method, route) (timestamp({REQUESTS}{{{job_sel}}}))"
+        expression = f"max by (job, service, method, route) (timestamp({REQUESTS}))"
         samples = await self._query(expression, now)
         discovered: dict[tuple[str, str, str], float] = {}
         now_ts = now.timestamp()
         for labels, seen_ts in samples:
-            if set(labels) != {"service", "method", "route"}:
+            if set(labels) != {"job", "service", "method", "route"}:
                 continue
-            name, method, route = labels["service"], labels["method"], labels["route"]
+            job_label, name, method, route = labels["job"], labels["service"], labels["method"], labels["route"]
             if not (_is_valid_service(name) and _is_valid_method(method) and _is_valid_route(route)):
+                continue
+            if job_label not in _allowed_jobs(self.job, name, self.service_namespace):
                 continue
             if seen_ts <= 0 or seen_ts > now_ts:
                 continue
@@ -378,7 +419,7 @@ class PrometheusAdminTelemetry:
         """Verify telemetry freshness and completeness for one external endpoint."""
         _validate_endpoint_labels(name, method, route)
         now = self._now()
-        sel = _selector(self.job, name, method, route)
+        sel = self._endpoint_selector(name, method, route)
         last_seen_expr = f"max(timestamp({REQUESTS}{{{sel}}}))"
         hist_seen_expr = f"max(timestamp({DURATION}{{{sel}}}))"
         bucket_end = _latest_completed_bucket(now, self.watermark_seconds)
