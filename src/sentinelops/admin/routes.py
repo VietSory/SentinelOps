@@ -15,8 +15,6 @@ from sentinelops.admin.registry import (
     ServiceConflict,
     ServiceNotFound,
     ServiceValidationError,
-    HTTP_METHODS,
-    ROUTE_RE,
     validate_endpoint,
 )
 from sentinelops.api_http import ApiError
@@ -52,14 +50,7 @@ def _validate_discovery_items(items: Any) -> list[dict[str, str]]:
     for item in items:
         if not isinstance(item, dict) or not DISCOVERY_KEYS <= set(item):
             raise ValueError("discovery item is missing required fields")
-        name, method, route = item["name"], item["method"], item["route"]
-        if not isinstance(name, str) or not 1 <= len(name) <= 128 or any(ord(ch) < 32 for ch in name):
-            raise ValueError("discovery item name is invalid")
-        if not isinstance(method, str) or method not in HTTP_METHODS:
-            raise ValueError("discovery item method is invalid")
-        if (not isinstance(route, str) or not 1 <= len(route) <= 256
-                or not ROUTE_RE.fullmatch(route) or "//" in route or ".." in route.split("/")):
-            raise ValueError("discovery item route is invalid")
+        name, method, route = validate_endpoint(item["name"], item["method"], item["route"])
         normalized.append({
             "name": name,
             "method": method,
