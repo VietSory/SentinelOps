@@ -538,7 +538,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const resetEditorVerify = () => {
-    editorVerifyGuardRef.current?.cancel('editor');
+    editorVerifyGuardRef.current?.cancelAll();
     setEditorVerify(null);
     setEditorVerifying(false);
   };
@@ -584,6 +584,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const updateDraftField = <K extends keyof ServiceDraft>(key: K, value: ServiceDraft[K]) => {
+    editorVerifyGuardRef.current?.cancel('reload');
     setEditor((prev) => {
       if (!prev) return prev;
       const nextDraft = { ...prev.draft, [key]: value };
@@ -656,12 +657,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const handleReloadAfterConflict = async () => {
-    const items = await fetchServices(request).catch(() => null);
-    if (items) {
+    const guard = editor ? editorVerifyGuardRef.current! : historyGuardRef.current!;
+    const token = guard.start('reload');
+    try {
+      const items = await fetchServices(request, token.signal);
+      if (!guard.isCurrent('reload', token.id)) return;
       setServices(items);
       if (editor?.mode === 'edit') {
         const latest = items.find((s) => s.name === editor.draft.name);
-        if (latest && editorEndpointRef.current !== null) {
+        if (latest) {
           resetEditorVerify();
           const draft = draftFromService(latest);
           editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
@@ -687,6 +691,11 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
           void loadHistory(latest);
         }
       }
+    } catch (err) {
+      if (!guard.isCurrent('reload', token.id)) return;
+      setServicesError(normalizeError(err, isEn));
+    } finally {
+      guard.finish('reload', token.id);
     }
   };
 
@@ -703,6 +712,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     setTouchedFields({ name: true, method: true, route: true, p95_ms: true, error_rate_pct: true });
     if (Object.keys(errors).length > 0) return;
 
+    editorVerifyGuardRef.current?.cancel('reload');
     setEditorSaving(true);
     setEditorError(null);
     try {
@@ -760,7 +770,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const openHistory = (service: Service) => {
-    historyGuardRef.current?.cancel('history');
+    historyGuardRef.current?.cancelAll();
     historyServiceNameRef.current = service.name;
     setHistoryTarget(service);
     setHistoryItems([]);
@@ -771,7 +781,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const closeHistory = () => {
     if (restoring) return;
-    historyGuardRef.current?.cancel('history');
+    historyGuardRef.current?.cancelAll();
     historyServiceNameRef.current = null;
     setHistoryTarget(null);
     setHistoryItems([]);
@@ -795,6 +805,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       return;
     }
     const targetName = historyTarget.name;
+    historyGuardRef.current?.cancel('reload');
     setRestoring(true);
     setHistoryError(null);
     try {

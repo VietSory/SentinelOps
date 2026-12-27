@@ -492,6 +492,37 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             assert store.services["shipping-service"]["error_rate_pct"] == 2
             state["completed_flows"].append("history_and_restore_rev5")
 
+            # Hold a decoded 409 reload until the operator opens a different form.
+            svc_row.get_by_role("button", name="Sửa").click()
+            latest = store.services["shipping-service"]
+            status, _ = store.put_service("shipping-service", {**latest, "p95_ms": 900}, actor="other-admin")
+            assert status == 200
+            dialog.get_by_label(re.compile(r"p95")).fill("450")
+            dialog.get_by_role("button", name=re.compile(r"Lưu thay đổi")).click()
+            dialog.get_by_test_id("admin-error-conflict").wait_for()
+            page.evaluate("""() => {
+              const original = Response.prototype.json;
+              Response.prototype.json = async function () {
+                const body = await original.call(this);
+                if (this.url.endsWith('/v1/admin/services')) {
+                  Response.prototype.json = original;
+                  await new Promise(resolve => { window.resumeReload = resolve; });
+                }
+                return body;
+              };
+            }""")
+            dialog.get_by_role("button", name="Tải bản mới nhất").click()
+            page.wait_for_function("() => typeof window.resumeReload === 'function'")
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="Thêm dịch vụ").first.click()
+            create = dialog.get_by_role("button", name="Tạo service")
+            create.wait_for()
+            page.evaluate("() => { window.resumeReload(); }")
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            assert create.is_visible(), "A late conflict reload replaced the new service form"
+            page.keyboard.press("Escape")
+            state["completed_flows"].append("ignore_closed_editor_reload")
+
             # Verify no /v1/incidents call fired during entire interactive Admin workflow
             assert not state["incident_calls"], f"Incident calls during Admin: {state['incident_calls']}"
 
@@ -795,6 +826,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         and set(admin_res["completed_flows"]) == {
             "services_loaded", "discovery_and_verify", "create_rev1",
             "edit_rev2", "toggle_disable_enable", "history_and_restore_rev5",
+            "ignore_closed_editor_reload",
         }
         and denied_scope_res["landed_admin"]
         and denied_scope_res["assert_403_visible"]
