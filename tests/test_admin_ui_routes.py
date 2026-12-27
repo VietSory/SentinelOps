@@ -8,7 +8,7 @@ from sentinelops.api_settings import Settings
 from sentinelops.oidc import OidcConfig
 from sentinelops.ui.routes import ASSETS
 
-REAL_DIST = Path("/tmp/p1-qa/web/dist")
+REAL_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
 ISSUER = "https://idp.example/pool"
 
 
@@ -44,8 +44,8 @@ def test_admin_ui_dist_settings_validation(monkeypatch):
     for bad in ("", "   ", "http://example.invalid/dist", "/tmp/a\x00b"):
         with pytest.raises(ValueError, match="SENTINELOPS_ADMIN_UI_DIST"):
             Settings(admin_ui_dist=bad)
-    monkeypatch.setenv("SENTINELOPS_ADMIN_UI_DIST", "/tmp/p1-qa/web/dist")
-    assert Settings.from_env().admin_ui_dist == "/tmp/p1-qa/web/dist"
+    monkeypatch.setenv("SENTINELOPS_ADMIN_UI_DIST", str(REAL_DIST))
+    assert Settings.from_env().admin_ui_dist == str(REAL_DIST)
 
 
 def test_legacy_default_and_feature_off_return_404_for_admin_ui(tmp_path):
@@ -129,7 +129,7 @@ def test_admin_react_routes_reload_legacy_preservation_mime_csp_and_traversal(tm
 
 def test_real_web_dist_build_serves_all_assets_and_routes():
     if not (REAL_DIST / "index.html").is_file():
-        pytest.skip("/tmp/p1-qa/web/dist not present")
+        pytest.skip(f"{REAL_DIST} not present")
     settings = Settings(admin_enabled=True, admin_ui_dist=str(REAL_DIST))
     with TestClient(create_app(settings)) as api:
         index_html = (REAL_DIST / "index.html").read_text(encoding="utf-8")

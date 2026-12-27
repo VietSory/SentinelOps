@@ -689,7 +689,10 @@ jobs:
           VITE_BASE_PATH: /ui/
       - run: node --test web/tests/*.test.mjs
       - run: node --test tests/ui/*.test.mjs
-      - run: pytest -q tests/test_operator_ui.py tests/test_api.py tests/test_incident_api_contracts.py
+      - name: Verify API, Admin UI routes and built web/dist
+        run: |
+          test -f web/dist/index.html || { echo 'web/dist/index.html is missing after build' >&2; exit 1; }
+          pytest -q tests/test_operator_ui.py tests/test_api.py tests/test_incident_api_contracts.py tests/test_admin_ui_routes.py
       - run: python -m playwright install --with-deps chromium
       - name: Verify Admin and Operations in Chromium
         run: |
