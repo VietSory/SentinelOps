@@ -137,22 +137,17 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         and resolved_admin_provider is not None
         and callable(getattr(resolved_admin_provider, "buckets", None))
     ):
-        try:
-            from sentinelops.admin.runtime import DynamicSloRuntime
-        except ModuleNotFoundError as exc:
-            if exc.name not in ("sentinelops.admin.runtime", "sentinelops.admin.evaluation"):
-                raise
-            logger.warning("dynamic_slo_runtime_unavailable module=%s", exc.name)
-        else:
-            runtime_db_path = Path(resolved_admin_registry.path).with_name(
-                f"{Path(resolved_admin_registry.path).stem}.slo.db"
-            )
-            dynamic_slo_runtime = DynamicSloRuntime(
-                db_path=runtime_db_path,
-                registry=resolved_admin_registry,
-                provider=resolved_admin_provider,
-                close_provider=False,
-            )
+        from sentinelops.admin.runtime import DynamicSloRuntime
+
+        runtime_db_path = Path(resolved_admin_registry.path).with_name(
+            f"{Path(resolved_admin_registry.path).stem}.slo.db"
+        )
+        dynamic_slo_runtime = DynamicSloRuntime(
+            db_path=runtime_db_path,
+            registry=resolved_admin_registry,
+            provider=resolved_admin_provider,
+            close_provider=False,
+        )
     if explanation_provider is None:
         if settings.llm_base_url is not None:
             llm_runtime, explanation_provider = openai_responses_provider(

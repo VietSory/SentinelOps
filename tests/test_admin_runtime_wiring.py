@@ -1,12 +1,10 @@
 from datetime import datetime, timedelta, timezone
-import importlib.util
 import json
 import time
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 import jwt
-import pytest
 
 from sentinelops.api import create_app
 from sentinelops.api_settings import Settings
@@ -19,13 +17,6 @@ ADMIN = "fixture-admin-" + "a" * 40
 ISSUER, AUDIENCE = "https://idp.example/pool", "sentinelops-api"
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 JWKS = {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(RSA_KEY.public_key())), "kid": "rsa-1", "alg": "RS256", "use": "sig"}]}
-
-
-def _has_runtime() -> bool:
-    return (
-        importlib.util.find_spec("sentinelops.admin.runtime") is not None
-        and importlib.util.find_spec("sentinelops.admin.evaluation") is not None
-    )
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -86,6 +77,7 @@ def test_dynamic_slo_runtime_stays_off_when_flag_disabled_or_unconfigured(tmp_pa
     assert off.state.dynamic_slo_runtime is None
     with TestClient(off) as api:
         assert api.get("/v1/operations/external-incidents", headers=bearer(OPERATOR)).status_code == 404
+        assert api.get("/ui/auth-config").json() == {"mode": "manual"}
     assert not (tmp_path / "admin.slo.db").exists()
 
     # Flag on but missing DB path: runtime not created, route stays 404.
@@ -106,7 +98,6 @@ def test_dynamic_slo_runtime_stays_off_when_flag_disabled_or_unconfigured(tmp_pa
         assert api.get("/v1/operations/external-incidents", headers=bearer(OPERATOR)).status_code == 404
 
 
-@pytest.mark.skipif(not _has_runtime(), reason="requires b2feac7 runtime.py and e9f9578 evaluation.py")
 def test_dynamic_slo_runtime_wires_api_auth_live_config_update_and_separate_db(tmp_path):
     db = tmp_path / "admin.db"
     expected_slo_db = tmp_path / "admin.slo.db"
@@ -189,7 +180,6 @@ def test_dynamic_slo_runtime_wires_api_auth_live_config_update_and_separate_db(t
     assert provider.closed is False
 
 
-@pytest.mark.skipif(not _has_runtime(), reason="requires b2feac7 runtime.py and e9f9578 evaluation.py")
 def test_dynamic_slo_runtime_oidc_operator_isolation(tmp_path):
     v = make_verifier()
     cfg = v.config
@@ -206,7 +196,6 @@ def test_dynamic_slo_runtime_oidc_operator_isolation(tmp_path):
         assert api.get("/v1/operations/external-incidents", headers=bearer(oidc_token(cfg.operator_scope))).status_code == 200
 
 
-@pytest.mark.skipif(not _has_runtime(), reason="requires b2feac7 runtime.py and e9f9578 evaluation.py")
 def test_lifespan_stops_runtime_before_closing_owned_provider(tmp_path):
     events = []
     settings = Settings(
