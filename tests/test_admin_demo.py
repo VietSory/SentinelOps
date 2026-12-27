@@ -114,6 +114,72 @@ class AdminDemoTest(unittest.TestCase):
         self.shipping_server.server_close()
         self.collector.close()
 
+    def test_distributed_enrollment_preserves_trace_and_metric_continuity(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        def serve(**kwargs):
+            server, _, _ = student_api.create_server(port=0, otlp_endpoint=self.collector.url, **kwargs)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server.server_address[1]
+
+        database = self.enterContext(TemporaryDirectory())
+        course = serve(service="course-service", database=f"{database}/course.db")
+        grade = serve(service="grade-service")
+        student = serve(course_port=course, grade_port=grade)
+        urls = [f"http://127.0.0.1:{port}" for port in (student, course, grade)]
+
+        def flush():
+            for url in urls:
+                code, body = _http_get(url + "/_demo/flush")
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(body)["export_errors"], 0)
+
+        self.assertEqual(_http_get(urls[0] + "/")[0], 200)
+        payload = {"code": "INT305", "action": "enroll"}
+        request = Request(
+            urls[0] + "/v1/student/enroll",
+            data=json.dumps(payload).encode(),
+            headers={"traceparent": f"00-{'a'*32}-{'b'*16}-01", "Content-Type": "application/json"},
+        )
+        with urlopen(request, timeout=3) as response:
+            self.assertEqual(json.load(response)["course"]["seats_used"], 39)
+        flush()
+        self.assertEqual(len(self.collector.traces), 2)
+        spans = [span for trace in self.collector.traces
+                 for span in trace["resourceSpans"][0]["scopeSpans"][0]["spans"]]
+        self.assertEqual(len(spans), 4)
+        by_parent = {s["parentSpanId"]: s for s in spans}
+        parent = "b" * 16
+        for name, kind in (("POST /v1/student/enroll", 2), ("POST /v1/courses/enroll", 3),
+                           ("POST /v1/courses/enroll", 2), ("UPDATE courses", 3)):
+            span = by_parent[parent]
+            self.assertEqual((span["traceId"], span["kind"], span["name"]), ("a" * 32, kind, name))
+            parent = span["spanId"]
+        self.assertEqual(_attrs_to_dict(span["attributes"])["db.system.name"], "sqlite")
+
+        self.assertEqual(_http_post_json(urls[1] + "/_demo/telemetry-control", {"drop_traces": True})[0], 200)
+        status, result = _http_post_json(urls[0] + "/v1/student/enroll", payload)
+        self.assertEqual((status, result["course"]["seats_used"]), (200, 39))
+        flush()
+        self.assertEqual((len(self.collector.traces), len(self.collector.metrics)), (3, 4))
+        self.assertEqual(json.loads(_http_get(urls[1] + "/_demo/flush")[1])["traces_dropped"], 1)
+        _http_post_json(urls[1] + "/_demo/fault", {"enabled": True})
+        self.assertEqual(_http_post_json(urls[0] + "/v1/student/enroll", payload)[0], 503)
+        self.assertEqual(_http_get(urls[0] + "/v1/student/grades")[0], 200)
+        flush()
+
+    def test_balanced_academic_traffic(self) -> None:
+        summary = traffic.run_traffic(target="academic", count=9, student_url=self.student_url)
+        self.assertEqual(summary["statuses"], {"200": 9})
+        self.assertEqual(summary["routes"], {
+            "student-api GET /v1/student/grades": 3,
+            "student-api GET /v1/student/courses": 3,
+            "student-api POST /v1/student/enroll": 3,
+        })
+        self.assertEqual(_http_get(self.student_url + "/_demo/flush")[0], 200)
+
     def test_student_portal_html_and_apis(self) -> None:
         code, html = _http_get(f"{self.student_url}/")
         self.assertEqual(code, 200)

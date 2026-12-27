@@ -13,10 +13,12 @@ Every HTTP metric datapoint carries canonical attributes:
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import random
+import re
 import secrets
 import threading
 import time
@@ -140,6 +142,34 @@ class FaultController:
             return code, delay_ms
 
 
+class RequestTrace:
+    """A server span and its local children. Propagate W3C version 00 only."""
+
+    def __init__(self, traceparent: str = "") -> None:
+        match = re.fullmatch(r"00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})", traceparent)
+        self.parent_id = None
+        self.flags = "01"
+        if match and int(match[1], 16) and int(match[2], 16):
+            self.trace_id, self.parent_id, self.flags = match.groups()
+        else:
+            self.trace_id = secrets.token_hex(16)
+        self.server_id = secrets.token_hex(8)
+        self.children: list[dict[str, Any]] = []
+
+    def child(self, span_id: str, name: str, start_ns: int, attributes: dict, status: int) -> None:
+        self.children.append({
+            "traceId": self.trace_id,
+            "spanId": span_id,
+            "parentSpanId": self.server_id,
+            "name": name,
+            "kind": 3,
+            "startTimeUnixNano": str(start_ns),
+            "endTimeUnixNano": str(time.time_ns()),
+            "attributes": _attributes(attributes),
+            "status": {"code": 2 if status >= 500 else 1},
+        })
+
+
 class OTelHttpEmitter:
     """Buffers HTTP request telemetry and optionally exports cumulative OTLP/HTTP JSON."""
 
@@ -161,6 +191,11 @@ class OTelHttpEmitter:
         self._hist_counts: dict[tuple[str, str, int], int] = {}
         self._hist_sums_ms: dict[tuple[str, str, int], float] = {}
         self._hist_buckets: dict[tuple[str, str, int], list[int]] = {}
+        self._pending = threading.Condition(self._lock)
+        self._requests_in_flight = 0
+        self._export_lock = threading.Lock()
+        self._drop_traces = False
+        self._trace_errors = self._metric_errors = self._traces_dropped = 0
         self._export_errors = 0
         self._exported_count = 0
 
@@ -194,6 +229,26 @@ class OTelHttpEmitter:
             self._hist_sums_ms[key] = h_sum
             return req_total, err_total, h_count, h_sum, list(buckets)
 
+    @contextmanager
+    def request(self):
+        # An HTTP response can reach the client before record() has started.
+        with self._pending:
+            self._requests_in_flight += 1
+        try:
+            yield
+        finally:
+            with self._pending:
+                self._requests_in_flight -= 1
+                self._pending.notify_all()
+
+    def flush(self) -> bool:
+        with self._pending:
+            return self._pending.wait_for(lambda: not self._requests_in_flight, timeout=5)
+
+    def set_drop_traces(self, drop: bool) -> None:
+        with self._lock:
+            self._drop_traces = drop
+
     def record(
         self,
         *,
@@ -202,6 +257,7 @@ class OTelHttpEmitter:
         status: int,
         start_ns: int,
         end_ns: int,
+        trace: RequestTrace | None = None,
     ) -> dict[str, Any]:
         method_up = method.upper()
         latency_ms = max(0.0, (end_ns - start_ns) / 1_000_000.0)
@@ -214,24 +270,27 @@ class OTelHttpEmitter:
             "latency_ms": round(latency_ms, 3),
             "at": utc_now_iso(),
         }
-        cum = self._update_cumulative(
-            method=method_up,
-            route=route,
-            status=status,
-            latency_ms=latency_ms,
-        )
-        with self._lock:
-            self._records.append(entry)
-
-        if self.otlp_endpoint:
-            self._export_otlp(
+        # Keep cumulative samples in emission order even under concurrent load.
+        with self._export_lock:
+            cum = self._update_cumulative(
                 method=method_up,
                 route=route,
                 status=status,
-                start_ns=start_ns,
-                end_ns=end_ns,
-                cumulative=cum,
+                latency_ms=latency_ms,
             )
+            with self._lock:
+                self._records.append(entry)
+
+            if self.otlp_endpoint:
+                self._export_otlp(
+                    method=method_up,
+                    route=route,
+                    status=status,
+                    start_ns=start_ns,
+                    end_ns=end_ns,
+                    cumulative=cum,
+                    trace=trace or RequestTrace(),
+                )
         return entry
 
     def recent(self, limit: int = 50) -> dict[str, Any]:
@@ -243,6 +302,10 @@ class OTelHttpEmitter:
                 "otlp_endpoint": self.otlp_endpoint,
                 "exported_count": self._exported_count,
                 "export_errors": self._export_errors,
+                "drop_traces": self._drop_traces,
+                "trace_errors": self._trace_errors,
+                "metric_errors": self._metric_errors,
+                "traces_dropped": self._traces_dropped,
                 "items": items,
             }
 
@@ -254,6 +317,7 @@ class OTelHttpEmitter:
         status: int,
         start_ns: int,
         end_ns: int,
+        trace: RequestTrace,
     ) -> dict[str, Any]:
         span_attrs = {
             "service": self.service_name,
@@ -276,15 +340,17 @@ class OTelHttpEmitter:
                             "scope": {"name": "admin_demo.http", "version": "1.0.0"},
                             "spans": [
                                 {
-                                    "traceId": secrets.token_hex(16),
-                                    "spanId": secrets.token_hex(8),
+                                    "traceId": trace.trace_id,
+                                    "spanId": trace.server_id,
+                                    **({"parentSpanId": trace.parent_id} if trace.parent_id else {}),
                                     "name": f"{method} {route}",
                                     "kind": 2,  # SPAN_KIND_SERVER
                                     "startTimeUnixNano": str(start_ns),
                                     "endTimeUnixNano": str(end_ns),
                                     "attributes": _attributes(span_attrs),
                                     "status": span_status,
-                                }
+                                },
+                                *trace.children,
                             ],
                         }
                     ],
@@ -410,9 +476,12 @@ class OTelHttpEmitter:
         start_ns: int,
         end_ns: int,
         cumulative: tuple[int, int | None, int, float, list[int]],
+        trace: RequestTrace,
     ) -> None:
         assert self.otlp_endpoint is not None
-        ok_trace = self._post_json(
+        with self._lock:
+            dropped = self._drop_traces or not (int(trace.flags, 16) & 1)
+        ok_trace = dropped or self._post_json(
             f"{self.otlp_endpoint}/v1/traces",
             self._build_trace_payload(
                 method=method,
@@ -420,6 +489,7 @@ class OTelHttpEmitter:
                 status=status,
                 start_ns=start_ns,
                 end_ns=end_ns,
+                trace=trace,
             ),
         )
         ok_metric = self._post_json(
@@ -433,6 +503,9 @@ class OTelHttpEmitter:
             ),
         )
         with self._lock:
+            self._trace_errors += int(not ok_trace)
+            self._metric_errors += int(not ok_metric)
+            self._traces_dropped += int(dropped)
             if ok_trace and ok_metric:
                 self._exported_count += 1
             else:
