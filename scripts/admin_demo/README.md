@@ -27,13 +27,18 @@ Truyền `--otlp-endpoint http://127.0.0.1:4318` hoặc đặt biến môi trư�
 
 Mỗi request nghiệp vụ được ghi nhận cục bộ (`GET /_demo/telemetry`) và xuất tới:
 - `POST /v1/traces` (`resourceSpans`)
-- `POST /v1/metrics` (`resourceMetrics`, histogram `http.server.request.duration`)
+- `POST /v1/metrics` (`resourceMetrics`, **CUMULATIVE**, `aggregationTemporality: 2`):
+  - Counter `sentinelops_http_requests` (`unit="{request}"`, `isMonotonic: true`) → `sentinelops_http_requests_total`
+  - Histogram `sentinelops_http_request_duration_ms` (`unit="ms"`, 19 bounds `DURATION_HISTOGRAM_BOUNDARIES_MS`: `0..10000`) → `sentinelops_http_request_duration_ms_milliseconds_bucket`
+  - Counter `sentinelops_http_errors` (`unit="{error}"`, `isMonotonic: true`, xuất khi `status_code >= 500`) → `sentinelops_http_errors_total`
 
-Thuộc tính chuẩn:
-- Resource: `service.name` (`student-api`, `shipping-service`)
-- Span / Metric: `http.request.method`, `http.route`, `http.response.status_code`, duration (`endTimeUnixNano - startTimeUnixNano` / `http.server.request.duration`).
+Nhãn bắt buộc trên **mỗi datapoint** (khớp `sentinelops.admin.telemetry`):
+- `service`: slug chữ thường (`student-api`, `shipping-service`)
+- `method`: HTTP method chữ hoa (`GET`, `POST`, ...)
+- `route`: template bắt đầu bằng `/` (không chứa query/ID/probe/unmatched)
+- `status_code`: mã HTTP dạng số (`200`, `503`, ...)
 
-Quy ước telemetry này giữ tối giản để phối hợp đồng bộ với HQ sau.
+Resource trace/metric đồng thời gắn `service.name`. Route 404 không khớp và `/_demo/*` không xuất metric để tránh rác discovery.
 
 ## Bơm lỗi 503 cục bộ có kiểm soát
 

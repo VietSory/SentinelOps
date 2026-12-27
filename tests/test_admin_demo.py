@@ -199,10 +199,21 @@ class AdminDemoTest(unittest.TestCase):
     def test_otel_http_export_fields(self) -> None:
         _http_get(f"{self.student_url}/v1/student/grades")
         _http_get(f"{self.shipping_url}/v1/shipping/quote?from=DaNang&to=Hanoi&weight_kg=1.0")
-        self.collector.wait_for(traces=2, metrics=2)
+        _http_get(f"{self.shipping_url}/v1/shipping/quote?from=DaNang&to=Hanoi&weight_kg=2.0")
+        # Unmatched 404 must not pollute telemetry/discovery.
+        code_404, _ = _http_get(f"{self.shipping_url}/unknown/path")
+        self.assertEqual(code_404, 404)
+        # Controlled 503 must emit sentinelops_http_errors counter.
+        _http_post_json(
+            f"{self.shipping_url}/_demo/fault",
+            {"enabled": True, "error_rate": 1.0, "route": "/v1/shipping/quote"},
+        )
+        code_503, _ = _http_get(f"{self.shipping_url}/v1/shipping/quote?from=DaNang&to=Hanoi&weight_kg=1.0")
+        self.assertEqual(code_503, 503)
+        self.collector.wait_for(traces=4, metrics=4)
 
-        self.assertEqual(len(self.collector.traces), 2)
-        self.assertEqual(len(self.collector.metrics), 2)
+        self.assertEqual(len(self.collector.traces), 4)
+        self.assertEqual(len(self.collector.metrics), 4)
 
         seen_services = set()
         for trace in self.collector.traces:
@@ -214,14 +225,90 @@ class AdminDemoTest(unittest.TestCase):
             self.assertIn("http.request.method", s_attrs)
             self.assertIn("http.route", s_attrs)
             self.assertIn("http.response.status_code", s_attrs)
+            self.assertEqual(s_attrs["service"], r_attrs["service.name"])
             self.assertGreaterEqual(int(span["endTimeUnixNano"]), int(span["startTimeUnixNano"]))
 
         self.assertEqual(seen_services, {"student-api", "shipping-service"})
 
-        metric = self.collector.metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
-        self.assertEqual(metric["name"], "http.server.request.duration")
-        dp = metric["histogram"]["dataPoints"][0]
-        self.assertGreaterEqual(dp["sum"], 0.0)
+        expected_bounds = [
+            0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000,
+            1250, 1500, 2000, 2500, 4000, 5000, 7500, 10000,
+        ]
+        shipping_200_counts: list[int] = []
+        shipping_503_errors: list[int] = []
+
+        for payload in self.collector.metrics:
+            rm = payload["resourceMetrics"][0]
+            r_service = _attrs_to_dict(rm["resource"]["attributes"])["service.name"]
+            by_name = {m["name"]: m for m in rm["scopeMetrics"][0]["metrics"]}
+
+            self.assertIn("sentinelops_http_requests", by_name)
+            self.assertIn("sentinelops_http_request_duration_ms", by_name)
+
+            req_metric = by_name["sentinelops_http_requests"]
+            self.assertEqual(req_metric["unit"], "{request}")
+            self.assertEqual(req_metric["sum"]["aggregationTemporality"], 2)  # CUMULATIVE
+            self.assertTrue(req_metric["sum"]["isMonotonic"])
+            req_dp = req_metric["sum"]["dataPoints"][0]
+            req_attrs = _attrs_to_dict(req_dp["attributes"])
+            self.assertEqual(set(req_attrs), {"service", "method", "route", "status_code"})
+            self.assertEqual(req_attrs["service"], r_service)
+            self.assertIsInstance(req_attrs["status_code"], int)
+            self.assertTrue(req_attrs["route"].startswith("/"))
+            req_val = int(req_dp["asInt"])
+
+            dur_metric = by_name["sentinelops_http_request_duration_ms"]
+            self.assertEqual(dur_metric["unit"], "ms")
+            self.assertEqual(dur_metric["histogram"]["aggregationTemporality"], 2)  # CUMULATIVE
+            dur_dp = dur_metric["histogram"]["dataPoints"][0]
+            dur_attrs = _attrs_to_dict(dur_dp["attributes"])
+            self.assertEqual(dur_attrs, req_attrs)
+            self.assertEqual(dur_dp["explicitBounds"], expected_bounds)
+            bucket_counts = [int(c) for c in dur_dp["bucketCounts"]]
+            self.assertEqual(len(bucket_counts), len(expected_bounds) + 1)
+            self.assertEqual(sum(bucket_counts), req_val)
+            self.assertEqual(int(dur_dp["count"]), req_val)
+            self.assertGreaterEqual(dur_dp["sum"], 0.0)
+
+            if req_attrs["status_code"] >= 500:
+                self.assertIn("sentinelops_http_errors", by_name)
+                err_metric = by_name["sentinelops_http_errors"]
+                self.assertEqual(err_metric["unit"], "{error}")
+                self.assertEqual(err_metric["sum"]["aggregationTemporality"], 2)
+                self.assertTrue(err_metric["sum"]["isMonotonic"])
+                err_dp = err_metric["sum"]["dataPoints"][0]
+                self.assertEqual(_attrs_to_dict(err_dp["attributes"]), req_attrs)
+                shipping_503_errors.append(int(err_dp["asInt"]))
+            else:
+                self.assertNotIn("sentinelops_http_errors", by_name)
+
+            if r_service == "shipping-service" and req_attrs["status_code"] == 200:
+                shipping_200_counts.append(req_val)
+
+        # Cumulative counter must grow 1 -> 2 across the two shipping 200 requests.
+        self.assertEqual(sorted(shipping_200_counts), [1, 2])
+        self.assertEqual(shipping_503_errors, [1])
+
+    def test_provider_convention_constants(self) -> None:
+        from scripts.admin_demo import otel
+
+        self.assertEqual(otel.REQUEST_METRIC, "sentinelops_http_requests")
+        self.assertEqual(otel.DURATION_METRIC, "sentinelops_http_request_duration_ms")
+        self.assertEqual(otel.ERROR_METRIC, "sentinelops_http_errors")
+        self.assertEqual(otel.AGGREGATION_TEMPORALITY_CUMULATIVE, 2)
+        self.assertEqual(
+            otel.DURATION_HISTOGRAM_BOUNDARIES_MS,
+            (
+                0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000,
+                1250, 1500, 2000, 2500, 4000, 5000, 7500, 10000,
+            ),
+        )
+        # Verify bucket placement boundary semantics (<= bound).
+        self.assertEqual(otel._bucket_index(0), 0)
+        self.assertEqual(otel._bucket_index(5), 1)
+        self.assertEqual(otel._bucket_index(5.1), 2)
+        self.assertEqual(otel._bucket_index(10000), 18)
+        self.assertEqual(otel._bucket_index(10001), 19)
 
     def test_reproducible_traffic_plan_and_run(self) -> None:
         plan_a = traffic.build_plan(
