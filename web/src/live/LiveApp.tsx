@@ -5,6 +5,7 @@ import {
   ADMIN_PATH,
   OPERATIONS_PATH,
   CALLBACK_PATH,
+  canReuseSessionForOperations,
   clearPendingReturnPath,
   consumePendingReturnPath,
   createAdminRequester,
@@ -175,12 +176,19 @@ export default function LiveApp() {
   const [adminForbidden,setAdminForbidden]=React.useState(false);
   const [adminRetryKey,setAdminRetryKey]=React.useState(0);
   const accessTokenRef=React.useRef<string|null>(null);
-  const pendingOpsSessionRef=React.useRef<{token:string;canApprove:boolean}|null>(null);
+  const pendingOpsSessionRef=React.useRef<{token:string;canApprove:boolean;canUseOperations:boolean}|null>(null);
   const adminHeadingRef=React.useRef<HTMLHeadingElement|null>(null);
   const isAdmin=route==='admin';
   const adminScope=getAdminScope(authConfig);
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
+  const [authSwitchNotice,setAuthSwitchNotice]=React.useState('');
   const hasSession=Boolean(state.session||adminSessionActive);
+  const routeRef=React.useRef<AppRoute>(route);
+  const modeRef=React.useRef<string>(mode);
+  const hasSessionRef=React.useRef<boolean>(hasSession);
+  routeRef.current=route;
+  modeRef.current=mode;
+  hasSessionRef.current=hasSession;
   const [error,setError]=React.useState('');
   const [linkedIncidentId,setLinkedIncidentId]=React.useState<string|null>(null);
   const [loadedRows,setLoadedRows]=React.useState<Row[]>([]);
@@ -226,6 +234,7 @@ export default function LiveApp() {
     setAdminSessionActive(false);
     setTokenHasAdmin(null);
     setAdminForbidden(false);
+    setAuthSwitchNotice('');
     client.current=null; login.current?.clear();engine.current?.disconnect();
     setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
     setContexts({});setEpisodes(null);
@@ -236,34 +245,55 @@ export default function LiveApp() {
   const startDeferredOpsSession=React.useCallback(()=>{
     const pending=pendingOpsSessionRef.current;
     if(!pending||!engine.current)return;
+    if(!pending.canUseOperations){
+      // Never mix an Admin-only or opaque local Admin token into Operations.
+      disconnect();
+      setAuthSwitchNotice(isEn
+        ? 'The Admin-only session cannot be reused for Operations. Sign in again with an Operations token.'
+        : 'Phiên local/Admin không được dùng lại cho Operations. Hãy đăng nhập lại bằng token Operations.');
+      return;
+    }
     pendingOpsSessionRef.current=null;
     setAdminSessionActive(false);
+    setAuthSwitchNotice('');
     void engine.current.connect(pending.token,{canApprove:pending.canApprove,incidentId:null});
-  },[]);
+  },[disconnect,isEn]);
+  const transitionRoute=React.useCallback((next:AppRoute)=>{
+    const previous=routeRef.current;
+    const crossingBoundary=previous!==next;
+    const hadSession=hasSessionRef.current;
+    if(crossingBoundary&&modeRef.current==='manual'&&hadSession){
+      // Manual local mode never shares tokens across Operations <-> Admin in either direction.
+      disconnect();
+      setAuthSwitchNotice(next==='admin'
+        ?(isEn?'Local Operations session is not reused for Admin. Sign in again with an Admin token.'
+              :'Phiên local Operations không được dùng lại cho Admin. Hãy đăng nhập lại bằng token Admin.')
+        :(isEn?'Local Admin session is not reused for Operations. Sign in again with an Operations token.'
+              :'Phiên local Admin không được dùng lại cho Operations. Hãy đăng nhập lại bằng token Operations.'));
+    }else if(next==='operations'){
+      setAdminForbidden(false);
+      startDeferredOpsSession();
+    }else if(next==='admin'){
+      activeDrainRef.current?.abort();activeDrainRef.current=null;
+      hydrationSessionRef.current?.controller.abort();hydrationSessionRef.current=null;
+    }
+    setRoute(next);
+  },[disconnect,isEn,startDeferredOpsSession]);
   const navigateRoute=React.useCallback((next:AppRoute)=>{
     const target=next==='admin'?ADMIN_PATH:OPERATIONS_PATH;
     if(window.location.pathname!==target) window.history.pushState(null,'',target);
-    if(next==='operations'){
-      setAdminForbidden(false);
-      startDeferredOpsSession();
-    }
-    setRoute(next);
+    transitionRoute(next);
     window.scrollTo({top:0,behavior:'smooth'});
-  },[startDeferredOpsSession]);
+  },[transitionRoute]);
   const openAdmin=React.useCallback(()=>navigateRoute('admin'),[navigateRoute]);
   const exitAdmin=React.useCallback(()=>navigateRoute('operations'),[navigateRoute]);
   React.useEffect(()=>{
     const onPopState=()=>{
-      const next=routeFromPathname(window.location.pathname);
-      if(next==='operations'){
-        setAdminForbidden(false);
-        startDeferredOpsSession();
-      }
-      setRoute(next);
+      transitionRoute(routeFromPathname(window.location.pathname));
     };
     window.addEventListener('popstate',onPopState);
     return()=>window.removeEventListener('popstate',onPopState);
-  },[startDeferredOpsSession]);
+  },[transitionRoute]);
   React.useEffect(()=>{
     if(isAdmin&&hasSession) adminHeadingRef.current?.focus();
   },[isAdmin,hasSession,adminForbidden,tokenHasAdmin]);
@@ -275,10 +305,10 @@ export default function LiveApp() {
   React.useEffect(()=>{
     let disposed=false;
     const callback=window.location.pathname===CALLBACK_PATH?window.location.href:null;
-    if(callback){
-      const returnPath=safeInternalReturnPath(consumePendingReturnPath());
-      window.history.replaceState(null,'',returnPath);
-      setRoute(routeFromPathname(returnPath));
+    const callbackReturnPath=callback?safeInternalReturnPath(consumePendingReturnPath()):null;
+    if(callbackReturnPath){
+      window.history.replaceState(null,'',callbackReturnPath);
+      setRoute(routeFromPathname(callbackReturnPath));
     }else if(window.location.pathname==='/ui/admin'){
       window.history.replaceState(null,'',ADMIN_PATH);
     }
@@ -303,9 +333,10 @@ export default function LiveApp() {
             accessTokenRef.current=session.accessToken;
             setTokenHasAdmin(hasJwtScope(session.accessToken,configuredAdminScope));
             setAdminForbidden(false);
-            if(isAdminRoute(window.location.pathname)){
+            if(callbackReturnPath&&isAdminRoute(callbackReturnPath)){
               // Keep Admin strictly free of /v1/incidents calls until the user enters Operations.
-              pendingOpsSessionRef.current={token:session.accessToken,canApprove:session.canApprove};
+              const canUseOps=canReuseSessionForOperations(config.mode,session.accessToken,config);
+              pendingOpsSessionRef.current={token:session.accessToken,canApprove:session.canApprove,canUseOperations:canUseOps};
               setAdminSessionActive(true);
               setLinkedIncidentId(null);
             }else{
@@ -389,10 +420,12 @@ export default function LiveApp() {
   // Drain all remaining pages from GET /v1/incidents (which returns rows in ascending
   // created_at order) before exposing the merged dataset so newest incidents are never missed.
   React.useEffect(()=>{
-    if(!state.session){
+    if(!state.session||isAdmin){
       activeDrainRef.current?.abort();activeDrainRef.current=null;
-      lastDrainedRowsRef.current=null;
-      setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
+      if(!state.session){
+        lastDrainedRowsRef.current=null;
+        setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
+      }
       return;
     }
     const wsState=engine.current?.state;
@@ -504,7 +537,7 @@ export default function LiveApp() {
   // Hydrate incident contexts in the background so list rows display recorded root_cause_ranking
   // scores and suspected services instead of falling back to abstained/unconcluded placeholders.
   React.useEffect(()=>{
-    if(!state.session){
+    if(!state.session||isAdmin){
       hydrationSessionRef.current?.controller.abort();
       hydrationSessionRef.current=null;
       return;
@@ -758,6 +791,7 @@ export default function LiveApp() {
   const beginOidc=async(returnPath:string,incidentId:string|null)=>{
     try{
       setLocale(locale);
+      setAuthSwitchNotice('');
       savePendingReturnPath(returnPath);
       window.location.assign(await login.current.begin(incidentId));
     }catch(e:any){
@@ -769,9 +803,10 @@ export default function LiveApp() {
     accessTokenRef.current=value;
     setTokenHasAdmin(hasJwtScope(value,adminScope));
     setAdminForbidden(false);
+    setAuthSwitchNotice('');
     if(isAdmin){
-      // Defer Operations workspace calls until user explicitly switches to Operations.
-      pendingOpsSessionRef.current={token:value,canApprove:true};
+      // Manual Admin token stays strictly scoped to Admin: never defer into Operations or grant canApprove.
+      pendingOpsSessionRef.current=null;
       setAdminSessionActive(true);
       setLinkedIncidentId(null);
       return;
@@ -781,7 +816,7 @@ export default function LiveApp() {
     setLinkedIncidentId(incidentId);
     await engine.current.connect(value,{incidentId});
   };
-  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2><p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
+  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;

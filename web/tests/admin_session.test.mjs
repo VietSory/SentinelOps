@@ -24,10 +24,12 @@ const {
   OPERATIONS_PATH,
   RETURN_TO_STORAGE_KEY,
   RETURN_TO_TTL_MS,
+  canReuseSessionForOperations,
   clearPendingReturnPath,
   consumePendingReturnPath,
   createAdminRequester,
   getAdminScope,
+  getReadScope,
   hasJwtScope,
   isAdminRoute,
   isAdminScopeConfigured,
@@ -154,6 +156,20 @@ test('auth-config admin_scope detection and JWT scope UI hint', () => {
   assert.equal(hasJwtScope(noScope, 'sentinelops/admin.write'), false);
   // Non-JWT manual token defers authorization check to the backend API.
   assert.equal(hasJwtScope('opaque-local-token-32-chars-long', 'sentinelops/admin.write'), null);
+
+  // Read scope & reuse guard: prevent mixing local Admin-only tokens into Operations (#0112).
+  const oidcCfg = { mode: 'oidc', read_scope: 'sentinelops/incidents.read', admin_scope: 'sentinelops/admin.write' };
+  const manualCfg = { mode: 'manual', admin_scope: 'sentinelops/admin.write' };
+  assert.equal(getReadScope(oidcCfg), 'sentinelops/incidents.read');
+  assert.equal(getReadScope(manualCfg), null);
+  assert.equal(canReuseSessionForOperations('oidc', withScope, oidcCfg), true);
+  assert.equal(canReuseSessionForOperations('oidc', readOnly, oidcCfg), true);
+  assert.equal(canReuseSessionForOperations('oidc', fakeJwt({ scope: 'openid sentinelops/admin.write' }), oidcCfg), false);
+  assert.equal(canReuseSessionForOperations('oidc', 'opaque-local-admin-token-32-chars-00', oidcCfg), false);
+  assert.equal(canReuseSessionForOperations('manual', 'opaque-local-admin-token-32-chars-00', manualCfg), false);
+  assert.equal(canReuseSessionForOperations('manual', withScope, manualCfg), false);
+  assert.equal(canReuseSessionForOperations('manual', withScope, { ...manualCfg, read_scope: 'sentinelops/incidents.read' }), false);
+  assert.equal(canReuseSessionForOperations('manual', 'opaque-local-admin-token-32-chars-00', { ...manualCfg, read_scope: 'sentinelops/incidents.read' }), false);
 });
 
 test('validateAdminApiPath restricts bearer token strictly to same-origin /v1/admin/', () => {
