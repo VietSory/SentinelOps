@@ -105,13 +105,16 @@ def test_query_bound_to_incident_and_no_upstream_fields():
 
 
 @pytest.mark.parametrize("failure,reason", [("timeout","source-timeout"), ("large","truncated"),
-                                           ("bad","invalid-trace"), ("redirect","source-unavailable")])
+                                           ("bad","invalid-trace"), ("redirect","source-unavailable"),
+                                           ("compressed","source-unavailable")])
 def test_failed_source_abstains(failure,reason):
     def respond(request):
         if failure == "timeout":
             raise httpx.ReadTimeout("PRIVATE_TEST_VALUE")
         if failure == "large":
             return httpx.Response(200, headers={"Content-Length": str(4*1024**2+1)})
+        if failure == "compressed":
+            return httpx.Response(200, headers={"Content-Encoding":"gzip"})
         if failure == "redirect":
             return httpx.Response(302, headers={"location": "https://private.invalid"})
         return httpx.Response(200, content=b"PRIVATE_TEST_VALUE")

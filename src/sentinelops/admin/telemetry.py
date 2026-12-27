@@ -270,7 +270,7 @@ async def bounded_body(response: httpx.Response, limit: int) -> bytes:
     """Read only identity responses so compressed data cannot bypass the cap."""
     response.raise_for_status()
     if response.headers.get("content-encoding", "identity").lower() != "identity":
-        raise ValueError("unexpected telemetry encoding")
+        raise httpx.DecodingError("unexpected telemetry encoding")
     length = response.headers.get("content-length", "0")
     if not re.fullmatch("[0-9]{1,20}", length):
         raise httpx.DecodingError("invalid telemetry content length")

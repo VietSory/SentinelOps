@@ -59,10 +59,18 @@ export function parseInvestigation(raw: unknown, detail: ExternalIncidentDetail)
       (e.http_status === null || (count(e.http_status) && e.http_status >= 100 && e.http_status <= 599)))) {
     throw new Error('Invalid investigation');
   }
-  if (data.status === 'ranked' && (data.abstention_reasons.length || data.votes < 2 ||
-      !data.evidence.some(e => e.service === data.qualified_root && e.kind === 'server') ||
-      (data.qualified_root !== detail.service && !data.edges.some(e => e.callee === data.qualified_root)))) {
-    throw new Error('Missing evidence for ranked service');
+  if (data.status === 'ranked') {
+    const reachable = new Set([detail.service]);
+    for (const service of reachable) {
+      for (const edge of data.edges) {
+        if (edge.caller === service && edge.calls > 0) reachable.add(edge.callee);
+      }
+    }
+    if (data.abstention_reasons.length || data.votes < 2 || !data.qualified_root ||
+        !reachable.has(data.qualified_root) ||
+        !data.evidence.some(e => e.service === data.qualified_root && e.kind === 'server')) {
+      throw new Error('Missing evidence for ranked service');
+    }
   }
   return data;
 }

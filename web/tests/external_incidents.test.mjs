@@ -284,7 +284,7 @@ test('investigation scope, read-only guard and offline VI/EN report', () => {
   assert.equal(validateExternalIncidentsPath(url,'https://example.test'),url);
   assert.throws(()=>validateExternalIncidentsPath(url+'/other','https://example.test'));
   for (const bad of [{revision:3},{incident_id:'other'},{endpoint_id:'ep-0'},{route:'/other'},
-    {evidence:[]},{edges:[]},{abstention_reasons:Array(17).fill('timeout')},
+    {evidence:[]},{edges:[]},{edges:[{...investigation.edges[0],caller:'unrelated-api'}]},{abstention_reasons:Array(17).fill('timeout')},
     {edges:Array(201).fill(investigation.edges[0])},{window_start:detail.confirmed_at},
     {qualified_root:'<script>'},{actions_allowed:true},{votes:6},{status:'abstained'},{received_at:null}]) {
     assert.throws(()=>parseInvestigation({...investigation,...bad},detail));
