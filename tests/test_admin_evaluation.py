@@ -368,11 +368,16 @@ def test_revision_change_resets_streaks_keeps_incident_open_and_rejects_stale_re
         assert r4["clear_streak"] == 1
         r5 = evaluator.evaluate_buckets(svc_v3_route, [make_bucket(3), make_bucket(4)])
         assert r5["revision_changed"] is True
-        assert r5["recovered_incidents"] == [inc_id]
+        assert r5["recovered_incidents"] == []
+        assert evaluator.get_incident(inc_id)["status"] == "open"
 
+        restored = {**svc_v2, "revision": 4}
+        assert not evaluator.evaluate_buckets(restored, [make_bucket(5)])["recovered_incidents"]
+        assert evaluator.evaluate_buckets(restored, [make_bucket(6)])["recovered_incidents"] == [inc_id]
         detail = evaluator.get_incident(inc_id)
         assert detail["opened_revision"] == 2
-        assert detail["recovered_revision"] == 3
+        assert detail["recovered_revision"] == 4
+        assert detail["recovery_buckets"] == 2
         assert "revision_changed" in [ev["kind"] for ev in detail["evidence"]]
 
 
@@ -485,3 +490,32 @@ def test_module_isolation_and_custom_policy():
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+@pytest.mark.parametrize("change", [{"method": "GET"}, {"route": "/v2/invoices"}])
+def test_endpoint_switch_keeps_open_incidents_separate_after_restart(tmp_path, change):
+    db = tmp_path / "episodes.db"
+    original = make_service()
+    other = make_service(revision=2, **change)
+    with DynamicSloEvaluator(db) as evaluator:
+        first, = evaluator.evaluate_buckets(original, [bad_bucket(0), bad_bucket(1)])["opened_incidents"]
+        second, = evaluator.evaluate_buckets(other, [bad_bucket(2), bad_bucket(3)])["opened_incidents"]
+        assert first != second
+    with DynamicSloEvaluator(db) as evaluator:
+        restored = {**original, "revision": 3}
+        result = evaluator.evaluate_buckets(restored, [make_bucket(4), make_bucket(5)])
+        assert result["recovered_incidents"] == [first]
+        assert evaluator.get_incident(second)["status"] == "open"
+        assert evaluator.get_incident(first)["breach_buckets"] == 2
+
+
+def test_recovery_count_tracks_only_consecutive_healthy_windows():
+    cfg = make_service()
+    with DynamicSloEvaluator(":memory:") as evaluator:
+        incident, = evaluator.evaluate_buckets(cfg, [bad_bucket(0), bad_bucket(1)])["opened_incidents"]
+        evaluator.evaluate_buckets(cfg, [make_bucket(2), bad_bucket(3)])
+        assert evaluator.get_incident(incident)["recovery_buckets"] == 0
+        evaluator.evaluate_buckets(cfg, [make_bucket(4), make_bucket(6)])
+        assert evaluator.get_incident(incident)["recovery_buckets"] == 1
+        evaluator.evaluate_buckets(cfg, [make_bucket(7)])
+        assert evaluator.get_incident(incident)["recovery_buckets"] == 2

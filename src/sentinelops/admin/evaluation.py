@@ -607,7 +607,7 @@ class DynamicSloEvaluator:
         if state["active_incident_id"] is not None:
             incident_id = state["active_incident_id"]
             self._conn.execute(
-                "UPDATE episodes SET last_revision = ?, state = 'incident', updated_at = ? WHERE incident_id = ?",
+                "UPDATE episodes SET last_revision = ?, state = 'incident', recovery_buckets = 0, updated_at = ? WHERE incident_id = ?",
                 (cfg["revision"], event_at, incident_id),
             )
             self._append_evidence(
@@ -640,6 +640,17 @@ class DynamicSloEvaluator:
                     payload={"reason": "service_enabled"},
                 )
 
+        if endpoint_changed:
+            # Only telemetry from the same endpoint can prove recovery. Switching
+            # back to a previous endpoint resumes its open incident, if any.
+            active = self._conn.execute(
+                """SELECT incident_id FROM episodes
+                   WHERE service_name = ? AND status = 'open' AND method = ? AND route = ?
+                   ORDER BY confirmed_at DESC LIMIT 1""",
+                (cfg["name"], cfg["method"], cfg["route"]),
+            ).fetchone()
+            state["active_incident_id"] = active["incident_id"] if active else None
+
         if not cfg["enabled"]:
             state["health_status"] = "disabled"
             state["last_reason"] = "service_disabled"
@@ -659,7 +670,7 @@ class DynamicSloEvaluator:
         if state["active_incident_id"] is not None:
             state["health_status"] = "incident"
             self._conn.execute(
-                "UPDATE episodes SET state = 'incident', updated_at = ? WHERE incident_id = ?",
+                "UPDATE episodes SET state = 'incident', recovery_buckets = 0, updated_at = ? WHERE incident_id = ?",
                 (state["updated_at"], state["active_incident_id"]),
             )
         else:
@@ -770,6 +781,7 @@ class DynamicSloEvaluator:
                    last_revision = ?,
                    last_bucket_end = ?,
                    breach_buckets = breach_buckets + 1,
+                   recovery_buckets = 0,
                    peak_p95_ms = MAX(peak_p95_ms, ?),
                    peak_error_rate_pct = MAX(peak_error_rate_pct, ?),
                    updated_at = ?
@@ -822,11 +834,11 @@ class DynamicSloEvaluator:
                        recovered_revision = ?,
                        recovered_at = ?,
                        last_bucket_end = ?,
-                       recovery_buckets = recovery_buckets + 1,
+                       recovery_buckets = ?,
                        recovery_source = 'natural',
                        updated_at = ?
                    WHERE incident_id = ?""",
-                (cfg["revision"], cfg["revision"], decision_ts, end_at, decision_ts, incident_id),
+                (cfg["revision"], cfg["revision"], decision_ts, end_at, clear_streak, decision_ts, incident_id),
             )
             self._append_evidence(
                 incident_id,
@@ -848,10 +860,10 @@ class DynamicSloEvaluator:
                    SET state = 'recovering',
                        last_revision = ?,
                        last_bucket_end = ?,
-                       recovery_buckets = recovery_buckets + 1,
+                       recovery_buckets = ?,
                        updated_at = ?
                    WHERE incident_id = ?""",
-                (cfg["revision"], end_at, decision_ts, incident_id),
+                (cfg["revision"], end_at, clear_streak, decision_ts, incident_id),
             )
         return recovered
 
