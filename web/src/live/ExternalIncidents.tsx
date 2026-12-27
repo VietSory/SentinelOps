@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ExternalInvestigation } from './ExternalInvestigation';
+import { ExternalInvestigation, evidenceKindLabel } from './ExternalInvestigation';
 import {
   AlertTriangle,
   ChevronDown,
@@ -412,23 +412,6 @@ function ThresholdMetric({
       </span>
     </div>
   );
-}
-
-function evidenceKindLabel(kind: string, isEn: boolean): string {
-  const labels: Record<string, [string, string]> = {
-    bucket: ['Cửa sổ 60s', '60s bucket'],
-    incident_confirmed: ['Xác nhận sự cố', 'Incident confirmed'],
-    migration_pause: ['Tạm dừng khi nâng cấp', 'Paused during migration'],
-    incident_opened: ['Mở sự cố', 'Incident opened'],
-    incident_recovered: ['Tự hồi phục', 'Recovered'],
-    gap_detected: ['Thiếu khoảng đo', 'Gap detected'],
-    stale_observation: ['Dữ liệu trễ', 'Stale observation'],
-    insufficient_traffic: ['Chưa đủ lưu lượng', 'Insufficient traffic'],
-    revision_changed: ['Đổi cấu hình', 'Config revision changed'],
-    service_disabled: ['Tắt giám sát', 'Service disabled'],
-    service_enabled: ['Bật giám sát', 'Service enabled'],
-  };
-  return labels[kind]?.[isEn ? 1 : 0] ?? kind;
 }
 
 function EvidencePayloadSummary({
@@ -970,7 +953,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
                                           </span>
                                           {ev.outcome && (
                                             <Badge tone={outcomeTone(ev.outcome)} className="text-[11px]">
-                                              {ev.outcome}
+                                              {evidenceKindLabel(ev.outcome, isEn)}
                                             </Badge>
                                           )}
                                           <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">

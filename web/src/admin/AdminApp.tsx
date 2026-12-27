@@ -119,10 +119,10 @@ function formatErrorMessage(error: AdminApiError, isEn: boolean): { title: strin
       };
     case 'conflict':
       return {
-        title: isEn ? 'Revision conflict (409)' : 'Xung đột phiên bản (409)',
+        title: `${isEn ? 'Revision conflict' : 'Xung đột phiên bản'} (${error.status})`,
         body: isEn
-          ? 'This service was modified by another session. Reload the latest configuration before saving again.'
-          : 'Cấu hình service này đã bị phiên khác thay đổi. Hãy tải lại bản mới nhất trước khi lưu.',
+          ? 'This configuration already exists or has changed. Reload the latest configuration before saving again.'
+          : 'Cấu hình đã tồn tại hoặc đã thay đổi. Hãy tải lại bản mới nhất trước khi lưu.',
       };
     case 'unavailable':
       return {
@@ -669,6 +669,10 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
       const items = await fetchServices(request, token.signal, endpointsEnabled);
       if (!guard.isCurrent('reload', token.id)) return;
       setServices(items);
+      if (editor?.mode === 'create') {
+        closeEditor();
+        setStatusNotice(isEn ? 'Configuration list refreshed.' : 'Đã tải lại danh sách cấu hình.');
+      }
       if (editor?.mode === 'edit') {
         const latest = items.find((s) => editor.source && sameEndpoint(s, editor.source));
         if (latest) {
@@ -729,13 +733,13 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
         const exists = prev.some((s) => sameEndpoint(s, saved));
         return exists
           ? prev.map((s) => (sameEndpoint(s, saved) ? saved : s))
-          : [...prev, saved].sort((a, b) => a.name.localeCompare(b.name));
+          : [...prev, saved].sort((a, b) => a.name.localeCompare(b.name) || a.method.localeCompare(b.method) || a.route.localeCompare(b.route));
       });
       setStatusNotice(
         editor.mode === 'create'
           ? isEn
             ? `Created ${saved.name} (r${saved.revision}).`
-            : `Đã tạo service ${saved.name} (r${saved.revision}).`
+            : `Đã tạo cấu hình ${saved.name} (r${saved.revision}).`
           : isEn
             ? `Updated ${saved.name} (r${saved.revision}).`
             : `Đã cập nhật ${saved.name} (r${saved.revision}).`,
@@ -1134,7 +1138,7 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
                 error={actionError}
                 isEn={isEn}
                 onRetry={refreshAll}
-                onReload={() => void loadServices()}
+                onReload={refreshAll}
                 onExit={onExit}
                 onDismiss={() => setActionError(null)}
               />
@@ -1622,15 +1626,13 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
               ? isEn
                 ? `Edit ${editor.draft.name}`
                 : `Chỉnh sửa ${editor.draft.name}`
-              : isEn
-                ? 'Add service'
-                : 'Thêm dịch vụ'
+              : endpointsEnabled ? (isEn ? 'Add endpoint' : 'Thêm endpoint') : (isEn ? 'Add service' : 'Thêm dịch vụ')
           }
           description={
             editor?.mode === 'edit'
               ? isEn
-                ? `Updating expected revision r${editor.revision}. Concurrent edits return 409.`
-                : `Đang sửa theo phiên bản r${editor.revision}. Nếu có thay đổi khác sẽ báo xung đột 409.`
+                ? `Updating expected revision r${editor.revision}. Reload before saving if the configuration changes.`
+                : `Đang sửa theo phiên bản r${editor.revision}. Nếu cấu hình thay đổi, hãy tải lại trước khi lưu.`
               : isEn
                 ? 'Create a new monitored service endpoint (expected revision 0).'
                 : 'Tạo cấu hình endpoint giám sát mới (phiên bản kỳ vọng 0).'
@@ -1820,7 +1822,8 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
                   className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
                 />
                 <span className="text-sm font-medium text-slate-800">
-                  {isEn ? 'Enable monitoring for this service' : 'Bật giám sát cho service này'}
+                  {endpointsEnabled ? (isEn ? 'Enable monitoring for this endpoint' : 'Bật giám sát cho endpoint này')
+                    : (isEn ? 'Enable monitoring for this service' : 'Bật giám sát cho service này')}
                 </span>
               </label>
 
@@ -1872,9 +1875,7 @@ export default function AdminApp({ request, onExit, endpointsEnabled = false }: 
                       ? isEn
                         ? `Save changes (r${editor.revision})`
                         : `Lưu thay đổi (r${editor.revision})`
-                      : isEn
-                        ? 'Create service'
-                        : 'Tạo service'}
+                      : endpointsEnabled ? (isEn ? 'Create endpoint' : 'Tạo endpoint') : (isEn ? 'Create service' : 'Tạo service')}
                 </Button>
               </div>
             </form>

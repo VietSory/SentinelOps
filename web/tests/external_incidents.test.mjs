@@ -311,3 +311,20 @@ test('paged evidence accepts only sequential rows and matching cursor', () => {
   assert.equal(parseExternalIncidentDetail(second,detail.incident_id,1).evidence[0].seq,2);
   assert.throws(()=>parseExternalIncidentDetail(second,detail.incident_id,0));
 });
+
+test('offline handoff shows measured impact before spans and distinguishes recovery from an open incident', () => {
+  const vi = investigationHtml({...detail, status:'recovered', recovery_source:'natural',
+    recovered_at:'2026-12-27T04:04:33Z'}, investigation, false);
+  assert.match(vi,/Đã hồi phục/);
+  assert.ok(vi.indexOf('Đã hồi phục') < vi.indexOf('Span đối chiếu'));
+  assert.match(vi,/273 s/);
+  assert.match(vi,/920,5 ms/);
+  assert.match(vi,/5,2%/);
+  assert.match(vi,/4 \/ 80/);
+  assert.match(vi,/không phải xác suất/);
+  const en = investigationHtml(detail, investigation, true);
+  assert.match(en,/Open/);
+  assert.match(en,/Peak p95 920.5 ms/);
+  assert.match(en,/Exported/);
+  assert.doesNotMatch(en,/Natural recovery/);
+});

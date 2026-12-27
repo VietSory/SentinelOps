@@ -194,7 +194,7 @@ def run_check(dist_dir: Path, endpoints: bool) -> None:
                 dialog.get_by_label(re.compile(r"p95", re.I)).fill("350")
                 dialog.get_by_label(re.compile(r"(tỷ lệ lỗi|error rate)", re.I)).fill("1.5")
 
-                submit_create = dialog.get_by_role("button", name=re.compile(r"^(Tạo service|Create service)$"))
+                submit_create = dialog.get_by_role("button", name=re.compile(r"^(Tạo endpoint|Create endpoint)$" if endpoints else r"^(Tạo service|Create service)$"))
                 submit_create.first.click()
 
                 page.wait_for_selector("text=student-api", timeout=10000)
@@ -210,6 +210,16 @@ def run_check(dist_dir: Path, endpoints: bool) -> None:
                 assert row_v1["revision"] == 1
                 assert hist_v1 == 1, f"Expected 1 history row after create, got {hist_v1}"
 
+                if endpoints:
+                    other = browser.new_page()
+                    other.goto(admin_url, wait_until="networkidle")
+                    _manual_login(other, admin_token)
+                    other.locator("tr", has_text="student-api").get_by_role(
+                        "button", name=re.compile(r"^(Sửa|Edit)$")
+                    ).click()
+                    stale = other.get_by_role("dialog")
+                    stale.get_by_label(re.compile("p95", re.I)).fill("650")
+
                 # Edit student-api -> revision 2
                 edit_btn = page.locator("tr", has_text="student-api").get_by_role(
                     "button", name=re.compile(r"^(Sửa|Edit)$")
@@ -222,6 +232,25 @@ def run_check(dist_dir: Path, endpoints: bool) -> None:
                 save_btn = dialog.get_by_role("button", name=re.compile(r"^(Lưu thay đổi|Save changes) \(r1\)$"))
                 save_btn.first.click()
                 dialog.wait_for(state="hidden", timeout=5000)
+
+                if endpoints:
+                    stale.locator('button[type="submit"]').click()
+                    conflict = stale.get_by_test_id("admin-error-conflict")
+                    conflict.get_by_text(re.compile(r"\(412\)")).wait_for(timeout=5000)
+                    conflict.get_by_role("button", name=re.compile("Tải bản mới nhất|Reload latest")).click()
+                    conflict.wait_for(state="hidden", timeout=5000)
+                    assert stale.get_by_label(re.compile("p95", re.I)).input_value() == "500"
+                    stale.get_by_role("button", name=re.compile(r"^(Hủy|Cancel)$")).click()
+                    other.get_by_role("button", name=re.compile(r"^(Thêm endpoint|Add endpoint)$")).first.click()
+                    stale.get_by_label(re.compile(r"^(Tên service|Service name)", re.I)).fill("student-api")
+                    stale.get_by_label(re.compile(r"^(Phương thức|Method)", re.I)).select_option("GET")
+                    stale.get_by_label(re.compile(r"^(Đường dẫn route|Route)", re.I)).fill("/v1/student/grades")
+                    stale.locator('button[type="submit"]').click()
+                    conflict.get_by_text(re.compile(r"\(409\)")).wait_for(timeout=5000)
+                    conflict.get_by_role("button", name=re.compile("Tải bản mới nhất|Reload latest")).click()
+                    stale.wait_for(state="hidden", timeout=5000)
+                    assert other.locator("tr", has_text="student-api").count() == 1
+                    other.close()
 
                 # Wait briefly for SQLite commit to complete.
                 deadline = time.monotonic() + 5.0

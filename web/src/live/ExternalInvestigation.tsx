@@ -109,6 +109,7 @@ export function investigationSections(detail: ExternalIncidentDetail, raw: unkno
       ...why,
       ...(d.evidence_truncated ? [tr('Chỉ trích dẫn một phần span (tối đa 200 dòng)', 'Partial span list (up to 200 rows)')] : []),
       `${tr('Trace vi phạm', 'Violating traces')} ${d.violating_count}/${d.trace_count} · ${tr('Phiếu ủng hộ', 'Supporting votes')} ${d.votes}`,
+      tr('Số phiếu không phải xác suất.', 'Votes are not probabilities.'),
       `${tr('Phân tích theo quy tắc', 'Rule-based analysis')} · ${d.policy} · ${tr('Chỉ đọc', 'Read only')}`,
     ]},
     {title: tr('Phạm vi điều tra', 'Investigation scope'), lines: [
@@ -126,14 +127,57 @@ export function investigationSections(detail: ExternalIncidentDetail, raw: unkno
     ? section.lines.map(redactSensitiveValue) : [tr('Chưa ghi nhận', 'None observed')]}));
 }
 
+export function evidenceKindLabel(kind: string, isEn: boolean): string {
+  const labels: Record<string, [string, string]> = {
+    breach: ['Vi phạm', 'Breach'],
+    healthy: ['Đạt SLO', 'Healthy'],
+    gap: ['Thiếu dữ liệu', 'Gap'],
+    enabled: ['Đã bật', 'Enabled'],
+    disabled: ['Đã tắt', 'Disabled'],
+    bucket: ['Cửa sổ 60s', '60s bucket'],
+    incident_confirmed: ['Xác nhận sự cố', 'Incident confirmed'],
+    migration_pause: ['Tạm dừng khi nâng cấp', 'Paused during migration'],
+    incident_opened: ['Mở sự cố', 'Incident opened'],
+    incident_recovered: ['Tự hồi phục', 'Recovered'],
+    gap_detected: ['Thiếu khoảng đo', 'Gap detected'],
+    stale_observation: ['Dữ liệu trễ', 'Stale observation'],
+    insufficient_traffic: ['Chưa đủ lưu lượng', 'Insufficient traffic'],
+    revision_changed: ['Đổi cấu hình', 'Config revision changed'],
+    service_disabled: ['Tắt giám sát', 'Service disabled'],
+    service_enabled: ['Bật giám sát', 'Service enabled'],
+  };
+  return labels[kind]?.[isEn ? 1 : 0] ?? kind;
+}
+
 export function investigationHtml(detail: ExternalIncidentDetail, raw: unknown, isEn: boolean) {
   const sections = investigationSections(detail, raw, isEn);
   const timeline = detail.evidence.filter(e => e.config_revision >= detail.opened_revision &&
     e.config_revision <= detail.last_revision).slice(0,200);
-  sections.push({title: isEn ? 'SLO timeline' : 'Diễn biến SLO', lines: [
-    `${detail.status} · ${detail.started_at} — ${detail.recovered_at ?? '…'}`,
-    `${isEn ? 'Included entries' : 'Số bản ghi trong tệp'} ${timeline.length}/${detail.evidence_count}`,
-    ...timeline.map(e => `#${e.seq} · ${e.event_at} · r${e.config_revision} · ${e.kind} · ${e.outcome ?? '—'}`),
+  const tr = (vi: string, en: string) => isEn ? en : vi;
+  const number = new Intl.NumberFormat(isEn ? 'en-US' : 'vi-VN', {maximumFractionDigits: 2});
+  const fmt = (n: unknown) => typeof n === 'number' && ms(n) ? number.format(n) : '—';
+  const recovered = detail.status === 'recovered';
+  const duration = detail.recovered_at ? (Date.parse(detail.recovered_at) - Date.parse(detail.started_at)) / 1000 : NaN;
+  sections.unshift({
+    title: recovered ? tr('Đã hồi phục', 'Recovered') : tr('Đang mở', 'Open'),
+    lines: [
+      `${detail.service} · ${detail.method} ${detail.route} · r${detail.opened_revision}`,
+      `${tr('p95 cao nhất','Peak p95')} ${fmt(detail.peak_p95_ms)} ms · SLO ${fmt(detail.thresholds.p95_ms)} ms`,
+      `${tr('Tỷ lệ lỗi cao nhất','Peak error rate')} ${fmt(detail.peak_error_rate_pct)}% · SLO ${fmt(detail.thresholds.error_rate_pct)}%`,
+      `${detail.started_at} — ${detail.recovered_at ?? '…'}`,
+      ...(recovered && ms(duration) ? [`${tr('Thời lượng','Duration')} ${Math.round(duration)} s`] : []),
+      ...(recovered && detail.recovery_source === 'natural' ? [tr('Hồi phục tự nhiên theo SLO', 'Natural recovery per SLO')] : []),
+      `Dynamic SLO · Jaeger · ${tr('Xuất lúc', 'Exported')} ${new Date().toISOString()}`,
+    ],
+  });
+  sections.splice(-1, 0, {title: tr('Diễn biến SLO', 'SLO timeline'), lines: [
+    `${tr('Số bản ghi trong tệp','Included entries')} ${timeline.length}/${detail.evidence_count}`,
+    ...timeline.map(e => {
+      const p = e.payload;
+      const values = e.kind === 'bucket'
+        ? ` · ${tr('Lỗi / yêu cầu','Errors / requests')} ${fmt(p.errors)} / ${fmt(p.requests)} · p95 ${fmt(p.p95_ms)} ms` : '';
+      return `#${e.seq} · ${e.event_at} · r${e.config_revision} · ${evidenceKindLabel(e.kind,isEn)} · ${e.outcome ? evidenceKindLabel(e.outcome,isEn) : '—'}${values}`;
+    }),
   ]});
   const title = isEn ? 'External incident investigation' : 'Điều tra sự cố dịch vụ ngoài';
   return `<!doctype html><html lang="${isEn?'en':'vi'}"><meta charset="utf-8">

@@ -1,5 +1,7 @@
 # Phase 2 — Giám sát từng endpoint và điều tra sự cố
 
+Xem [kịch bản demo đăng ký học phần và bàn giao ca](PHASE2_DEMO.md).
+
 Bản này dành cho một tiến trình API trên laptop. Hai cờ tính năng mặc định tắt. Dùng dữ liệu giả và chỉ mở cổng loopback. Các đường dẫn `/_demo/*` điều khiển lỗi không yêu cầu đăng nhập.
 
 ## 1. Chạy nhanh bài nghiệm thu tự động

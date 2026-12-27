@@ -236,6 +236,7 @@ test('API client classifies 403, 409, 503, network, and invalid payload errors',
   const cases = [
     [403, 'forbidden'],
     [409, 'conflict'],
+    [412, 'conflict'],
     [503, 'unavailable'],
     [500, 'http'],
   ];
