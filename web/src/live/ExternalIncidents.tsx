@@ -1,0 +1,857 @@
+import * as React from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  FileText,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldAlert,
+} from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { OpsTabs } from '@/components/ui/tabs';
+import { useLocale, type Locale } from '@/i18n/LocaleContext';
+import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/lib/utils';
+
+export type ExternalRequestFn = (path: string, init?: RequestInit) => Promise<Response>;
+
+export interface ExternalIncidentsProps {
+  request: ExternalRequestFn;
+}
+
+export interface ExternalIncidentThresholds {
+  p95_ms: number;
+  error_rate_pct: number;
+}
+
+export interface ExternalIncidentSummary {
+  incident_id: string;
+  source: string;
+  service: string;
+  method: string;
+  route: string;
+  status: 'open' | 'recovered';
+  state: string;
+  started_at: string;
+  confirmed_at: string;
+  recovered_at: string | null;
+  last_bucket_end: string;
+  opened_revision: number;
+  last_revision: number;
+  recovered_revision: number | null;
+  thresholds: ExternalIncidentThresholds;
+  peak_p95_ms: number;
+  peak_error_rate_pct: number;
+  breach_buckets: number;
+  recovery_buckets: number;
+  evidence_count: number;
+  recovery_source: string | null;
+  updated_at: string;
+}
+
+export interface ExternalIncidentEvidence {
+  seq: number;
+  kind: string;
+  event_at: string;
+  bucket_end: string | null;
+  config_revision: number;
+  outcome: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface ExternalIncidentDetail extends ExternalIncidentSummary {
+  config_snapshot: Record<string, unknown>;
+  evidence: ExternalIncidentEvidence[];
+}
+
+export interface ExternalIncidentListResponse {
+  items: ExternalIncidentSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export const EXTERNAL_INCIDENTS_PATHS = {
+  list: '/v1/operations/external-incidents',
+  detail: (incidentId: string) =>
+    `/v1/operations/external-incidents/${encodeURIComponent(incidentId)}`,
+} as const;
+
+type StatusFilter = 'all' | 'open' | 'recovered';
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      error instanceof DOMException &&
+      error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
+export function isValidExternalIncidentSummary(raw: unknown): raw is ExternalIncidentSummary {
+  if (!isRecord(raw)) return false;
+  const thresholds = raw.thresholds;
+  return (
+    isNonEmptyString(raw.incident_id) &&
+    typeof raw.source === 'string' &&
+    isNonEmptyString(raw.service) &&
+    isNonEmptyString(raw.method) &&
+    typeof raw.route === 'string' &&
+    (raw.status === 'open' || raw.status === 'recovered') &&
+    typeof raw.state === 'string' &&
+    isNonEmptyString(raw.started_at) &&
+    isNonEmptyString(raw.confirmed_at) &&
+    (raw.recovered_at === null || typeof raw.recovered_at === 'string') &&
+    isNonEmptyString(raw.last_bucket_end) &&
+    isFiniteNumber(raw.opened_revision) &&
+    isFiniteNumber(raw.last_revision) &&
+    (raw.recovered_revision === null || isFiniteNumber(raw.recovered_revision)) &&
+    isRecord(thresholds) &&
+    isFiniteNumber(thresholds.p95_ms) &&
+    isFiniteNumber(thresholds.error_rate_pct) &&
+    isFiniteNumber(raw.peak_p95_ms) &&
+    isFiniteNumber(raw.peak_error_rate_pct) &&
+    isFiniteNumber(raw.breach_buckets) &&
+    isFiniteNumber(raw.recovery_buckets) &&
+    isFiniteNumber(raw.evidence_count) &&
+    (raw.recovery_source === null || typeof raw.recovery_source === 'string') &&
+    isNonEmptyString(raw.updated_at)
+  );
+}
+
+export function parseExternalIncidentList(body: unknown): ExternalIncidentListResponse {
+  if (!isRecord(body)) throw new Error('Invalid external incidents response.');
+  if (!Array.isArray(body.items) || !body.items.every(isValidExternalIncidentSummary)) {
+    throw new Error('Invalid external incidents list payload.');
+  }
+  if (!isFiniteNumber(body.total) || !isFiniteNumber(body.limit) || !isFiniteNumber(body.offset)) {
+    throw new Error('Invalid pagination metadata in external incidents response.');
+  }
+  return {
+    items: body.items,
+    total: body.total,
+    limit: body.limit,
+    offset: body.offset,
+  };
+}
+
+export function parseExternalIncidentDetail(body: unknown): ExternalIncidentDetail {
+  if (!isValidExternalIncidentSummary(body) || !isRecord(body)) {
+    throw new Error('Invalid external incident detail payload.');
+  }
+  const raw = body as unknown as Record<string, unknown>;
+  if (!isRecord(raw.config_snapshot) || !Array.isArray(raw.evidence)) {
+    throw new Error('Missing config_snapshot or evidence in external incident detail.');
+  }
+  const validEvidence = raw.evidence.every(
+    (entry) =>
+      isRecord(entry) &&
+      isFiniteNumber(entry.seq) &&
+      isNonEmptyString(entry.kind) &&
+      isNonEmptyString(entry.event_at) &&
+      (entry.bucket_end === null || typeof entry.bucket_end === 'string') &&
+      isFiniteNumber(entry.config_revision) &&
+      (entry.outcome === null || typeof entry.outcome === 'string') &&
+      isRecord(entry.payload),
+  );
+  if (!validEvidence) {
+    throw new Error('Invalid evidence entry in external incident detail.');
+  }
+  return {
+    ...body,
+    config_snapshot: raw.config_snapshot,
+    evidence: raw.evidence as ExternalIncidentEvidence[],
+  };
+}
+
+async function readErrorMessage(response: Response, isEn: boolean): Promise<string> {
+  if (response.status === 403) {
+    return isEn
+      ? 'Access denied (403): insufficient permission to read external incidents.'
+      : 'Không có quyền truy cập (403): phiên không được phép xem sự cố dịch vụ ngoài.';
+  }
+  if (response.status === 404) {
+    return isEn
+      ? 'External incident not found (404).'
+      : 'Không tìm thấy sự cố dịch vụ ngoài (404).';
+  }
+  if (response.status === 503) {
+    return isEn
+      ? 'External incident feed is temporarily unavailable (503).'
+      : 'Nguồn dữ liệu sự cố dịch vụ ngoài tạm ngưng (503).';
+  }
+  try {
+    const contentType = response.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const body = (await response.json()) as Record<string, unknown>;
+      const detail = body.detail ?? body.message ?? body.error;
+      if (typeof detail === 'string' && detail.trim()) return detail.trim().slice(0, 240);
+    }
+  } catch {
+    // Fall through to status code message
+  }
+  return `HTTP ${response.status}`;
+}
+
+function statusBadgeMeta(status: ExternalIncidentSummary['status'], state: string, isEn: boolean) {
+  if (status === 'recovered') {
+    return {
+      tone: 'success' as const,
+      label: isEn ? 'Recovered' : 'Đã hồi phục',
+    };
+  }
+  if (state === 'recovering') {
+    return {
+      tone: 'medium' as const,
+      label: isEn ? 'Recovering' : 'Đang hồi phục',
+    };
+  }
+  return {
+    tone: 'critical' as const,
+    label: isEn ? 'Open' : 'Đang mở',
+  };
+}
+
+function outcomeTone(outcome: string | null): 'critical' | 'success' | 'medium' | 'neutral' {
+  if (outcome === 'breach') return 'critical';
+  if (outcome === 'healthy' || outcome === 'enabled') return 'success';
+  if (outcome === 'gap' || outcome === 'stale_observation' || outcome === 'insufficient_traffic' || outcome === 'disabled') {
+    return 'medium';
+  }
+  return 'neutral';
+}
+
+function evidenceKindLabel(kind: string, isEn: boolean): string {
+  const labels: Record<string, [string, string]> = {
+    bucket: ['Cửa sổ 60s', '60s bucket'],
+    incident_opened: ['Mở sự cố', 'Incident opened'],
+    incident_recovered: ['Tự hồi phục', 'Recovered'],
+    gap_detected: ['Thiếu khoảng đo', 'Gap detected'],
+    stale_observation: ['Dữ liệu trễ', 'Stale observation'],
+    insufficient_traffic: ['Chưa đủ lưu lượng', 'Insufficient traffic'],
+    revision_changed: ['Đổi cấu hình', 'Config revision changed'],
+    service_disabled: ['Tắt giám sát', 'Service disabled'],
+    service_enabled: ['Bật giám sát', 'Service enabled'],
+  };
+  return labels[kind]?.[isEn ? 1 : 0] ?? kind;
+}
+
+function EvidencePayloadSummary({
+  entry,
+  locale,
+  isEn,
+}: {
+  entry: ExternalIncidentEvidence;
+  locale: Locale;
+  isEn: boolean;
+}) {
+  const p = entry.payload;
+  if (entry.kind === 'bucket') {
+    const p95 = isFiniteNumber(p.p95_ms) ? p.p95_ms : null;
+    const thP95 = isFiniteNumber(p.threshold_p95_ms) ? p.threshold_p95_ms : null;
+    const errPct = isFiniteNumber(p.error_rate_pct) ? p.error_rate_pct : null;
+    const thErr = isFiniteNumber(p.threshold_error_rate_pct) ? p.threshold_error_rate_pct : null;
+    const requests = isFiniteNumber(p.requests) ? p.requests : null;
+    const errors = isFiniteNumber(p.errors) ? p.errors : null;
+    const reasons = Array.isArray(p.reasons) ? p.reasons.map(String) : [];
+
+    return (
+      <div className="space-y-1 text-xs text-slate-700 tabular-nums">
+        <div className="flex flex-wrap gap-x-3 gap-y-1">
+          {p95 !== null && (
+            <span>
+              p95: <strong className={cn(thP95 !== null && p95 > thP95 ? 'text-red-700' : 'text-slate-900')}>
+                {formatNumber(p95, 1, locale)} ms
+              </strong>
+              {thP95 !== null ? ` / ${formatNumber(thP95, 0, locale)} ms` : ''}
+            </span>
+          )}
+          {errPct !== null && (
+            <span>
+              {isEn ? 'Error' : 'Lỗi'}:{' '}
+              <strong className={cn(thErr !== null && errPct > thErr ? 'text-red-700' : 'text-slate-900')}>
+                {formatNumber(errPct, 2, locale)}%
+              </strong>
+              {thErr !== null ? ` / ${formatNumber(thErr, 2, locale)}%` : ''}
+            </span>
+          )}
+          {requests !== null && (
+            <span>
+              {formatNumber(requests, 0, locale)} {isEn ? 'req' : 'lượt'}
+              {errors !== null ? ` (${formatNumber(errors, 0, locale)} ${isEn ? 'err' : 'lỗi'})` : ''}
+            </span>
+          )}
+        </div>
+        {reasons.length > 0 && (
+          <p className="text-[11px] text-slate-500">
+            {isEn ? 'Reasons' : 'Lý do'}: <code className="font-mono">{reasons.join(', ')}</code>
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <details className="text-xs text-slate-600">
+      <summary className="cursor-pointer font-medium text-slate-700 hover:text-orange-700">
+        {isEn ? 'Show event payload' : 'Xem chi tiết dữ liệu sự kiện'}
+      </summary>
+      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-800">
+        {JSON.stringify(p, null, 2)}
+      </pre>
+    </details>
+  );
+}
+
+export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
+  const { locale, isEn } = useLocale();
+  const [panelOpen, setPanelOpen] = React.useState(true);
+  const [items, setItems] = React.useState<ExternalIncidentSummary[]>([]);
+  const [total, setTotal] = React.useState<number>(0);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
+  const [searchQuery, setSearchQuery] = React.useState('');
+
+  const [expandedId, setExpandedId] = React.useState<string | null>(null);
+  const [detailsById, setDetailsById] = React.useState<Record<string, ExternalIncidentDetail>>({});
+  const [detailLoadingId, setDetailLoadingId] = React.useState<string | null>(null);
+  const [detailErrors, setDetailErrors] = React.useState<Record<string, string>>({});
+
+  const listSeqRef = React.useRef(0);
+  const listCtrlRef = React.useRef<AbortController | null>(null);
+  const detailSeqRef = React.useRef(0);
+  const detailCtrlRef = React.useRef<AbortController | null>(null);
+
+  const loadList = React.useCallback(async () => {
+    listCtrlRef.current?.abort();
+    const controller = new AbortController();
+    listCtrlRef.current = controller;
+    const seq = ++listSeqRef.current;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await request(EXTERNAL_INCIDENTS_PATHS.list, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (seq !== listSeqRef.current) return;
+      if (!response.ok) {
+        const message = await readErrorMessage(response, isEn);
+        if (seq !== listSeqRef.current) return;
+        setError(message);
+        return;
+      }
+      const parsed = parseExternalIncidentList(await response.json());
+      if (seq !== listSeqRef.current) return;
+      setItems(parsed.items);
+      setTotal(parsed.total);
+    } catch (err) {
+      if (isAbortError(err) || seq !== listSeqRef.current) return;
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : isEn
+            ? 'Could not load external incidents.'
+            : 'Không tải được danh sách sự cố dịch vụ ngoài.',
+      );
+    } finally {
+      if (seq === listSeqRef.current) setLoading(false);
+    }
+  }, [request, isEn]);
+
+  const loadDetail = React.useCallback(
+    async (incidentId: string) => {
+      detailCtrlRef.current?.abort();
+      const controller = new AbortController();
+      detailCtrlRef.current = controller;
+      const seq = ++detailSeqRef.current;
+
+      setDetailLoadingId(incidentId);
+      setDetailErrors((prev) => {
+        const next = { ...prev };
+        delete next[incidentId];
+        return next;
+      });
+      try {
+        const response = await request(EXTERNAL_INCIDENTS_PATHS.detail(incidentId), {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        if (seq !== detailSeqRef.current) return;
+        if (!response.ok) {
+          const message = await readErrorMessage(response, isEn);
+          if (seq !== detailSeqRef.current) return;
+          setDetailErrors((prev) => ({ ...prev, [incidentId]: message }));
+          return;
+        }
+        const parsed = parseExternalIncidentDetail(await response.json());
+        if (seq !== detailSeqRef.current) return;
+        setDetailsById((prev) => ({ ...prev, [incidentId]: parsed }));
+      } catch (err) {
+        if (isAbortError(err) || seq !== detailSeqRef.current) return;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : isEn
+              ? 'Could not load incident evidence.'
+              : 'Không tải được bằng chứng sự cố.';
+        setDetailErrors((prev) => ({ ...prev, [incidentId]: message }));
+      } finally {
+        if (seq === detailSeqRef.current) setDetailLoadingId(null);
+      }
+    },
+    [request, isEn],
+  );
+
+  React.useEffect(() => {
+    void loadList();
+    return () => {
+      listCtrlRef.current?.abort();
+      detailCtrlRef.current?.abort();
+    };
+  }, [loadList]);
+
+  const toggleIncident = (incidentId: string) => {
+    if (expandedId === incidentId) {
+      detailCtrlRef.current?.abort();
+      detailSeqRef.current += 1;
+      setExpandedId(null);
+      setDetailLoadingId(null);
+      return;
+    }
+    setExpandedId(incidentId);
+    void loadDetail(incidentId);
+  };
+
+  const openCount = items.filter((item) => item.status === 'open').length;
+  const recoveredCount = items.filter((item) => item.status === 'recovered').length;
+
+  const filteredItems = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        item.service.toLowerCase().includes(q) ||
+        item.route.toLowerCase().includes(q) ||
+        item.incident_id.toLowerCase().includes(q)
+      );
+    });
+  }, [items, statusFilter, searchQuery]);
+
+  return (
+    <Card className="min-w-0" data-testid="external-incidents-section">
+      <CardHeader className={cn(panelOpen && 'border-b border-slate-100')}>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>
+              {isEn ? 'External Service Incidents' : 'Sự cố dịch vụ ngoài'}
+            </CardTitle>
+            <Badge tone="neutral">
+              {isEn ? 'Dynamic SLO · Read-only' : 'SLO động · Chỉ đọc'}
+            </Badge>
+            {!loading && !error && (
+              <Badge tone={openCount > 0 ? 'critical' : 'success'} dot>
+                {openCount > 0
+                  ? isEn
+                    ? `${openCount} open`
+                    : `${openCount} đang mở`
+                  : isEn
+                    ? '0 open'
+                    : '0 đang mở'}
+              </Badge>
+            )}
+          </div>
+          <CardDescription>
+            {isEn
+              ? 'Threshold breach episodes from configured external endpoints. No AI RCA or automated remediation is attached.'
+              : 'Các đợt vi phạm ngưỡng SLO từ dịch vụ ngoài đã cấu hình. Không có AI RCA hoặc tự động khắc phục.'}
+          </CardDescription>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void loadList()}
+            disabled={loading}
+            aria-label={isEn ? 'Refresh external incidents' : 'Làm mới sự cố dịch vụ ngoài'}
+          >
+            <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
+            <span className="hidden sm:inline">{isEn ? 'Refresh' : 'Làm mới'}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-expanded={panelOpen}
+            onClick={() => setPanelOpen((prev) => !prev)}
+          >
+            {panelOpen ? (
+              <>
+                <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                {isEn ? 'Collapse' : 'Thu gọn'}
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                {isEn ? `Expand (${total})` : `Mở rộng (${total})`}
+              </>
+            )}
+          </Button>
+        </div>
+      </CardHeader>
+
+      {panelOpen && (
+        <CardContent className="pt-4 space-y-4">
+          {error && (
+            <div
+              role="alert"
+              data-testid="external-incidents-error"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
+            >
+              <span className="flex items-start gap-2.5 min-w-0">
+                <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="break-words [overflow-wrap:anywhere]">{error}</span>
+              </span>
+              <Button variant="secondary" size="sm" onClick={() => void loadList()} className="shrink-0">
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {isEn ? 'Retry' : 'Thử lại'}
+              </Button>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <OpsTabs
+              label={isEn ? 'Filter external incidents' : 'Lọc sự cố dịch vụ ngoài'}
+              value={statusFilter}
+              onChange={setStatusFilter}
+              tabs={[
+                { id: 'all', label: isEn ? 'All' : 'Tất cả', count: items.length },
+                { id: 'open', label: isEn ? 'Open' : 'Đang mở', count: openCount, highlight: openCount > 0 },
+                { id: 'recovered', label: isEn ? 'Recovered' : 'Đã hồi phục', count: recoveredCount },
+              ]}
+            />
+            <div className="relative w-full sm:w-64">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <label htmlFor="ext-inc-search" className="sr-only">
+                {isEn ? 'Search external incidents' : 'Tìm sự cố dịch vụ ngoài'}
+              </label>
+              <input
+                id="ext-inc-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isEn ? 'Filter service or route…' : 'Lọc service hoặc route…'}
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="py-8 text-center text-sm text-slate-500" role="status">
+              {isEn ? 'Loading external incidents…' : 'Đang tải sự cố dịch vụ ngoài…'}
+            </div>
+          ) : error && items.length === 0 ? null : filteredItems.length === 0 ? (
+            <div
+              role="status"
+              data-testid="external-incidents-empty"
+              className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-8 px-4 text-center text-sm text-slate-600"
+            >
+              {items.length === 0
+                ? isEn
+                  ? 'No external service SLO incidents recorded yet.'
+                  : 'Chưa ghi nhận sự cố SLO nào từ dịch vụ ngoài.'
+                : isEn
+                  ? 'No external incidents match the current filter.'
+                  : 'Không có sự cố nào phù hợp bộ lọc hiện tại.'}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredItems.map((item) => {
+                const expanded = expandedId === item.incident_id;
+                const detail = detailsById[item.incident_id];
+                const detailLoading = detailLoadingId === item.incident_id;
+                const detailError = detailErrors[item.incident_id];
+                const badge = statusBadgeMeta(item.status, item.state, isEn);
+                const p95Over = item.peak_p95_ms > item.thresholds.p95_ms;
+                const errOver = item.peak_error_rate_pct > item.thresholds.error_rate_pct;
+
+                return (
+                  <div
+                    key={item.incident_id}
+                    data-testid={`external-incident-${item.incident_id}`}
+                    className={cn(
+                      'rounded-xl border bg-white transition-colors',
+                      expanded ? 'border-orange-300 ring-1 ring-orange-100' : 'border-slate-200',
+                    )}
+                  >
+                    <div className="p-4 flex flex-col gap-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Server className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+                            <span className="font-semibold text-slate-900 break-words [overflow-wrap:anywhere]">
+                              {item.service}
+                            </span>
+                            <Badge tone={badge.tone} dot pulse={item.status === 'open'}>
+                              {badge.label}
+                            </Badge>
+                            <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">
+                              r{item.opened_revision}
+                              {item.last_revision !== item.opened_revision
+                                ? ` → r${item.last_revision}`
+                                : ''}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                            <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-slate-700">
+                              {item.method}
+                            </span>
+                            <code className="font-mono break-all text-slate-700">{item.route}</code>
+                            <span className="text-slate-400">·</span>
+                            <code className="font-mono text-[11px] text-slate-500 break-all">
+                              {item.incident_id}
+                            </code>
+                          </div>
+                        </div>
+
+                        <Button
+                          variant={expanded ? 'subtle' : 'secondary'}
+                          size="sm"
+                          aria-expanded={expanded}
+                          onClick={() => toggleIncident(item.incident_id)}
+                        >
+                          <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                          {expanded
+                            ? isEn
+                              ? 'Hide evidence'
+                              : 'Thu gọn bằng chứng'
+                            : isEn
+                              ? `Evidence (${item.evidence_count})`
+                              : `Bằng chứng (${item.evidence_count})`}
+                        </Button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                          <span className="block text-slate-500">
+                            {isEn ? 'Peak p95 / Threshold' : 'Đỉnh p95 / Ngưỡng'}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1 font-semibold">
+                            {p95Over && (
+                              <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className={p95Over ? 'text-red-700' : 'text-slate-900'}>
+                              {formatNumber(item.peak_p95_ms, 1, locale)} ms
+                            </span>
+                            <span className="text-slate-400">/</span>
+                            <span className="text-slate-700">
+                              {formatNumber(item.thresholds.p95_ms, 0, locale)} ms
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                          <span className="block text-slate-500">
+                            {isEn ? 'Peak error / Threshold' : 'Đỉnh lỗi / Ngưỡng'}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1 font-semibold">
+                            {errOver && (
+                              <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className={errOver ? 'text-red-700' : 'text-slate-900'}>
+                              {formatNumber(item.peak_error_rate_pct, 2, locale)}%
+                            </span>
+                            <span className="text-slate-400">/</span>
+                            <span className="text-slate-700">
+                              {formatNumber(item.thresholds.error_rate_pct, 2, locale)}%
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                          <span className="block text-slate-500">
+                            {isEn ? 'Breach / Recovery buckets' : 'Cửa sổ vi phạm / hồi phục'}
+                          </span>
+                          <span className="mt-0.5 block font-semibold text-slate-900">
+                            {formatNumber(item.breach_buckets, 0, locale)} /{' '}
+                            {formatNumber(item.recovery_buckets, 0, locale)}
+                            {item.recovery_source ? (
+                              <span className="ml-1.5 font-normal text-slate-500">
+                                ({item.recovery_source})
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+
+                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                          <span className="block text-slate-500">
+                            {item.recovered_at
+                              ? isEn
+                                ? 'Confirmed / Recovered'
+                                : 'Xác nhận / Hồi phục'
+                              : isEn
+                                ? 'Confirmed'
+                                : 'Thời điểm xác nhận'}
+                          </span>
+                          <span
+                            className="mt-0.5 flex items-center gap-1 font-semibold text-slate-900"
+                            title={item.recovered_at ?? item.confirmed_at}
+                          >
+                            <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                            <span className="truncate">
+                              {formatVietnamStamp(item.confirmed_at, locale)}
+                            </span>
+                          </span>
+                          <span className="block text-[11px] text-slate-500">
+                            {formatRelativeMinutes(item.updated_at, locale)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="border-t border-slate-100 bg-slate-50/50 p-4 space-y-4">
+                        {detailLoading && (
+                          <p className="text-sm text-slate-500" role="status">
+                            {isEn ? 'Loading evidence timeline…' : 'Đang tải dòng bằng chứng…'}
+                          </p>
+                        )}
+
+                        {detailError && (
+                          <div
+                            role="alert"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+                          >
+                            <span className="break-words [overflow-wrap:anywhere]">{detailError}</span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => void loadDetail(item.incident_id)}
+                            >
+                              {isEn ? 'Retry' : 'Thử lại'}
+                            </Button>
+                          </div>
+                        )}
+
+                        {detail && (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 tabular-nums">
+                              <div title={detail.started_at}>
+                                <span className="text-slate-500">{isEn ? 'Started' : 'Bắt đầu'}:</span>{' '}
+                                <strong className="text-slate-800">
+                                  {formatVietnamStamp(detail.started_at, locale)}
+                                </strong>
+                              </div>
+                              <div title={detail.last_bucket_end}>
+                                <span className="text-slate-500">{isEn ? 'Last bucket' : 'Cửa sổ cuối'}:</span>{' '}
+                                <strong className="text-slate-800">
+                                  {formatVietnamStamp(detail.last_bucket_end, locale)}
+                                </strong>
+                              </div>
+                              <div title={detail.recovered_at ?? undefined}>
+                                <span className="text-slate-500">{isEn ? 'Recovered' : 'Hồi phục'}:</span>{' '}
+                                <strong className="text-slate-800">
+                                  {detail.recovered_at
+                                    ? formatVietnamStamp(detail.recovered_at, locale)
+                                    : isEn
+                                      ? 'Not yet'
+                                      : 'Chưa hồi phục'}
+                                </strong>
+                              </div>
+                            </div>
+
+                            <div className="space-y-2">
+                              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                {isEn
+                                  ? `Evidence timeline (${detail.evidence.length})`
+                                  : `Dòng bằng chứng (${detail.evidence.length})`}
+                              </h4>
+                              {detail.evidence.length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  {isEn ? 'No evidence entries recorded.' : 'Chưa có bản ghi bằng chứng.'}
+                                </p>
+                              ) : (
+                                <ol className="space-y-2">
+                                  {detail.evidence.map((ev) => (
+                                    <li
+                                      key={ev.seq}
+                                      className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-mono text-[11px] font-semibold text-slate-500 tabular-nums">
+                                            #{ev.seq}
+                                          </span>
+                                          <span className="text-xs font-semibold text-slate-900">
+                                            {evidenceKindLabel(ev.kind, isEn)}
+                                          </span>
+                                          {ev.outcome && (
+                                            <Badge tone={outcomeTone(ev.outcome)} className="text-[11px]">
+                                              {ev.outcome}
+                                            </Badge>
+                                          )}
+                                          <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">
+                                            r{ev.config_revision}
+                                          </Badge>
+                                        </div>
+                                        <span
+                                          className="text-[11px] text-slate-500 tabular-nums"
+                                          title={ev.bucket_end ?? ev.event_at}
+                                        >
+                                          {formatVietnamStamp(ev.bucket_end ?? ev.event_at, locale)}
+                                        </span>
+                                      </div>
+                                      <EvidencePayloadSummary entry={ev} locale={locale} isEn={isEn} />
+                                    </li>
+                                  ))}
+                                </ol>
+                              )}
+                            </div>
+
+                            <details className="rounded-lg border border-slate-200 bg-white p-3 text-xs">
+                              <summary className="cursor-pointer font-semibold text-slate-700 hover:text-orange-700">
+                                {isEn
+                                  ? 'Config snapshot at episode start'
+                                  : 'Bản chụp cấu hình khi mở sự cố'}
+                              </summary>
+                              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-50 p-2.5 font-mono text-[11px] text-slate-800">
+                                {JSON.stringify(detail.config_snapshot, null, 2)}
+                              </pre>
+                            </details>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      )}
+    </Card>
+  );
+}
