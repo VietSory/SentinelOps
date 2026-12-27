@@ -305,7 +305,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
     ui_assets_dir = repo_root / "src" / "sentinelops" / "ui" / "assets"
     dist_assets_dir = dist_dir / "assets"
 
-    def run_session(browser, *, has_admin_scope: bool, label: str) -> dict[str, Any]:
+    def run_session(browser, *, has_admin_scope: bool, label: str, force_backend_403: bool = False, interactive: bool = False) -> dict[str, Any]:
         store = AdminFixtureStore()
         state: dict[str, Any] = {
             "authorize": None,
@@ -314,6 +314,8 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             "page_errors": [],
             "api_calls": [],
             "admin_403_count": 0,
+            "admin_auth_headers": [],
+            "completed_flows": [],
         }
         ctx = browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block", timezone_id="UTC")
         page = ctx.new_page()
@@ -366,7 +368,8 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 return
             if p.startswith("/v1/admin/"):
                 state["api_calls"].append(f"{req.method} {p}")
-                if not has_admin_scope:
+                state["admin_auth_headers"].append(bool(req.headers.get("authorization", "").startswith("Bearer ")))
+                if not has_admin_scope or force_backend_403:
                     state["admin_403_count"] += 1
                     route.fulfill(status=403, json={"code": "insufficient_scope", "message": "admin_scope required"})
                     return
@@ -399,30 +402,133 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
         # Deep link must land back on /ui/admin/ after OIDC callback.
         landed_admin = urlsplit(page.url).path.startswith("/ui/admin")
+        assert_403_visible = False
+        if not has_admin_scope or force_backend_403:
+            page.get_by_role("alert").filter(has_text=re.compile(r"403")).wait_for()
+            assert_403_visible = True
+            state["completed_flows"].append("forbidden_403_ui")
+        elif interactive:
+            # 1) Services loaded (seeded checkout-worker r1)
+            page.get_by_role("rowheader", name=re.compile(r"checkout-worker")).wait_for()
+            state["completed_flows"].append("services_loaded")
+
+            # 2) Discovery + Verify (ready & insufficient)
+            page.get_by_role("navigation", name="Điều hướng quản trị").get_by_role("button", name=re.compile(r"Khám phá")).click()
+            ship_row = page.locator("tr", has=page.get_by_role("rowheader", name="shipping-service"))
+            notify_row = page.locator("tr", has=page.get_by_role("rowheader", name="notifications-service"))
+            ship_row.wait_for()
+            ship_row.get_by_role("button", name="Kiểm").click()
+            ship_row.get_by_text("Sẵn sàng").wait_for()
+            notify_row.get_by_role("button", name="Kiểm").click()
+            notify_row.get_by_text("Chưa đủ dữ liệu").wait_for()
+            state["completed_flows"].append("discovery_and_verify")
+
+            # Overflow check on Discovery across 1440 / 768 / 390
+            disc_overflow = {}
+            for width in (1440, 768, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                disc_overflow[str(width)] = page.evaluate(
+                    "() => document.documentElement.scrollWidth > document.documentElement.clientWidth"
+                )
+            page.set_viewport_size({"width": 1440, "height": 900})
+            assert not any(disc_overflow.values()), f"Discovery overflow: {disc_overflow}"
+
+            # 3) Create from Discovery (rev 0 -> r1)
+            ship_row.get_by_role("button", name="Thêm").click()
+            dialog = page.get_by_role("dialog")
+            dialog.get_by_label(re.compile(r"p95")).fill("600")
+            dialog.get_by_label(re.compile(r"tỷ lệ lỗi")).fill("2")
+            dialog.get_by_role("button", name="Tạo service").click()
+            dialog.wait_for(state="hidden")
+            page.get_by_role("navigation", name="Điều hướng quản trị").get_by_role("button", name=re.compile(r"Dịch vụ")).click()
+            svc_row = page.locator("tr", has=page.get_by_role("rowheader", name=re.compile(r"shipping-service")))
+            svc_row.get_by_text("r1").wait_for()
+            assert store.services["shipping-service"]["revision"] == 1
+            assert store.services["shipping-service"]["p95_ms"] == 600
+            state["completed_flows"].append("create_rev1")
+
+            # 4) Edit (r1 -> r2)
+            svc_row.get_by_role("button", name="Sửa").click()
+            dialog = page.get_by_role("dialog")
+            dialog.get_by_label(re.compile(r"p95")).fill("400")
+            dialog.get_by_label(re.compile(r"tỷ lệ lỗi")).fill("0.5")
+            dialog.get_by_role("button", name=re.compile(r"Lưu thay đổi")).click()
+            dialog.wait_for(state="hidden")
+            svc_row.get_by_text("r2").wait_for()
+            assert store.services["shipping-service"]["revision"] == 2
+            assert store.services["shipping-service"]["p95_ms"] == 400
+            assert store.services["shipping-service"]["error_rate_pct"] == 0.5
+            state["completed_flows"].append("edit_rev2")
+
+            # 5) Disable (r2 -> r3) & Enable (r3 -> r4)
+            svc_row.get_by_role("button", name="Đang bật").click()
+            svc_row.get_by_text("r3").wait_for()
+            assert store.services["shipping-service"]["enabled"] is False
+            svc_row.get_by_role("button", name="Tạm tắt").click()
+            svc_row.get_by_text("r4").wait_for()
+            assert store.services["shipping-service"]["enabled"] is True
+            state["completed_flows"].append("toggle_disable_enable")
+
+            # 6) History newest-first + Restore r1 using current r4 -> r5
+            svc_row.get_by_role("button", name="Lịch sử").click()
+            hist_dialog = page.get_by_role("dialog")
+            hist_dialog.get_by_text("r1", exact=True).wait_for()
+            hist_cards = hist_dialog.locator("div.rounded-xl")
+            hist_revs = [
+                m.group(0)
+                for txt in hist_cards.all_inner_texts()
+                if (m := re.search(r"\br\d+\b", txt))
+            ]
+            assert hist_revs == ["r4", "r3", "r2", "r1"], f"Expected newest-first history, got {hist_revs}"
+            hist_cards.nth(3).get_by_role("button", name="Khôi phục").click()
+            hist_dialog.get_by_role("button", name="Xác nhận khôi phục").click()
+            hist_dialog.get_by_text("r5", exact=True).wait_for()
+            updated_revs = [
+                m.group(0)
+                for txt in hist_dialog.locator("div.rounded-xl").all_inner_texts()
+                if (m := re.search(r"\br\d+\b", txt))
+            ]
+            assert updated_revs == ["r5", "r4", "r3", "r2", "r1"], f"Expected refreshed history with r5 first, got {updated_revs}"
+            hist_dialog.get_by_role("button", name="Đóng", exact=True).click()
+            hist_dialog.wait_for(state="hidden")
+            svc_row.get_by_text("r5").wait_for()
+            assert store.services["shipping-service"]["revision"] == 5
+            assert store.services["shipping-service"]["p95_ms"] == 600
+            assert store.services["shipping-service"]["error_rate_pct"] == 2
+            state["completed_flows"].append("history_and_restore_rev5")
+
+            # Verify no /v1/incidents call fired during entire interactive Admin workflow
+            assert not state["incident_calls"], f"Incident calls during Admin: {state['incident_calls']}"
+
         overflow: dict[str, bool] = {}
         for width in (1440, 768, 390):
             page.set_viewport_size({"width": width, "height": 900})
             overflow[str(width)] = page.evaluate(
                 "() => document.documentElement.scrollWidth > document.documentElement.clientWidth"
             )
+        page.set_viewport_size({"width": 1440, "height": 900})
         page.screenshot(path=str(out_dir / f"admin-{label}-1440.png"), full_page=True)
         ctx.close()
         return {
             "label": label,
             "landed_admin": landed_admin,
+            "assert_403_visible": assert_403_visible,
             "overflow": overflow,
             "incident_calls": state["incident_calls"],
             "external_calls": state["external_calls"],
             "page_errors": state["page_errors"],
             "api_calls": state["api_calls"],
+            "all_admin_calls_carried_bearer": all(state["admin_auth_headers"]) if state["admin_auth_headers"] else None,
             "admin_403_count": state["admin_403_count"],
+            "completed_flows": state["completed_flows"],
         }
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            admin_res = run_session(browser, has_admin_scope=True, label="authorized")
-            denied_res = run_session(browser, has_admin_scope=False, label="forbidden-403")
+            admin_res = run_session(browser, has_admin_scope=True, label="authorized", interactive=True)
+            denied_scope_res = run_session(browser, has_admin_scope=False, label="forbidden-missing-scope")
+            denied_backend_res = run_session(browser, has_admin_scope=True, force_backend_403=True, label="forbidden-backend-403")
         finally:
             browser.close()
 
@@ -432,12 +538,31 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         and not admin_res["incident_calls"]
         and not admin_res["external_calls"]
         and not admin_res["page_errors"]
-        and denied_res["admin_403_count"] >= 1
-        and not denied_res["incident_calls"]
-        and not denied_res["external_calls"]
-        and not denied_res["page_errors"]
+        and admin_res["all_admin_calls_carried_bearer"] is True
+        and set(admin_res["completed_flows"]) == {
+            "services_loaded", "discovery_and_verify", "create_rev1",
+            "edit_rev2", "toggle_disable_enable", "history_and_restore_rev5",
+        }
+        and denied_scope_res["landed_admin"]
+        and denied_scope_res["assert_403_visible"]
+        and not any(denied_scope_res["overflow"].values())
+        and not denied_scope_res["incident_calls"]
+        and not denied_scope_res["external_calls"]
+        and not denied_scope_res["page_errors"]
+        and denied_backend_res["landed_admin"]
+        and denied_backend_res["assert_403_visible"]
+        and denied_backend_res["admin_403_count"] >= 1
+        and not any(denied_backend_res["overflow"].values())
+        and not denied_backend_res["incident_calls"]
+        and not denied_backend_res["external_calls"]
+        and not denied_backend_res["page_errors"]
     )
-    return {"ok": ok, "authorized": admin_res, "forbidden_403": denied_res}
+    return {
+        "ok": ok,
+        "authorized": admin_res,
+        "forbidden_missing_scope": denied_scope_res,
+        "forbidden_backend_403": denied_backend_res,
+    }
 
 
 def main() -> int:
