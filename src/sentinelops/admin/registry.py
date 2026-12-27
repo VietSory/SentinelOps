@@ -253,6 +253,17 @@ class AdminServiceRegistry:
                 raise
         return saved
 
+    def current_revision_at(self, name: str, revision: int) -> str | None:
+        """Return the activation time only while this revision is still current."""
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            row = conn.execute(
+                "SELECT h.at FROM admin_services s JOIN admin_service_history h "
+                "ON h.service_name = s.name AND h.revision = s.revision "
+                "WHERE s.name = ? AND s.revision = ?", (name, revision),
+            ).fetchone()
+            return row["at"] if row else None
+
     def history(self, name: str) -> list[dict[str, Any]]:
         if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
             raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")

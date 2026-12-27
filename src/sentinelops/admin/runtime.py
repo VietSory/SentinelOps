@@ -147,14 +147,10 @@ class DynamicSloRuntime:
         Returns ``None`` if the registry changed concurrently so the caller
         skips this service for the cycle instead of evaluating retroactively.
         """
-        history = await run_in_threadpool(self.registry.history, service["name"])
-        for entry in history:
-            config = entry.get("config")
-            if isinstance(config, dict) and config.get("revision") == service["revision"]:
-                if validate_service_config(config) != service:
-                    return None
-                return utc_time(entry["at"])
-        return None
+        at = await run_in_threadpool(
+            self.registry.current_revision_at, service["name"], service["revision"]
+        )
+        return utc_time(at) if at is not None else None
 
     async def _evaluate_one(
         self,
@@ -163,6 +159,16 @@ class DynamicSloRuntime:
         now: datetime,
     ) -> dict[str, Any]:
         cfg = validate_service_config(raw_service)
+        effective_dt = await self._effective_at(cfg)
+        skipped = {
+            "service": cfg["name"],
+            "revision": cfg["revision"],
+            "status": "skipped_revision_race",
+            "filtered_retroactive": 0,
+        }
+
+        if effective_dt is None:
+            return skipped
         if not cfg["enabled"]:
             result = evaluator.evaluate_buckets(cfg, [], evaluated_at=now)
             return {
@@ -171,15 +177,6 @@ class DynamicSloRuntime:
                 "status": "disabled",
                 "filtered_retroactive": 0,
                 "result": result,
-            }
-
-        effective_dt = await self._effective_at(cfg)
-        if effective_dt is None:
-            return {
-                "service": cfg["name"],
-                "revision": cfg["revision"],
-                "status": "skipped_revision_race",
-                "filtered_retroactive": 0,
             }
 
         raw_buckets = await self.provider.buckets(cfg["name"], cfg["method"], cfg["route"])
@@ -201,6 +198,9 @@ class DynamicSloRuntime:
                 "p95_ms": normalized["p95_ms"],
             })
 
+        # Fetching telemetry can outlive a disable, restore or threshold edit.
+        if await self._effective_at(cfg) != effective_dt:
+            return skipped
         result = evaluator.evaluate_buckets(cfg, eligible, evaluated_at=now)
         return {
             "service": cfg["name"],

@@ -456,11 +456,10 @@ def test_registry_errors_and_revision_race_are_isolated(tmp_path):
             def list_services(self) -> list[dict[str, Any]]:
                 return [svc_a_saved, svc_b_saved]
 
-            def history(self, name: str) -> list[dict[str, Any]]:
-                if name == "race-svc":
-                    # Concurrent revision bump before history() read
-                    return [{"config": {**svc_a_saved, "revision": 2}, "actor": "admin", "at": timestamp(BASE)}]
-                return [{"config": svc_b_saved, "actor": "admin", "at": timestamp(BASE)}]
+            def current_revision_at(self, name: str, revision: int) -> str | None:
+                # A concurrent edit moved race-svc to revision 2 after listing.
+                current = 2 if name == "race-svc" else 1
+                return timestamp(BASE) if current == revision else None
 
         class StaticProvider:
             async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]:
@@ -487,9 +486,6 @@ def test_registry_errors_and_revision_race_are_isolated(tmp_path):
             def list_services(self) -> list[dict[str, Any]]:
                 raise RuntimeError("db locked")
 
-            def history(self, name: str) -> list[dict[str, Any]]:
-                return []
-
         failing_runtime = DynamicSloRuntime(
             db_path=tmp_path / "slo2.sqlite3",
             registry=FailingRegistry(),  # type: ignore[arg-type]
@@ -501,5 +497,39 @@ def test_registry_errors_and_revision_race_are_isolated(tmp_path):
             summary = await failing_runtime.run_once()
             assert summary["registry_error"] == "RuntimeError"
             assert summary["services"] == {}
+
+    asyncio.run(run())
+
+
+def test_configuration_changed_during_telemetry_fetch_cannot_open_incident(tmp_path):
+    async def run() -> None:
+        registry = AdminServiceRegistry(tmp_path / "admin.db")
+        updates = {"paused": {"enabled": False}, "adjusted": {"error_rate_pct": 50.0}}
+        configs = {
+            name: registry.put_service(name, make_service_payload(name), actor="admin", at=timestamp(BASE))
+            for name in updates
+        }
+
+        class SlowProvider:
+            async def buckets(self, name, method, route):
+                registry.put_service(
+                    name, {**configs[name], **updates[name]}, actor="admin",
+                    at=timestamp(BASE + timedelta(minutes=5)),
+                )
+                return [
+                    {"end_at": timestamp(BASE + timedelta(minutes=i)), "requests": 50,
+                     "errors": 10, "p95_ms": 100}
+                    for i in (3, 4)
+                ]
+
+        async with DynamicSloRuntime(
+            db_path=tmp_path / "slo.db", registry=registry, provider=SlowProvider(),
+            poll_interval_seconds=None, clock=FakeClock(BASE + timedelta(minutes=5)),
+        ) as runtime:
+            result = await runtime.run_once()
+            assert result["errors"] == {}
+            assert runtime.list_incidents()["total"] == 0
+            for name in updates:
+                assert result["services"][name]["status"] == "skipped_revision_race"
 
     asyncio.run(run())
