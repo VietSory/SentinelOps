@@ -20,6 +20,62 @@ export const ADMIN_PATHS = {
   history: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}/history`,
 } as const;
 
+export function verifyEndpointKey(name: string, method: string, route: string): string {
+  return `${name.trim()}::${method.trim().toUpperCase()}::${route.trim()}`;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      error instanceof DOMException &&
+      error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
+export interface RequestToken {
+  id: number;
+  signal: AbortSignal;
+}
+
+/**
+ * Tracks in-flight async requests per slot key.
+ * Starting a new request aborts the previous one and invalidates its token,
+ * so late responses/errors are ignored even if the caller ignores AbortSignal.
+ */
+export function createRequestGuard() {
+  let seq = 0;
+  const active = new Map<string, { id: number; controller: AbortController }>();
+
+  return {
+    start(key: string): RequestToken {
+      active.get(key)?.controller.abort();
+      const id = ++seq;
+      const controller = new AbortController();
+      active.set(key, { id, controller });
+      return { id, signal: controller.signal };
+    },
+    isCurrent(key: string, id: number): boolean {
+      return active.get(key)?.id === id;
+    },
+    finish(key: string, id: number): boolean {
+      if (active.get(key)?.id !== id) return false;
+      active.delete(key);
+      return true;
+    },
+    cancel(key: string): void {
+      const entry = active.get(key);
+      if (!entry) return;
+      active.delete(key);
+      entry.controller.abort();
+    },
+    cancelAll(): void {
+      for (const entry of active.values()) entry.controller.abort();
+      active.clear();
+    },
+  };
+}
+
 async function readErrorDetail(response: Response): Promise<string> {
   try {
     const contentType = response.headers.get('content-type') ?? '';
