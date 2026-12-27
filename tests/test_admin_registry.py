@@ -155,25 +155,27 @@ def test_history_failure_rolls_back_service_mutation(tmp_path):
     assert len(reg.history("orders-service")) == 1
 
 
-def test_core_services_keep_canonical_business_routes(tmp_path):
+def test_core_services_and_internal_routes_are_rejected(tmp_path):
     reg = AdminServiceRegistry(tmp_path / "core.db")
     for name, (method, route) in BUSINESS_ROUTES.items():
-        saved = reg.put_service(
-            name,
-            service_payload(name=name, method=method, route=route, p95_ms=750, error_rate_pct=5.0, revision=0),
-            actor="admin-1",
-        )
-        assert (saved["name"], saved["method"], saved["route"]) == (name, method, route)
-        with pytest.raises(ServiceValidationError, match="BUSINESS_ROUTES"):
+        with pytest.raises(ServiceValidationError, match="core services"):
             reg.put_service(
                 name,
-                service_payload(name=name, method="DELETE", route=route, revision=1),
+                service_payload(name=name, method=method, route=route, p95_ms=750, error_rate_pct=5.0, revision=0),
                 actor="admin-1",
             )
-        with pytest.raises(ServiceValidationError, match="BUSINESS_ROUTES"):
+    for bad_route in ("__unmatched__", "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/internal", "/internal/debug"):
+        with pytest.raises(ServiceValidationError):
             reg.put_service(
-                name,
-                service_payload(name=name, method=method, route="/v1/other", revision=1),
+                "orders-service",
+                service_payload(route=bad_route, revision=0),
+                actor="admin-1",
+            )
+    for bad_slug in ("a--b", "orders-", "a" * 64):
+        with pytest.raises(ServiceValidationError):
+            reg.put_service(
+                bad_slug,
+                service_payload(name=bad_slug, revision=0),
                 actor="admin-1",
             )
 

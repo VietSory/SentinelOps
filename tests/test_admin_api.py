@@ -355,6 +355,63 @@ def test_admin_package_init_does_not_import_fastapi():
     assert proc.returncode == 0, proc.stderr
 
 
+def test_shared_validator_blocks_core_and_probe_routes_on_all_endpoints(tmp_path):
+    settings = Settings(
+        admin_enabled=True,
+        admin_token=ADMIN,
+        admin_database_path=str(tmp_path / "admin.db"),
+    )
+    app = create_app(settings, admin_provider=StubProvider(discover_result=[]))
+    with TestClient(app) as api:
+        # PUT service rejects core service & probe/internal routes with 422.
+        for bad_name, bad_method, bad_route in (
+            ("checkout-service", "POST", "/v1/checkout"),
+            ("payment-service", "POST", "/v1/payments/charge"),
+            ("orders-service", "GET", "/health"),
+            ("orders-service", "GET", "/internal/metrics"),
+        ):
+            resp = api.put(
+                f"/v1/admin/services/{bad_name}",
+                headers=bearer(ADMIN),
+                json={
+                    "name": bad_name,
+                    "method": bad_method,
+                    "route": bad_route,
+                    "p95_ms": 400,
+                    "error_rate_pct": 1.0,
+                    "enabled": True,
+                    "revision": 0,
+                },
+            )
+            assert resp.status_code == 422, (bad_name, bad_route, resp.status_code, resp.text)
+
+            v_resp = api.post(
+                "/v1/admin/verify",
+                headers=bearer(ADMIN),
+                json={"name": bad_name, "method": bad_method, "route": bad_route},
+            )
+            assert v_resp.status_code == 422, (bad_name, bad_route, v_resp.status_code, v_resp.text)
+
+    # Discovery rejects invalid/core/probe items returned by provider with 503.
+    for bad_item in (
+        {"name": "checkout-service", "method": "POST", "route": "/v1/checkout", "last_seen": "2026-12-27T05:00:00Z"},
+        {"name": "orders-service", "method": "GET", "route": "/health", "last_seen": "2026-12-27T05:00:00Z"},
+        {"name": "orders-service", "method": "GET", "route": "/internal/debug", "last_seen": "2026-12-27T05:00:00Z"},
+        {"name": "bad--slug", "method": "GET", "route": "/v1/ok", "last_seen": "2026-12-27T05:00:00Z"},
+    ):
+        disc_app = create_app(
+            Settings(
+                admin_enabled=True,
+                admin_token=ADMIN,
+                admin_database_path=str(tmp_path / "disc.db"),
+            ),
+            admin_provider=StubProvider(discover_result=[bad_item]),
+        )
+        with TestClient(disc_app) as api:
+            resp = api.get("/v1/admin/discovery", headers=bearer(ADMIN))
+            assert resp.status_code == 503, (bad_item, resp.status_code, resp.text)
+
+
 def test_ui_auth_config_includes_admin_scope_only_when_admin_enabled():
     oidc = OidcConfig(
         ISSUER,

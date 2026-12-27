@@ -54,13 +54,18 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from sentinelops.telemetry.core import BUSINESS_ROUTES, histogram_quantile, timestamp
+from sentinelops.admin.registry import (
+    CORE_SERVICES,
+    EXCLUDED_ROUTE_PREFIXES,
+    EXCLUDED_ROUTES,
+    HTTP_METHODS as ALLOWED_METHODS,
+    ROUTE_RE as _ROUTE_RE,
+    SERVICE_NAME_RE as _SERVICE_RE,
+    ServiceValidationError,
+    validate_endpoint,
+)
+from sentinelops.telemetry.core import histogram_quantile, timestamp
 from sentinelops.telemetry.prometheus import DURATION, REQUESTS
-
-CORE_SERVICES = frozenset(BUSINESS_ROUTES)
-ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-EXCLUDED_ROUTES = frozenset({"__unmatched__", "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/internal"})
-EXCLUDED_ROUTE_PREFIXES = ("/internal/",)
 
 REQUEST_METRIC = "sentinelops_http_requests"
 DURATION_METRIC = "sentinelops_http_request_duration_ms"
@@ -82,8 +87,6 @@ DEFAULT_MINIMUM_REQUESTS = 30
 DEFAULT_MINIMUM_COVERAGE = 0.8
 DEFAULT_BUCKET_COUNT = 5
 
-_SERVICE_RE = re.compile(r"^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-_ROUTE_RE = re.compile(r"^/[A-Za-z0-9._~:/{}-]*$")
 _JOB_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
 
 
@@ -113,7 +116,7 @@ def _validate_endpoint(endpoint: str) -> str:
 
 
 def _is_valid_service(name: Any) -> bool:
-    return isinstance(name, str) and bool(_SERVICE_RE.fullmatch(name)) and name not in CORE_SERVICES
+    return isinstance(name, str) and 1 <= len(name) <= 63 and bool(_SERVICE_RE.fullmatch(name)) and name not in CORE_SERVICES
 
 
 def _is_valid_method(method: Any) -> bool:
@@ -131,12 +134,10 @@ def _is_valid_route(route: Any) -> bool:
 
 
 def _validate_endpoint_labels(name: str, method: str, route: str) -> None:
-    if not _is_valid_service(name):
-        raise ValueError("invalid or core service name")
-    if not _is_valid_method(method):
-        raise ValueError("unsupported HTTP method")
-    if not _is_valid_route(route):
-        raise ValueError("invalid or excluded HTTP route template")
+    try:
+        validate_endpoint(name, method, route)
+    except ServiceValidationError as exc:
+        raise ValueError(str(exc)) from None
 
 
 def _latest_completed_bucket(now: datetime, watermark_seconds: int) -> datetime:
