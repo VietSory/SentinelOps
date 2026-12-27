@@ -1,0 +1,319 @@
+"""Async Dynamic SLO runtime worker and operator read routes.
+
+Bridges ``AdminServiceRegistry``, an async ``BucketProvider`` (for example
+``PrometheusAdminTelemetry``), and the standalone ``DynamicSloEvaluator``.
+Designed to be wired into ``api.py`` lifespan without changing admin config routes
+or core incident tables.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import logging
+from pathlib import Path
+import sqlite3
+from typing import Any, Protocol
+
+from fastapi import Depends, Query
+from starlette.concurrency import run_in_threadpool
+
+from sentinelops.admin.evaluation import (
+    DynamicSloEvaluator,
+    DynamicSloPolicy,
+    load_default_policy,
+    validate_bucket,
+    validate_service_config,
+)
+from sentinelops.admin.registry import AdminServiceRegistry
+from sentinelops.api_http import ApiError
+from sentinelops.contracts import utc_time
+from sentinelops.telemetry.core import timestamp
+
+LOGGER = logging.getLogger(__name__)
+DEFAULT_POLL_INTERVAL_SECONDS = 30.0
+BUCKET_WINDOW = timedelta(seconds=60)
+STORE_ERRORS = (sqlite3.Error, OSError)
+
+
+class BucketProvider(Protocol):
+    async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]: ...
+
+
+def _default_policy_for_provider(provider: BucketProvider) -> DynamicSloPolicy:
+    base = load_default_policy()
+    watermark = getattr(provider, "watermark_seconds", 0)
+    if type(watermark) is int and watermark > 0:
+        return replace(
+            base,
+            maximum_lag_seconds=min(3600, base.maximum_lag_seconds + watermark),
+        )
+    return base
+
+
+class DynamicSloRuntime:
+    """Lifecycle-managed background evaluator backed by its own SQLite file."""
+
+    def __init__(
+        self,
+        *,
+        db_path: str | Path,
+        registry: AdminServiceRegistry,
+        provider: BucketProvider,
+        poll_interval_seconds: float | None = DEFAULT_POLL_INTERVAL_SECONDS,
+        policy: DynamicSloPolicy | None = None,
+        clock: Callable[[], datetime] | None = None,
+        close_provider: bool = False,
+    ) -> None:
+        if poll_interval_seconds is not None and (isinstance(poll_interval_seconds, bool) or poll_interval_seconds <= 0):
+            raise ValueError("poll_interval_seconds must be a positive number or None")
+        self.db_path = db_path
+        self.registry = registry
+        self.provider = provider
+        self.poll_interval_seconds = None if poll_interval_seconds is None else float(poll_interval_seconds)
+        self.policy = policy if policy is not None else _default_policy_for_provider(provider)
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._close_provider = close_provider
+        self._evaluator: DynamicSloEvaluator | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._cycle_lock: asyncio.Lock | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def _require_evaluator(self) -> DynamicSloEvaluator:
+        if self._evaluator is None:
+            raise RuntimeError("dynamic SLO runtime is not started")
+        return self._evaluator
+
+    def _now(self) -> datetime:
+        current = self._clock()
+        timestamp(current)
+        return current
+
+    async def start(self) -> None:
+        """Open the SQLite evaluator on the active event loop thread and start polling."""
+        if self._evaluator is not None:
+            return
+        self._evaluator = DynamicSloEvaluator(self.db_path, policy=self.policy)
+        self._stop_event = asyncio.Event()
+        self._cycle_lock = asyncio.Lock()
+        if self.poll_interval_seconds is not None:
+            self._task = asyncio.create_task(self._loop(), name="dynamic-slo-runtime")
+
+    async def stop(self) -> None:
+        """Cancel the polling loop and cleanly close owned resources."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        evaluator, self._evaluator = self._evaluator, None
+        if evaluator is not None:
+            evaluator.close()
+        self._stop_event = None
+        self._cycle_lock = None
+        if self._close_provider and hasattr(self.provider, "aclose"):
+            await self.provider.aclose()
+
+    async def aclose(self) -> None:
+        await self.stop()
+
+    async def __aenter__(self) -> DynamicSloRuntime:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.stop()
+
+    async def _loop(self) -> None:
+        assert self._stop_event is not None
+        while not self._stop_event.is_set():
+            await self.run_once()
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self.poll_interval_seconds)
+            except TimeoutError:
+                pass
+
+    async def _effective_at(self, service: dict[str, Any]) -> datetime | None:
+        """Return UTC timestamp when ``service['revision']`` took effect.
+
+        Returns ``None`` if the registry changed concurrently so the caller
+        skips this service for the cycle instead of evaluating retroactively.
+        """
+        history = await run_in_threadpool(self.registry.history, service["name"])
+        for entry in history:
+            config = entry.get("config")
+            if isinstance(config, dict) and config.get("revision") == service["revision"]:
+                if validate_service_config(config) != service:
+                    return None
+                return utc_time(entry["at"])
+        return None
+
+    async def _evaluate_one(
+        self,
+        evaluator: DynamicSloEvaluator,
+        raw_service: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, Any]:
+        cfg = validate_service_config(raw_service)
+        if not cfg["enabled"]:
+            result = evaluator.evaluate_buckets(cfg, [], evaluated_at=now)
+            return {
+                "service": cfg["name"],
+                "revision": cfg["revision"],
+                "status": "disabled",
+                "filtered_retroactive": 0,
+                "result": result,
+            }
+
+        effective_dt = await self._effective_at(cfg)
+        if effective_dt is None:
+            return {
+                "service": cfg["name"],
+                "revision": cfg["revision"],
+                "status": "skipped_revision_race",
+                "filtered_retroactive": 0,
+            }
+
+        raw_buckets = await self.provider.buckets(cfg["name"], cfg["method"], cfg["route"])
+        if not isinstance(raw_buckets, list):
+            raise ValueError("provider.buckets() must return a list of bucket dicts")
+
+        eligible: list[dict[str, Any]] = []
+        filtered_retroactive = 0
+        for item in raw_buckets:
+            normalized = validate_bucket(item)
+            bucket_start = normalized["end_dt"] - BUCKET_WINDOW
+            if bucket_start < effective_dt:
+                filtered_retroactive += 1
+                continue
+            eligible.append({
+                "end_at": normalized["end_at"],
+                "requests": normalized["requests"],
+                "errors": normalized["errors"],
+                "p95_ms": normalized["p95_ms"],
+            })
+
+        result = evaluator.evaluate_buckets(cfg, eligible, evaluated_at=now)
+        return {
+            "service": cfg["name"],
+            "revision": cfg["revision"],
+            "status": "ok",
+            "filtered_retroactive": filtered_retroactive,
+            "result": result,
+        }
+
+    async def run_once(self) -> dict[str, Any]:
+        """Run one isolated evaluation cycle across all registered services."""
+        evaluator = self._require_evaluator()
+        lock = self._cycle_lock
+        if lock is None:
+            raise RuntimeError("dynamic SLO runtime is not started")
+
+        async with lock:
+            now = self._now()
+            summary: dict[str, Any] = {
+                "evaluated_at": timestamp(now),
+                "services": {},
+                "errors": {},
+                "registry_error": None,
+            }
+            try:
+                services = await run_in_threadpool(self.registry.list_services)
+            except Exception as exc:
+                LOGGER.warning("dynamic_slo_registry_read_failed error=%s", type(exc).__name__)
+                summary["registry_error"] = type(exc).__name__
+                return summary
+
+            for raw_service in services:
+                name = raw_service.get("name", "<invalid>") if isinstance(raw_service, dict) else "<invalid>"
+                try:
+                    summary["services"][name] = await self._evaluate_one(evaluator, raw_service, now)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    LOGGER.warning("dynamic_slo_service_failed service=%s error=%s", name, type(exc).__name__)
+                    summary["errors"][name] = f"{type(exc).__name__}: {exc}"
+            return summary
+
+    def list_incidents(
+        self,
+        *,
+        service: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Read-only Operations view backed by ``DynamicSloEvaluator.list_incidents``."""
+        return self._require_evaluator().list_incidents(
+            service=service,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_incident(self, incident_id: str) -> dict[str, Any] | None:
+        """Read-only Operations detail backed by ``DynamicSloEvaluator.get_incident``."""
+        return self._require_evaluator().get_incident(incident_id)
+
+
+def install_operations_routes(
+    app,
+    *,
+    runtime: DynamicSloRuntime | None,
+    authorize_operator,
+) -> None:
+    """Mount operator-only read routes for Dynamic SLO external incidents.
+
+    Routes:
+    - ``GET /v1/operations/external-incidents``
+    - ``GET /v1/operations/external-incidents/{incident_id}``
+    """
+
+    def require_runtime() -> DynamicSloRuntime:
+        if runtime is None:
+            raise ApiError(503, "external_incidents_unavailable", "External incident runtime is not configured")
+        return runtime
+
+    @app.get("/v1/operations/external-incidents")
+    async def list_external_incidents(
+        service: str | None = Query(None, max_length=256),
+        status: str | None = Query(None),
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        actor=Depends(authorize_operator),
+    ):
+        active = require_runtime()
+        if status not in (None, "open", "recovered"):
+            raise ApiError(422, "invalid_status", "status must be 'open' or 'recovered'")
+        try:
+            return active.list_incidents(service=service, status=status, limit=limit, offset=offset)
+        except RuntimeError:
+            raise ApiError(503, "external_incidents_unavailable", "External incident runtime is not started") from None
+        except ValueError as exc:
+            raise ApiError(422, "invalid_query", str(exc)[:300]) from None
+        except STORE_ERRORS:
+            raise ApiError(503, "external_incidents_unavailable", "External incident storage is unavailable") from None
+
+    @app.get("/v1/operations/external-incidents/{incident_id}")
+    async def get_external_incident(
+        incident_id: str,
+        actor=Depends(authorize_operator),
+    ):
+        active = require_runtime()
+        try:
+            detail = active.get_incident(incident_id)
+        except RuntimeError:
+            raise ApiError(503, "external_incidents_unavailable", "External incident runtime is not started") from None
+        except STORE_ERRORS:
+            raise ApiError(503, "external_incidents_unavailable", "External incident storage is unavailable") from None
+        if detail is None:
+            raise ApiError(404, "external_incident_not_found", "External incident was not found")
+        return detail
