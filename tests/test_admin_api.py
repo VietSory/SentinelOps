@@ -377,6 +377,20 @@ def test_ui_auth_config_includes_admin_scope_only_when_admin_enabled():
         assert cfg["callback_path"] == "/ui/callback"
 
 
+def test_ui_auth_config_manual_mode_exposes_admin_scope_only_with_flag_and_token():
+    with TestClient(create_app(Settings())) as api:
+        assert api.get("/ui/auth-config").json() == {"mode": "manual"}
+    with TestClient(create_app(Settings(admin_enabled=False, admin_token=ADMIN))) as api:
+        assert api.get("/ui/auth-config").json() == {"mode": "manual"}
+    with TestClient(create_app(Settings(admin_enabled=True))) as api:
+        assert api.get("/ui/auth-config").json() == {"mode": "manual"}
+    with TestClient(create_app(Settings(admin_enabled=True, admin_token=ADMIN))) as api:
+        res = api.get("/ui/auth-config")
+        assert res.status_code == 200
+        assert res.json() == {"mode": "manual", "admin_scope": "sentinelops/admin.write"}
+        assert ADMIN not in res.text
+
+
 def test_admin_prometheus_url_settings_validation(monkeypatch):
     for bad in (
         "",

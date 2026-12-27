@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 
@@ -125,6 +126,33 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     if resolved_admin_provider is None and settings.admin_enabled and settings.admin_prometheus_url:
         owned_admin_provider = PrometheusAdminTelemetry(settings.admin_prometheus_url)
         resolved_admin_provider = owned_admin_provider
+    resolved_admin_registry = admin_registry
+    if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
+        resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
+    dynamic_slo_runtime = None
+    if (
+        settings.admin_enabled
+        and resolved_admin_registry is not None
+        and getattr(resolved_admin_registry, "path", None) is not None
+        and resolved_admin_provider is not None
+        and callable(getattr(resolved_admin_provider, "buckets", None))
+    ):
+        try:
+            from sentinelops.admin.runtime import DynamicSloRuntime
+        except ModuleNotFoundError as exc:
+            if exc.name not in ("sentinelops.admin.runtime", "sentinelops.admin.evaluation"):
+                raise
+            logger.warning("dynamic_slo_runtime_unavailable module=%s", exc.name)
+        else:
+            runtime_db_path = Path(resolved_admin_registry.path).with_name(
+                f"{Path(resolved_admin_registry.path).stem}.slo.db"
+            )
+            dynamic_slo_runtime = DynamicSloRuntime(
+                db_path=runtime_db_path,
+                registry=resolved_admin_registry,
+                provider=resolved_admin_provider,
+                close_provider=False,
+            )
     if explanation_provider is None:
         if settings.llm_base_url is not None:
             llm_runtime, explanation_provider = openai_responses_provider(
@@ -157,22 +185,28 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                     app.state.action_reader = ActionReader(action_pool, health_artifacts=health_artifacts)
                 except (ValueError,*STORE_ERRORS):
                     logger.error("action_reader_configuration_invalid")
+            if dynamic_slo_runtime is not None:
+                await dynamic_slo_runtime.start()
             yield
         finally:
             try:
-                if action_pool is not None:
-                    await action_pool.close()
+                if dynamic_slo_runtime is not None:
+                    await dynamic_slo_runtime.stop()
             finally:
                 try:
-                    if pool is not None:
-                        await pool.close()
+                    if action_pool is not None:
+                        await action_pool.close()
                 finally:
-                    if bedrock_runtime is not None:
-                        await bedrock_runtime.close()
-                    if llm_runtime is not None:
-                        await llm_runtime.close()
-                    if owned_admin_provider is not None:
-                        await owned_admin_provider.aclose()
+                    try:
+                        if pool is not None:
+                            await pool.close()
+                    finally:
+                        if bedrock_runtime is not None:
+                            await bedrock_runtime.close()
+                        if llm_runtime is not None:
+                            await llm_runtime.close()
+                        if owned_admin_provider is not None:
+                            await owned_admin_provider.aclose()
 
     app = FastAPI(title="SentinelOps API",version="0.2.1",lifespan=lifespan,
                   description="Incident persistence with revision headers. Real inference is unavailable until a model is activated; local demo mode is explicit.")
@@ -214,7 +248,12 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 scopes.append(oidc.admin_scope)
                 payload['admin_scope'] = oidc.admin_scope
             return payload
-        return {'mode': 'manual' if settings.environment in LOCAL_ENVIRONMENTS and oidc is None else 'unavailable'}
+        if settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
+            payload = {'mode': 'manual'}
+            if settings.admin_enabled and settings.admin_token:
+                payload['admin_scope'] = 'sentinelops/admin.write'
+            return payload
+        return {'mode': 'unavailable'}
 
     @app.exception_handler(ApiError)
     async def api_error(request,exc):
@@ -584,11 +623,13 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
 
     install_proposal_routes(app, settings, authorize_operator=authorize_operator,
                            authorize_decider=authorize_approver, require_repository=require_repository, call=call)
-    resolved_admin_registry = admin_registry
-    if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
-        resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
     app.state.admin_registry = resolved_admin_registry
     app.state.admin_provider = resolved_admin_provider
+    app.state.dynamic_slo_runtime = dynamic_slo_runtime
     install_admin_routes(app, settings, authorize_admin=authorize_admin,
                          registry=resolved_admin_registry, provider=resolved_admin_provider)
+    if dynamic_slo_runtime is not None:
+        from sentinelops.admin.runtime import install_operations_routes
+
+        install_operations_routes(app, runtime=dynamic_slo_runtime, authorize_operator=authorize_operator)
     return app
