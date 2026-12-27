@@ -1,6 +1,6 @@
 # Phase 2 — Điều tra sự cố cho dịch vụ bên ngoài
 
-**Trạng thái** — Đã nhận sáu khảo sát và sáu phản biện chéo. Bước A chưa đạt. Chỉ thử trên dữ liệu giả và bản sao cô lập.
+**Trạng thái** — HQ đã kiểm chứng thiết kế trên dữ liệu giả và dịch vụ thật chạy cô lập. Bước A còn chờ phản biện độc lập về quay lui dữ liệu. Xem [biên bản vòng 2](PHASE2_DESIGN_REVIEW.md).
 
 **Mốc đối chiếu** — `main` tại `1a275dc`, sau [Phase 1](ADMIN_PHASE1.md). Dùng [hướng dẫn phát hành Phase 1](ADMIN_RELEASE.md) để đối chiếu quyền truy cập, hành vi khi tắt tính năng và quy trình quay lui.
 
