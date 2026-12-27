@@ -8,6 +8,7 @@ import {
   Wrench,
   BarChart3,
   RotateCcw,
+  Settings2,
   Menu,
   X,
 } from 'lucide-react';
@@ -114,6 +115,8 @@ export interface LiveVisualBinding {
   reviewPanel: React.ReactNode; journal: React.ReactNode;
   trend: {slot:string;incidents:number;latencyMs:number|null}[];
   onRefresh:()=>void; onRecentTraces:()=>void;
+  adminHref?: string | null;
+  onOpenAdmin?: () => void;
   buildVerificationRecord?: (
     incident: Incident,
     remediation?: RemediationProposal,
@@ -430,6 +433,34 @@ export default function App({live}: {live?:LiveVisualBinding}) {
           );
         })}
       </nav>
+
+      {live?.adminHref && (
+        <div className="border-t border-slate-200/80 px-3 py-3">
+          <a
+            href={live.adminHref}
+            onClick={(event) => {
+              if (
+                !live.onOpenAdmin ||
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              event.preventDefault();
+              setMobileNavOpen(false);
+              live.onOpenAdmin();
+            }}
+            className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 transition-colors"
+          >
+            <Settings2 className="h-[18px] w-[18px] shrink-0 text-slate-400" aria-hidden="true" />
+            <span className="truncate">{isEn ? 'Admin Settings' : 'Cấu hình Admin'}</span>
+          </a>
+        </div>
+      )}
     </div>
   );
 
