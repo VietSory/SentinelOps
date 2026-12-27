@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import math
 import re
 
 import httpx
@@ -43,7 +44,14 @@ def _histogram(total: float, *, at: float = LATEST_BUCKET.timestamp(), overflow:
 def _extract_selector(query: str) -> dict[str, str]:
     match = re.search(r"\{([^}]*)\}", query)
     assert match is not None, f"missing selector in {query}"
-    return dict(re.findall(r'([a-z_]+)="([^"]*)"', match.group(1)))
+    return dict(re.findall(r'([a-z_]+)=~?"([^"]*)"', match.group(1)))
+
+
+def _allowed_job_pattern(name: str, *, job: str = "otel-collector", namespace: str | None = "sentinelops") -> list[str]:
+    values = [job, name]
+    if namespace:
+        values.append(f"{namespace}/{name}")
+    return values
 
 
 def _make_provider(handler, *, bucket_count: int = 5, clock_now: datetime = NOW) -> PrometheusAdminTelemetry:
@@ -72,10 +80,18 @@ def _standard_handler(
         if recorded_queries is not None:
             recorded_queries.append(query)
 
-        if query.startswith("max by (service, method, route) (timestamp("):
-            assert 'job="otel-collector"' in query
+        if query.startswith("max by (job, service, method, route) (timestamp("):
             result = [
-                _sample({"service": name, "method": method, "route": route}, data["last_seen"].timestamp(), at)
+                _sample(
+                    {
+                        "job": data.get("job", name),
+                        "service": name,
+                        "method": method,
+                        "route": route,
+                    },
+                    data["last_seen"].timestamp(),
+                    at,
+                )
                 for (name, method, route), data in series.items()
                 if data.get("last_seen") is not None
             ]
@@ -84,13 +100,19 @@ def _standard_handler(
             return httpx.Response(200, json=_vec(result))
 
         labels = _extract_selector(query)
-        assert labels.get("job") == "otel-collector"
         if query.startswith("min(min_over_time(up{"):
+            assert labels.get("job") == "otel-collector"
             return httpx.Response(200, json=_vec([_sample({}, up, at)]))
         if query.startswith("min(count_over_time(up{"):
+            assert labels.get("job") == "otel-collector"
             return httpx.Response(200, json=_vec([_sample({}, scrapes, at)]))
 
         key = (labels["service"], labels["method"], labels["route"])
+        pattern = labels["job"].replace(r"\\", "\\")
+        expected_jobs = _allowed_job_pattern(key[0])
+        assert all(re.fullmatch(pattern, candidate) for candidate in expected_jobs), f"job selector {pattern!r} missed {expected_jobs}"
+        assert not re.fullmatch(pattern, "evil-app"), f"job selector {pattern!r} matched spoofed job"
+        assert not re.fullmatch(pattern, "unknown_service:python")
         data = series.get(key)
         if data is None:
             if " or vector(0)" in query:
@@ -136,27 +158,31 @@ def test_discover_filters_core_and_untrusted_labels_and_deduplicates():
     newer = NOW - timedelta(seconds=3)
     older = NOW - timedelta(seconds=20)
     series = {
-        ("orders-api", "GET", "/v1/orders/{id}"): {"last_seen": recent},
-        ("billing-api", "POST", "/v1/invoices"): {"last_seen": older},
-        **{(core, "POST", "/v1/checkout"): {"last_seen": recent} for core in CORE_SERVICES},
+        ("orders-api", "GET", "/v1/orders/{id}"): {"job": "orders-api", "last_seen": recent},
+        ("billing-api", "POST", "/v1/invoices"): {"job": "sentinelops/billing-api", "last_seen": older},
+        ("legacy-api", "GET", "/v1/legacy"): {"job": "otel-collector", "last_seen": recent},
+        **{(core, "POST", "/v1/checkout"): {"job": f"sentinelops/{core}", "last_seen": recent} for core in CORE_SERVICES},
     }
     extra = [
-        _sample({"service": "billing-api", "method": "POST", "route": "/v1/invoices"}, newer.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/health"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/readyz"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/metrics"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/internal/faults"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "__unmatched__"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "TRACE", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "get", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "BAD_NAME", "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": 'evil"} or up', "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1/orders?x=1"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1/../secret"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1//bad"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1/extra", "evil": "1"}, recent.timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1/future"}, (NOW + timedelta(seconds=5)).timestamp(), NOW.timestamp()),
-        _sample({"service": "orders-api", "method": "GET", "route": "/v1/zero"}, 0, NOW.timestamp()),
+        _sample({"job": "sentinelops/billing-api", "service": "billing-api", "method": "POST", "route": "/v1/invoices"}, newer.timestamp(), NOW.timestamp()),
+        _sample({"job": "evil-app", "service": "spoof-api", "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "unknown_service:python", "service": "nores-api", "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "other-ns/orders-api", "service": "orders-api", "method": "GET", "route": "/v1/other-ns"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/health"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/readyz"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/metrics"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/internal/faults"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "__unmatched__"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "TRACE", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "get", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "BAD_NAME", "service": "BAD_NAME", "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": 'evil"} or up', "method": "GET", "route": "/v1/orders"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/orders?x=1"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/../secret"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1//bad"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/extra", "evil": "1"}, recent.timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/future"}, (NOW + timedelta(seconds=5)).timestamp(), NOW.timestamp()),
+        _sample({"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/zero"}, 0, NOW.timestamp()),
     ]
 
     async def run():
@@ -166,6 +192,7 @@ def test_discover_filters_core_and_untrusted_labels_and_deduplicates():
     items = asyncio.run(run())
     assert items == [
         {"name": "billing-api", "method": "POST", "route": "/v1/invoices", "last_seen": timestamp(newer)},
+        {"name": "legacy-api", "method": "GET", "route": "/v1/legacy", "last_seen": timestamp(recent)},
         {"name": "orders-api", "method": "GET", "route": "/v1/orders/{id}", "last_seen": timestamp(recent)},
     ]
 
@@ -355,3 +382,19 @@ def test_source_errors_raise_never_return_fake_healthy(mode):
 def test_rejects_invalid_prometheus_endpoints(endpoint):
     with pytest.raises(ValueError):
         PrometheusAdminTelemetry(endpoint)
+
+
+def test_query_time_is_floored_to_milliseconds_for_prometheus_precision():
+    sub_ms_now = datetime(2026, 12, 27, 10, 5, 40, 999900, tzinfo=timezone.utc)
+    seen_params: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_params.append(request.url.params["time"])
+        return httpx.Response(200, json=_vec([]))
+
+    async def run():
+        async with _make_provider(handle, clock_now=sub_ms_now) as provider:
+            return await provider.discover()
+
+    assert asyncio.run(run()) == []
+    assert seen_params == [f"{math.floor(sub_ms_now.timestamp() * 1000) / 1000:.3f}"]

@@ -43,8 +43,32 @@ export function getAdminScope(config: unknown): string | null {
   return raw;
 }
 
+export function getReadScope(config: unknown): string | null {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+  const raw = (config as { read_scope?: unknown }).read_scope;
+  if (typeof raw !== 'string') return null;
+  if (!raw || raw.length > 256 || /\s/.test(raw)) return null;
+  return raw;
+}
+
 export function isAdminScopeConfigured(config: unknown): boolean {
   return getAdminScope(config) !== null;
+}
+
+/**
+ * Determine whether an Admin-initiated session may be reused when switching to Operations.
+ * Only OIDC sessions carrying read_scope may be shared across Operations and Admin.
+ * Manual local sessions never cross the Admin/Operations boundary.
+ */
+export function canReuseSessionForOperations(
+  mode: string,
+  token: string | null | undefined,
+  config: unknown,
+): boolean {
+  if (mode !== 'oidc' || !token) return false;
+  const readScope = getReadScope(config);
+  if (!readScope) return false;
+  return hasJwtScope(token, readScope) === true;
 }
 
 function decodeBase64Url(value: string): string {
