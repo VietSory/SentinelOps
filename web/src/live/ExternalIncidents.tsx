@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { OpsTabs } from '@/components/ui/tabs';
+import { INCIDENTS_PER_PAGE, Pagination } from '@/components/ui/pagination';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/lib/utils';
 
@@ -492,6 +493,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
 
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [page, setPage] = React.useState(1);
 
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [detail, setDetail] = React.useState<ExternalIncidentDetail | null>(null);
@@ -610,6 +612,8 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
       );
     });
   }, [items, statusFilter, searchQuery]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(filteredItems.length / INCIDENTS_PER_PAGE)));
+  const start = (currentPage - 1) * INCIDENTS_PER_PAGE;
 
   return (
     <Card className="min-w-0" data-testid="external-incidents-section">
@@ -696,7 +700,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
             <OpsTabs
               label={isEn ? 'Filter external incidents' : 'Lọc sự cố dịch vụ ngoài'}
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={(status) => { setStatusFilter(status); setPage(1); }}
               tabs={[
                 { id: 'all', label: isEn ? 'All' : 'Tất cả', count: items.length },
                 { id: 'open', label: isEn ? 'Open' : 'Đang mở', count: openCount, highlight: openCount > 0 },
@@ -715,7 +719,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                 id="ext-inc-search"
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
                 placeholder={isEn ? 'Filter service or route…' : 'Lọc service hoặc route…'}
                 className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500"
               />
@@ -742,7 +746,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredItems.map((item) => {
+              {filteredItems.slice(start, start + INCIDENTS_PER_PAGE).map((item) => {
                 const expanded = expandedId === item.incident_id;
                 const detailLoading = detailLoadingId === item.incident_id;
                 const badge = statusBadgeMeta(item.status, item.state, isEn);
@@ -976,6 +980,9 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                   </div>
                 );
               })}
+              {filteredItems.length > INCIDENTS_PER_PAGE && (
+                <Pagination currentPage={currentPage} totalItems={filteredItems.length} onPageChange={setPage} />
+              )}
             </div>
           )}
         </CardContent>
