@@ -1,6 +1,6 @@
 # Hướng dẫn chạy Admin Phase 1 trên laptop
 
-Tài liệu mô tả cách chạy cục bộ cấu hình **Admin `/v1/admin`**, **Dynamic SLO runtime**, giao diện **Admin / Operations**, **OTel Collector + Prometheus** và hai dịch vụ demo độc lập theo chuẩn `8c2a896`.
+Tài liệu mô tả cách chạy cục bộ cấu hình **Admin `/v1/admin`**, **Dynamic SLO runtime**, giao diện **Admin / Operations**, **OTel Collector + Prometheus** và hai dịch vụ demo độc lập.
 
 ## 1. Dependency và thành phần
 
@@ -76,7 +76,7 @@ Nhãn bắt buộc trên **mỗi datapoint**:
 ### Phân quyền
 
 - **Admin** (`SENTINELOPS_ADMIN_TOKEN` hoặc OIDC `sentinelops/admin.write`): gọi `/v1/admin/*`. Token producer/operator bị từ chối `403`.
-- **Operator** (`SENTINELOPS_OPERATOR_TOKEN` hoặc OIDC `sentinelops/incidents.read`): gọi `GET /v1/operations/external-incidents` và `GET /v1/operations/external-incidents/{incident_id}`. Token producer/admin bị từ chối `403` (`401` nếu thiếu/sai bearer).
+- **Operator** (`SENTINELOPS_OPERATOR_TOKEN` hoặc OIDC `sentinelops/incidents.read`): gọi `GET /v1/operations/external-incidents` và `GET /v1/operations/external-incidents/{incident_id}`. Ở chế độ static bearer (`manual`), thiếu/sai bearer hoặc dùng `SENTINELOPS_ADMIN_TOKEN` bị từ chối `401` (`unauthorized`), còn `SENTINELOPS_API_TOKEN` (producer) bị từ chối `403` (`operator_required`). Ở chế độ OIDC, token hợp lệ nhưng thiếu scope `sentinelops/incidents.read` bị từ chối `403` (`insufficient_scope`).
 - **Producer** (`SENTINELOPS_API_TOKEN` hoặc OIDC `sentinelops/incidents.write`): không truy cập được Admin và `external-incidents`.
 - **OIDC** (ngoài `local`/`test`, không trộn với static bearer token): cấu hình `SENTINELOPS_OIDC_ISSUER`, `SENTINELOPS_OIDC_AUDIENCE`, `SENTINELOPS_OIDC_JWKS_URL` và các scope `SENTINELOPS_OIDC_ADMIN_SCOPE`, `SENTINELOPS_OIDC_OPERATOR_SCOPE`, `SENTINELOPS_OIDC_PRODUCER_SCOPE`, `SENTINELOPS_OIDC_APPROVAL_SCOPE`.
 
