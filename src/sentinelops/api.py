@@ -25,7 +25,7 @@ from sentinelops.incidents.repository import IncidentRepository,RepositoryIntegr
 from sentinelops.telemetry.core import stable_id
 from sentinelops.ml.registry import ModelRegistry, ModelUnavailable, IncompatibleFeatures
 from sentinelops.telemetry.store import ArtifactStore
-from sentinelops.ui.routes import router as ui_router, ui_index, HEADERS as UI_HEADERS
+from sentinelops.ui.routes import build_ui_router, HEADERS as UI_HEADERS
 from sentinelops.remediation.reader import ActionReader, decode_cursor as decode_action_cursor
 from sentinelops.operator_evidence import rca_assessment
 from sentinelops.remediation.proposal_api import install_routes as install_proposal_routes
@@ -179,6 +179,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.incident_repository = repository
     app.state.action_reader = action_reader
     app.add_middleware(RequestSafetyMiddleware)
+    admin_ui_dist = settings.admin_ui_dist if settings.admin_enabled else None
+    ui_router, serve_ui_index = build_ui_router(admin_ui_dist)
     app.include_router(ui_router)
 
     @app.middleware('http')
@@ -196,7 +198,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     async def oauth_callback():
         # The browser consumes and immediately removes the authorization code;
         # the backend never exchanges, logs or persists browser tokens.
-        return await ui_index()
+        return serve_ui_index()
 
     @app.get('/ui/auth-config', include_in_schema=False)
     async def ui_auth_config():
