@@ -27,10 +27,13 @@ import { OpsTabs } from '@/components/ui/tabs';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/lib/utils';
 import {
+  createRequestGuard,
   fetchDiscovery,
   fetchServiceHistory,
   fetchServices,
+  isAbortError,
   saveService,
+  verifyEndpointKey,
   verifyServiceEndpoint,
 } from './api';
 import {
@@ -260,6 +263,75 @@ function MethodTag({ method }: { method: string }) {
   );
 }
 
+function EndpointCell({ method, route }: { method: string; route: string }) {
+  return (
+    <div className="flex items-center gap-2 min-w-0">
+      <MethodTag method={method} />
+      <code className="font-mono text-xs text-slate-700 break-all">{route}</code>
+    </div>
+  );
+}
+
+function KpiCard({
+  label,
+  value,
+  icon: Icon,
+  iconClassName,
+}: {
+  label: string;
+  value: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconClassName: string;
+}) {
+  return (
+    <Card>
+      <CardContent className="p-4 flex items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium text-slate-500">{label}</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">{value}</p>
+        </div>
+        <span className={cn('flex h-10 w-10 items-center justify-center rounded-xl', iconClassName)}>
+          <Icon className="h-5 w-5" aria-hidden="true" />
+        </span>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SearchField({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <div className="relative w-full sm:w-72">
+      <Search
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+        aria-hidden="true"
+      />
+      <label htmlFor={id} className="sr-only">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500"
+      />
+    </div>
+  );
+}
+
 export default function AdminApp({ request, onExit }: AdminAppProps) {
   const { locale, setLocale, isEn } = useLocale();
   const [section, setSection] = React.useState<AdminSection>('services');
@@ -281,8 +353,18 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   const [actionError, setActionError] = React.useState<AdminApiError | null>(null);
 
   const [verifyMap, setVerifyMap] = React.useState<Record<string, VerifyResponse>>({});
-  const [verifyingKey, setVerifyingKey] = React.useState<string | null>(null);
+  const [verifyingKeys, setVerifyingKeys] = React.useState<Record<string, boolean>>({});
   const [togglingName, setTogglingName] = React.useState<string | null>(null);
+
+  const verifyGuardRef = React.useRef<ReturnType<typeof createRequestGuard> | null>(null);
+  const editorVerifyGuardRef = React.useRef<ReturnType<typeof createRequestGuard> | null>(null);
+  const historyGuardRef = React.useRef<ReturnType<typeof createRequestGuard> | null>(null);
+  if (!verifyGuardRef.current) verifyGuardRef.current = createRequestGuard();
+  if (!editorVerifyGuardRef.current) editorVerifyGuardRef.current = createRequestGuard();
+  if (!historyGuardRef.current) historyGuardRef.current = createRequestGuard();
+
+  const editorEndpointRef = React.useRef<string | null>(null);
+  const historyServiceNameRef = React.useRef<string | null>(null);
 
   // Service Editor Dialog state
   const [editor, setEditor] = React.useState<EditorState | null>(null);
@@ -350,6 +432,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     return () => controller.abort();
   }, [loadServices, loadDiscovery]);
 
+  React.useEffect(
+    () => () => {
+      verifyGuardRef.current?.cancelAll();
+      editorVerifyGuardRef.current?.cancelAll();
+      historyGuardRef.current?.cancelAll();
+    },
+    [],
+  );
+
   React.useEffect(() => {
     if (!statusNotice) return;
     const id = window.setTimeout(() => setStatusNotice(null), 5000);
@@ -393,15 +484,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   const disabledCount = services.length - enabledCount;
   const unconfiguredCount = discovery.filter((d) => !serviceByName.has(d.name)).length;
 
-  const verifyKey = (name: string, method: string, route: string) =>
-    `${name}::${method.toUpperCase()}::${route}`;
-
   const runVerify = async (payload: { name: string; method: string; route: string }) => {
-    const key = verifyKey(payload.name, payload.method, payload.route);
-    setVerifyingKey(key);
+    const key = verifyEndpointKey(payload.name, payload.method, payload.route);
+    const guard = verifyGuardRef.current!;
+    const token = guard.start(key);
+    setVerifyingKeys((prev) => ({ ...prev, [key]: true }));
     setActionError(null);
     try {
-      const result = await verifyServiceEndpoint(request, payload);
+      const result = await verifyServiceEndpoint(request, payload, token.signal);
+      if (!guard.isCurrent(key, token.id)) return;
       setVerifyMap((prev) => ({ ...prev, [key]: result }));
       setStatusNotice(
         isEn
@@ -409,9 +500,16 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
           : `Đã kiểm tra ${payload.name}: ${result.status} (${result.requests} lượt).`,
       );
     } catch (err) {
+      if (isAbortError(err) || !guard.isCurrent(key, token.id)) return;
       setActionError(normalizeError(err, isEn));
     } finally {
-      setVerifyingKey(null);
+      if (guard.finish(key, token.id)) {
+        setVerifyingKeys((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
     }
   };
 
@@ -436,38 +534,49 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     }
   };
 
+  const resetEditorVerify = () => {
+    editorVerifyGuardRef.current?.cancel('editor');
+    setEditorVerify(null);
+    setEditorVerifying(false);
+  };
+
   const openCreateEditor = (prefill?: DiscoveredService) => {
+    const draft = prefill ? draftFromDiscovery(prefill) : { ...EMPTY_DRAFT };
+    resetEditorVerify();
+    editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
     setEditor({
       mode: 'create',
       revision: 0,
       source: null,
-      draft: prefill ? draftFromDiscovery(prefill) : { ...EMPTY_DRAFT },
+      draft,
     });
     setFieldErrors({});
     setEditorError(null);
-    setEditorVerify(null);
     setTouchedFields({});
   };
 
   const openEditEditor = (service: Service) => {
+    const draft = draftFromService(service);
+    resetEditorVerify();
+    editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
     setEditor({
       mode: 'edit',
       revision: service.revision,
       source: service,
-      draft: draftFromService(service),
+      draft,
     });
     setFieldErrors({});
     setEditorError(null);
-    setEditorVerify(null);
     setTouchedFields({});
   };
 
   const closeEditor = () => {
     if (editorSaving) return;
+    resetEditorVerify();
+    editorEndpointRef.current = null;
     setEditor(null);
     setFieldErrors({});
     setEditorError(null);
-    setEditorVerify(null);
     setTouchedFields({});
   };
 
@@ -475,6 +584,14 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     setEditor((prev) => {
       if (!prev) return prev;
       const nextDraft = { ...prev.draft, [key]: value };
+      if (key === 'name' || key === 'method' || key === 'route') {
+        const nextEndpoint = verifyEndpointKey(nextDraft.name, nextDraft.method, nextDraft.route);
+        if (nextEndpoint !== editorEndpointRef.current) {
+          editorEndpointRef.current = nextEndpoint;
+          resetEditorVerify();
+          setEditorError((err) => (err?.kind === 'validation' ? null : err));
+        }
+      }
       if (touchedFields[key]) {
         setFieldErrors(
           validateServiceDraft(nextDraft, {
@@ -516,16 +633,22 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       );
       return;
     }
+    const key = verifyEndpointKey(name, method, route);
+    editorEndpointRef.current = key;
+    const guard = editorVerifyGuardRef.current!;
+    const token = guard.start('editor');
     setEditorVerifying(true);
     setEditorError(null);
     try {
-      const result = await verifyServiceEndpoint(request, { name, method, route });
+      const result = await verifyServiceEndpoint(request, { name, method, route }, token.signal);
+      if (!guard.isCurrent('editor', token.id) || editorEndpointRef.current !== key) return;
       setEditorVerify(result);
-      setVerifyMap((prev) => ({ ...prev, [verifyKey(name, method, route)]: result }));
+      setVerifyMap((prev) => ({ ...prev, [key]: result }));
     } catch (err) {
+      if (isAbortError(err) || !guard.isCurrent('editor', token.id) || editorEndpointRef.current !== key) return;
       setEditorError(normalizeError(err, isEn));
     } finally {
-      setEditorVerifying(false);
+      if (guard.finish('editor', token.id)) setEditorVerifying(false);
     }
   };
 
@@ -535,12 +658,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       setServices(items);
       if (editor?.mode === 'edit') {
         const latest = items.find((s) => s.name === editor.draft.name);
-        if (latest) {
+        if (latest && editorEndpointRef.current !== null) {
+          resetEditorVerify();
+          const draft = draftFromService(latest);
+          editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
           setEditor({
             mode: 'edit',
             revision: latest.revision,
             source: latest,
-            draft: draftFromService(latest),
+            draft,
           });
           setEditorError(null);
           setStatusNotice(
@@ -550,7 +676,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
           );
         }
       }
-      if (historyTarget) {
+      if (historyTarget && historyServiceNameRef.current === historyTarget.name) {
         const latest = items.find((s) => s.name === historyTarget.name);
         if (latest) {
           setHistoryTarget(latest);
@@ -594,9 +720,10 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
             ? `Updated ${saved.name} (r${saved.revision}).`
             : `Đã cập nhật ${saved.name} (r${saved.revision}).`,
       );
+      resetEditorVerify();
+      editorEndpointRef.current = null;
       setEditor(null);
       setFieldErrors({});
-      setEditorVerify(null);
     } catch (err) {
       setEditorError(normalizeError(err, isEn));
     } finally {
@@ -605,19 +732,33 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const loadHistory = async (service: Service) => {
+    const serviceName = service.name;
+    historyServiceNameRef.current = serviceName;
+    const guard = historyGuardRef.current!;
+    const token = guard.start('history');
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const items = await fetchServiceHistory(request, service.name);
-      setHistoryItems(items);
+      const items = await fetchServiceHistory(request, serviceName, token.signal);
+      if (!guard.isCurrent('history', token.id) || historyServiceNameRef.current !== serviceName) return;
+      setHistoryItems(items.filter((entry) => entry.config.name === serviceName));
     } catch (err) {
+      if (
+        isAbortError(err) ||
+        !guard.isCurrent('history', token.id) ||
+        historyServiceNameRef.current !== serviceName
+      ) {
+        return;
+      }
       setHistoryError(normalizeError(err, isEn));
     } finally {
-      setHistoryLoading(false);
+      if (guard.finish('history', token.id)) setHistoryLoading(false);
     }
   };
 
   const openHistory = (service: Service) => {
+    historyGuardRef.current?.cancel('history');
+    historyServiceNameRef.current = service.name;
     setHistoryTarget(service);
     setHistoryItems([]);
     setHistoryError(null);
@@ -627,24 +768,41 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const closeHistory = () => {
     if (restoring) return;
+    historyGuardRef.current?.cancel('history');
+    historyServiceNameRef.current = null;
     setHistoryTarget(null);
     setHistoryItems([]);
     setHistoryError(null);
     setRestoreCandidate(null);
+    setHistoryLoading(false);
   };
 
   const confirmRestore = async () => {
     if (!historyTarget || !restoreCandidate) return;
+    if (restoreCandidate.config.name !== historyTarget.name) {
+      setRestoreCandidate(null);
+      setHistoryError(
+        new AdminApiError(
+          'validation',
+          isEn
+            ? 'Selected history revision belongs to a different service.'
+            : 'Phiên bản lịch sử được chọn không khớp service hiện tại.',
+        ),
+      );
+      return;
+    }
+    const targetName = historyTarget.name;
     setRestoring(true);
     setHistoryError(null);
     try {
       const payload: Service = {
         ...restoreCandidate.config,
-        name: historyTarget.name,
+        name: targetName,
         revision: historyTarget.revision,
       };
       const saved = await saveService(request, payload);
       setServices((prev) => prev.map((s) => (s.name === saved.name ? saved : s)));
+      if (historyServiceNameRef.current !== targetName) return;
       setHistoryTarget(saved);
       setRestoreCandidate(null);
       setStatusNotice(
@@ -654,6 +812,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       );
       await loadHistory(saved);
     } catch (err) {
+      if (historyServiceNameRef.current !== targetName) return;
       setHistoryError(normalizeError(err, isEn));
     } finally {
       setRestoring(false);
@@ -957,55 +1116,28 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
             {/* KPI Summary Cards (Config only — no incident/health) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Card>
-                <CardContent className="p-4 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-slate-500">
-                      {isEn ? 'Configured services' : 'Dịch vụ đã cấu hình'}
-                    </p>
-                    <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
-                      {servicesLoading ? '—' : formatNumber(services.length, 0, locale)}
-                    </p>
-                  </div>
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-50 text-orange-600">
-                    <ServerCog className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardContent className="p-4 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-slate-500">
-                      {isEn ? 'Enabled / Disabled' : 'Đang bật / Tạm tắt'}
-                    </p>
-                    <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
-                      {servicesLoading
-                        ? '—'
-                        : `${formatNumber(enabledCount, 0, locale)} / ${formatNumber(disabledCount, 0, locale)}`}
-                    </p>
-                  </div>
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-                    <Activity className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardContent className="p-4 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-medium text-slate-500">
-                      {isEn ? 'Unconfigured discovered' : 'Endpoint chưa cấu hình'}
-                    </p>
-                    <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
-                      {discoveryLoading ? '—' : formatNumber(unconfiguredCount, 0, locale)}
-                    </p>
-                  </div>
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
-                    <Radar className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                </CardContent>
-              </Card>
+              <KpiCard
+                label={isEn ? 'Configured services' : 'Dịch vụ đã cấu hình'}
+                value={servicesLoading ? '—' : formatNumber(services.length, 0, locale)}
+                icon={ServerCog}
+                iconClassName="bg-orange-50 text-orange-600"
+              />
+              <KpiCard
+                label={isEn ? 'Enabled / Disabled' : 'Đang bật / Tạm tắt'}
+                value={
+                  servicesLoading
+                    ? '—'
+                    : `${formatNumber(enabledCount, 0, locale)} / ${formatNumber(disabledCount, 0, locale)}`
+                }
+                icon={Activity}
+                iconClassName="bg-emerald-50 text-emerald-600"
+              />
+              <KpiCard
+                label={isEn ? 'Unconfigured discovered' : 'Endpoint chưa cấu hình'}
+                value={discoveryLoading ? '—' : formatNumber(unconfiguredCount, 0, locale)}
+                icon={Radar}
+                iconClassName="bg-slate-100 text-slate-600"
+              />
             </div>
 
             {/* SERVICES SECTION */}
@@ -1031,23 +1163,13 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                           : 'Mỗi service gắn với 1 endpoint HTTP kèm ngưỡng SLO độ trễ p95 và tỷ lệ lỗi.'}
                       </CardDescription>
                     </div>
-                    <div className="relative w-full sm:w-72">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <label htmlFor="admin-service-search" className="sr-only">
-                        {isEn ? 'Search services' : 'Tìm kiếm dịch vụ'}
-                      </label>
-                      <input
-                        id="admin-service-search"
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={isEn ? 'Search name or route…' : 'Tìm theo tên hoặc route…'}
-                        className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500"
-                      />
-                    </div>
+                    <SearchField
+                      id="admin-service-search"
+                      label={isEn ? 'Search services' : 'Tìm kiếm dịch vụ'}
+                      value={searchQuery}
+                      onChange={setSearchQuery}
+                      placeholder={isEn ? 'Search name or route…' : 'Tìm theo tên hoặc route…'}
+                    />
                   </CardHeader>
 
                   <div className="px-5 pt-2">
@@ -1119,9 +1241,9 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                           </thead>
                           <tbody>
                             {filteredServices.map((svc) => {
-                              const key = verifyKey(svc.name, svc.method, svc.route);
+                              const key = verifyEndpointKey(svc.name, svc.method, svc.route);
                               const result = verifyMap[key];
-                              const isVerifying = verifyingKey === key;
+                              const isVerifying = Boolean(verifyingKeys[key]);
                               const isToggling = togglingName === svc.name;
                               return (
                                 <tr
@@ -1142,12 +1264,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                                     data-label="Endpoint"
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <MethodTag method={svc.method} />
-                                      <code className="font-mono text-xs text-slate-700 break-all">
-                                        {svc.route}
-                                      </code>
-                                    </div>
+                                    <EndpointCell method={svc.method} route={svc.route} />
                                   </td>
                                   <td
                                     data-label={isEn ? 'SLO Targets' : 'Ngưỡng SLO'}
@@ -1305,23 +1422,13 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                           : 'Danh sách endpoint ghi nhận từ telemetry. Nên kiểm kết nối trước khi thêm vào cấu hình.'}
                       </CardDescription>
                     </div>
-                    <div className="relative w-full sm:w-72">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <label htmlFor="admin-discovery-search" className="sr-only">
-                        {isEn ? 'Search discovered endpoints' : 'Tìm kiếm endpoint đã phát hiện'}
-                      </label>
-                      <input
-                        id="admin-discovery-search"
-                        type="search"
-                        value={discoveryQuery}
-                        onChange={(e) => setDiscoveryQuery(e.target.value)}
-                        placeholder={isEn ? 'Filter discovery…' : 'Lọc kết quả khám phá…'}
-                        className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500"
-                      />
-                    </div>
+                    <SearchField
+                      id="admin-discovery-search"
+                      label={isEn ? 'Search discovered endpoints' : 'Tìm kiếm endpoint đã phát hiện'}
+                      value={discoveryQuery}
+                      onChange={setDiscoveryQuery}
+                      placeholder={isEn ? 'Filter discovery…' : 'Lọc kết quả khám phá…'}
+                    />
                   </CardHeader>
 
                   <CardContent className="pt-4">
@@ -1361,9 +1468,9 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                           <tbody>
                             {filteredDiscovery.map((item) => {
                               const existing = serviceByName.get(item.name);
-                              const key = verifyKey(item.name, item.method, item.route);
+                              const key = verifyEndpointKey(item.name, item.method, item.route);
                               const result = verifyMap[key];
-                              const isVerifying = verifyingKey === key;
+                              const isVerifying = Boolean(verifyingKeys[key]);
                               return (
                                 <tr
                                   key={`${item.name}-${item.method}-${item.route}`}
@@ -1378,12 +1485,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                                     data-label="Endpoint"
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <MethodTag method={item.method} />
-                                      <code className="font-mono text-xs text-slate-700 break-all">
-                                        {item.route}
-                                      </code>
-                                    </div>
+                                    <EndpointCell method={item.method} route={item.route} />
                                   </td>
                                   <td
                                     data-label={isEn ? 'Last seen' : 'Ghi nhận gần nhất'}

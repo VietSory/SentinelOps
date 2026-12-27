@@ -27,10 +27,13 @@ const {
 } = await server.ssrLoadModule('/src/admin/types.ts');
 const {
   ADMIN_PATHS,
+  createRequestGuard,
   fetchServices,
   saveService,
   fetchServiceHistory,
   fetchDiscovery,
+  isAbortError,
+  verifyEndpointKey,
   verifyServiceEndpoint,
 } = await server.ssrLoadModule('/src/admin/api.ts');
 const { LocaleProvider } = await server.ssrLoadModule('/src/i18n/LocaleContext.tsx');
@@ -274,4 +277,161 @@ test('AdminApp renders Operations-aligned VI shell without mock runtime data', (
   assert.match(html, /Quay lại Operations/);
   assert.match(html, /Chỉ cấu hình/);
   assert.match(html, /Thêm dịch vụ/);
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test('createRequestGuard aborts superseded requests, isolates keys, and drops stale finishes', () => {
+  const guard = createRequestGuard();
+
+  const first = guard.start('editor');
+  const other = guard.start('row-b');
+  assert.equal(guard.isCurrent('editor', first.id), true);
+  assert.equal(guard.isCurrent('row-b', other.id), true);
+  assert.equal(first.signal.aborted, false);
+  assert.equal(other.signal.aborted, false);
+
+  // Starting a new request on the same key aborts the first without touching other keys.
+  const second = guard.start('editor');
+  assert.equal(first.signal.aborted, true);
+  assert.equal(guard.isCurrent('editor', first.id), false);
+  assert.equal(guard.finish('editor', first.id), false);
+  assert.equal(guard.isCurrent('editor', second.id), true);
+  assert.equal(guard.isCurrent('row-b', other.id), true);
+
+  // Canceling editor clears only editor.
+  guard.cancel('editor');
+  assert.equal(second.signal.aborted, true);
+  assert.equal(guard.isCurrent('editor', second.id), false);
+  assert.equal(guard.isCurrent('row-b', other.id), true);
+
+  guard.cancelAll();
+  assert.equal(other.signal.aborted, true);
+  assert.equal(guard.isCurrent('row-b', other.id), false);
+});
+
+test('verifyEndpointKey normalizes whitespace and HTTP method case, and isAbortError detects aborts', () => {
+  assert.equal(
+    verifyEndpointKey(' payment-api ', 'post', ' /api/payments '),
+    'payment-api::POST::/api/payments',
+  );
+  const abortErr = new DOMException('aborted', 'AbortError');
+  assert.equal(isAbortError(abortErr), true);
+  assert.equal(isAbortError(new Error('network down')), false);
+});
+
+test('late verify response and late verify error are ignored after endpoint change or editor close', async () => {
+  const guard = createRequestGuard();
+  const d1 = deferred();
+  const d2 = deferred();
+  const applied = [];
+  const errors = [];
+
+  // Transport intentionally ignores AbortSignal to verify token+endpoint gating.
+  const runEditorVerify = async (name, method, route, promise) => {
+    const key = verifyEndpointKey(name, method, route);
+    const token = guard.start('editor');
+    try {
+      const result = await verifyServiceEndpoint(async () => promise, { name, method, route }, token.signal);
+      if (!guard.isCurrent('editor', token.id)) return;
+      applied.push({ key, status: result.status, requests: result.requests });
+    } catch (err) {
+      if (isAbortError(err) || !guard.isCurrent('editor', token.id)) return;
+      errors.push({ key, status: err.status ?? null });
+    } finally {
+      guard.finish('editor', token.id);
+    }
+  };
+
+  const p1 = runEditorVerify('alpha', 'POST', '/alpha', d1.promise);
+  const p2 = runEditorVerify('beta', 'GET', '/beta', d2.promise);
+
+  // Newer endpoint responds first.
+  d2.resolve(jsonResponse({ status: 'ready', last_seen: '2026-12-27T00:00:00Z', requests: 25 }));
+  await p2;
+
+  // Older endpoint responds late with 503 error.
+  d1.resolve(jsonResponse({ detail: 'stale error' }, 503));
+  await p1;
+
+  assert.deepEqual(applied, [{ key: 'beta::GET::/beta', status: 'ready', requests: 25 }]);
+  assert.deepEqual(errors, []);
+
+  // Closing the editor cancels in-flight verify and ignores its late result.
+  const d3 = deferred();
+  const p3 = runEditorVerify('gamma', 'GET', '/gamma', d3.promise);
+  guard.cancel('editor');
+  d3.resolve(jsonResponse({ status: 'waiting', last_seen: null, requests: 0 }));
+  await p3;
+
+  assert.equal(applied.length, 1);
+  assert.equal(errors.length, 0);
+});
+
+test('late history response from previous service cannot overwrite current service history', async () => {
+  const guard = createRequestGuard();
+  let currentService = null;
+  let historyState = [];
+  let errorState = null;
+
+  const svcA = deferred();
+  const svcB = deferred();
+
+  const loadHistory = async (name, promise) => {
+    currentService = name;
+    const token = guard.start('history');
+    try {
+      const items = await fetchServiceHistory(async () => promise, name, token.signal);
+      if (!guard.isCurrent('history', token.id) || currentService !== name) return;
+      historyState = items.filter((entry) => entry.config.name === name);
+    } catch (err) {
+      if (isAbortError(err) || !guard.isCurrent('history', token.id) || currentService !== name) return;
+      errorState = err;
+    } finally {
+      guard.finish('history', token.id);
+    }
+  };
+
+  const pA = loadHistory('service-a', svcA.promise);
+  const pB = loadHistory('service-b', svcB.promise);
+
+  svcB.resolve(
+    jsonResponse({
+      items: [
+        {
+          config: { ...SAMPLE_SERVICE, name: 'service-b', revision: 2, route: '/b' },
+          actor: 'bob@ops',
+          at: '2026-12-27T01:00:00Z',
+        },
+      ],
+    }),
+  );
+  await pB;
+
+  svcA.resolve(
+    jsonResponse({
+      items: [
+        {
+          config: { ...SAMPLE_SERVICE, name: 'service-a', revision: 9, route: '/a' },
+          actor: 'alice@ops',
+          at: '2026-12-27T02:00:00Z',
+        },
+      ],
+    }),
+  );
+  await pA;
+
+  assert.equal(errorState, null);
+  assert.deepEqual(
+    historyState.map((entry) => entry.config.name),
+    ['service-b'],
+  );
 });
