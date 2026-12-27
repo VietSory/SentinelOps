@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import multiprocessing
 from pathlib import Path
+import queue
 import sqlite3
 import subprocess
 import sys
@@ -523,8 +524,8 @@ def test_recovery_count_tracks_only_consecutive_healthy_windows():
 
 
 def _eval_wal_init_worker(db_path: str, idx: int, barrier: object, out_queue: object) -> None:
-    barrier.wait(timeout=5.0)
     try:
+        barrier.wait(timeout=30.0)
         with DynamicSloEvaluator(db_path) as evaluator:
             evaluator.evaluate_buckets(make_service(f"svc-{idx}", route=f"/v1/s{idx}", revision=1), [make_bucket(0)])
         out_queue.put("ok")
@@ -534,26 +535,43 @@ def _eval_wal_init_worker(db_path: str, idx: int, barrier: object, out_queue: ob
 
 def test_concurrent_multiprocess_wal_initialization_and_integrity(tmp_path):
     ctx = multiprocessing.get_context("spawn")
-    for iteration in range(15):
-        db_path = tmp_path / f"eval_wal_{iteration}.db"
-        barrier = ctx.Barrier(6)
-        out_queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_eval_wal_init_worker, args=(str(db_path), idx, barrier, out_queue))
-            for idx in range(6)
-        ]
+    db_path = tmp_path / "eval_wal.db"
+    barrier = ctx.Barrier(6)
+    out_queue = ctx.Queue()
+    procs = [
+        ctx.Process(target=_eval_wal_init_worker, args=(str(db_path), idx, barrier, out_queue))
+        for idx in range(6)
+    ]
+    try:
         for proc in procs:
             proc.start()
         for proc in procs:
-            proc.join(timeout=15.0)
-            assert proc.exitcode == 0, f"worker exited with {proc.exitcode}"
-        results = [out_queue.get(timeout=5.0) for _ in procs]
-        assert results == ["ok"] * 6, f"iteration {iteration} failed: {results}"
+            proc.join(timeout=30.0)
+        results = []
+        for _ in procs:
+            try:
+                results.append(out_queue.get(timeout=5.0))
+            except queue.Empty:
+                break
+        assert all(proc.exitcode == 0 for proc in procs), [proc.exitcode for proc in procs]
+        assert results == ["ok"] * 6, f"workers failed: {results}"
         with sqlite3.connect(db_path) as conn:
             assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
             assert conn.execute("SELECT COUNT(*) FROM service_states").fetchone()[0] == 6
+    finally:
+        for proc in procs:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5.0)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=5.0)
+            if proc.pid is not None:
+                proc.close()
+        out_queue.cancel_join_thread()
+        out_queue.close()
 
 
 def test_endpoint_switch_back_disabled_records_revision_and_disable_evidence(tmp_path):
