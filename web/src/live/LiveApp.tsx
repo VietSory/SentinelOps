@@ -302,9 +302,12 @@ export default function LiveApp() {
   },[isAdmin,hasSession,adminForbidden,tokenHasAdmin]);
   const adminRequest=React.useMemo(()=>createAdminRequester({
     getToken:()=>accessTokenRef.current,
-    onUnauthorized:disconnect,
+    onUnauthorized:status=>{
+      disconnect();
+      if(status===403)setError(isEn?'Admin permission required (403). Sign in again.':'Thiếu quyền Admin (403). Hãy đăng nhập lại.');
+    },
     onForbidden:()=>setAdminForbidden(true),
-  }),[disconnect]);
+  }),[disconnect,isEn]);
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
     onUnauthorized:disconnect,
@@ -336,7 +339,7 @@ export default function LiveApp() {
         if(config.mode==='oidc'){
           login.current=new api.CognitoLogin(config);
           if(callback){
-            const session=await login.current.complete(callback);if(disposed)return;
+            const session=await login.current.complete(callback,{admin:!!callbackReturnPath&&isAdminRoute(callbackReturnPath)});if(disposed)return;
             accessTokenRef.current=session.accessToken;
             setTokenHasAdmin(hasJwtScope(session.accessToken,configuredAdminScope));
             setAdminForbidden(false);
@@ -902,7 +905,7 @@ export default function LiveApp() {
       return (
         <AdminErrorBoundary onExit={exitAdmin} isEn={isEn}>
           <React.Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
-            <AdminApp key={adminRetryKey} request={adminRequest} onExit={exitAdmin}/>
+            <AdminApp endpointsEnabled={authConfig?.endpoints_enabled===true} key={adminRetryKey} request={adminRequest} onExit={exitAdmin}/>
           </React.Suspense>
         </AdminErrorBoundary>
       );
@@ -972,7 +975,7 @@ export default function LiveApp() {
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
-    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents request={externalIncidentsRequest}/>:null,
+    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,
     buildVerificationRecord}}/>;

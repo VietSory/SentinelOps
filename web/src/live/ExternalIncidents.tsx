@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ExternalInvestigation } from './ExternalInvestigation';
 import {
   AlertTriangle,
   ChevronDown,
@@ -21,6 +22,7 @@ import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/l
 export type ExternalRequestFn = (path: string, init?: RequestInit) => Promise<Response>;
 
 export interface ExternalIncidentsProps {
+  investigationsEnabled?: boolean;
   request: ExternalRequestFn;
 }
 
@@ -30,6 +32,7 @@ export interface ExternalIncidentThresholds {
 }
 
 export interface ExternalIncidentSummary {
+  endpoint_id?: string;
   incident_id: string;
   source: string;
   service: string;
@@ -66,6 +69,7 @@ export interface ExternalIncidentEvidence {
 
 export interface ExternalIncidentDetail extends ExternalIncidentSummary {
   config_snapshot: Record<string, unknown>;
+  next_after_seq?: number | null;
   evidence: ExternalIncidentEvidence[];
 }
 
@@ -107,7 +111,8 @@ export function validateExternalIncidentsPath(path: string, origin: string): str
   const isDetail =
     rawPathname.startsWith(EXTERNAL_INCIDENTS_DETAIL_PREFIX) &&
     rawPathname.length > EXTERNAL_INCIDENTS_DETAIL_PREFIX.length &&
-    !rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length).includes('/');
+    (/^[^/]+$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)) ||
+     /^dslo-[a-f0-9]{16}\/investigation$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)));
   if (!isList && !isDetail) {
     throw new Error('External incidents requests may only target /v1/operations/external-incidents');
   }
@@ -188,6 +193,10 @@ export function createExternalIncidentsRequester({
         redirect: 'error',
       });
       if (response.status === 401) onUnauthorized?.();
+      if (response.status === 403) {
+        const body = await response.clone().json().catch(() => null);
+        if (body?.code === 'insufficient_scope' || body?.detail === 'insufficient_scope') onUnauthorized?.();
+      }
       return response;
     } finally {
       clearTimeout(timer);
@@ -291,7 +300,7 @@ export async function loadExternalIncidents(request: ExternalRequestFn, signal: 
   return items;
 }
 
-export function parseExternalIncidentDetail(body: unknown, expectedId: string): ExternalIncidentDetail {
+export function parseExternalIncidentDetail(body: unknown, expectedId: string, after = 0): ExternalIncidentDetail {
   if (!isValidExternalIncidentSummary(body) || !isRecord(body)) {
     throw new Error('Invalid external incident detail payload.');
   }
@@ -311,7 +320,10 @@ export function parseExternalIncidentDetail(body: unknown, expectedId: string): 
       (entry.outcome === null || typeof entry.outcome === 'string') &&
       isRecord(entry.payload),
   );
-  if (!validEvidence || raw.evidence.length !== body.evidence_count) {
+  const next = raw.next_after_seq;
+  if (!validEvidence || raw.evidence.some((entry, i) => entry.seq !== after + i + 1) ||
+      (next == null ? after + raw.evidence.length !== body.evidence_count :
+       !raw.evidence.length || next !== after + raw.evidence.length || next >= body.evidence_count)) {
     throw new Error('Invalid evidence entry in external incident detail.');
   }
   return {
@@ -405,6 +417,8 @@ function ThresholdMetric({
 function evidenceKindLabel(kind: string, isEn: boolean): string {
   const labels: Record<string, [string, string]> = {
     bucket: ['Cửa sổ 60s', '60s bucket'],
+    incident_confirmed: ['Xác nhận sự cố', 'Incident confirmed'],
+    migration_pause: ['Tạm dừng khi nâng cấp', 'Paused during migration'],
     incident_opened: ['Mở sự cố', 'Incident opened'],
     incident_recovered: ['Tự hồi phục', 'Recovered'],
     gap_detected: ['Thiếu khoảng đo', 'Gap detected'],
@@ -484,7 +498,7 @@ function EvidencePayloadSummary({
   );
 }
 
-export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
+export default function ExternalIncidents({ request, investigationsEnabled }: ExternalIncidentsProps) {
   const { locale, isEn } = useLocale();
   const [panelOpen, setPanelOpen] = React.useState(true);
   const [items, setItems] = React.useState<ExternalIncidentSummary[]>([]);
@@ -534,17 +548,19 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
   }, [request, isEn]);
 
   const loadDetail = React.useCallback(
-    async (incidentId: string) => {
+    async (incidentId: string, previous?: ExternalIncidentDetail) => {
       detailCtrlRef.current?.abort();
       const controller = new AbortController();
       detailCtrlRef.current = controller;
       const seq = ++detailSeqRef.current;
 
       setDetailLoadingId(incidentId);
-      setDetail(null);
+      if (!previous) setDetail(null);
       setDetailError(null);
+      const after = previous?.next_after_seq ?? 0;
       try {
-        const response = await request(EXTERNAL_INCIDENTS_PATHS.detail(incidentId), {
+        const path = EXTERNAL_INCIDENTS_PATHS.detail(incidentId);
+        const response = await request(after ? `${path}?after_seq=${after}&limit=100` : path, {
           method: 'GET',
           signal: controller.signal,
         });
@@ -555,7 +571,12 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
           setDetailError(message);
           return;
         }
-        const parsed = parseExternalIncidentDetail(await response.json(), incidentId);
+        const parsed = parseExternalIncidentDetail(await response.json(), incidentId, after);
+        if (previous) {
+          if (previous.endpoint_id !== parsed.endpoint_id || previous.opened_revision !== parsed.opened_revision)
+            throw new Error(isEn ? 'Incident changed' : 'Sự cố đã thay đổi');
+          parsed.evidence = [...previous.evidence, ...parsed.evidence];
+        }
         if (seq !== detailSeqRef.current) return;
         setDetail(parsed);
       } catch (err) {
@@ -915,6 +936,9 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                               </div>
                             </div>
 
+                            {investigationsEnabled && detail.endpoint_id && (
+                              <ExternalInvestigation key={detail.incident_id} request={request} detail={detail} isEn={isEn}/>
+                            )}
                             <div className="space-y-2">
                               <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                                 {isEn
@@ -961,6 +985,10 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
                                   ))}
                                 </ol>
                               )}
+                              {detail.next_after_seq && <Button disabled={detailLoading} size="sm" variant="secondary"
+                                onClick={() => void loadDetail(detail.incident_id, detail)}>
+                                {isEn ? 'More evidence' : 'Xem thêm bằng chứng'} ({detail.evidence.length}/{detail.evidence_count})
+                              </Button>}
                             </div>
 
                             <details className="rounded-lg border border-slate-200 bg-white p-3 text-xs">

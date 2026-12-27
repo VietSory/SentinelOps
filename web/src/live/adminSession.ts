@@ -201,7 +201,7 @@ export interface AdminRequesterOptions {
   getToken: () => string | null;
   fetcher?: typeof globalThis.fetch;
   origin?: string;
-  onUnauthorized?: () => void;
+  onUnauthorized?: (status?: number) => void;
   onForbidden?: (path: string) => void;
   timeoutMs?: number;
 }
@@ -251,7 +251,9 @@ export function createAdminRequester({
       if (response.status === 401) {
         onUnauthorized?.();
       } else if (response.status === 403) {
-        onForbidden?.(safePath);
+        const body = await response.clone().json().catch(() => null);
+        if (body?.code === 'insufficient_scope' || body?.detail === 'insufficient_scope') onUnauthorized?.(403);
+        else onForbidden?.(safePath);
       }
       return response;
     } finally {

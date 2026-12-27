@@ -89,6 +89,8 @@ export class CognitoLogin {
         config.scopes.some(s => typeof s !== 'string' || !s || /\s/.test(s)) ||
         new Set(config.scopes).size !== config.scopes.length || !config.scopes.includes('openid') ||
         !config.scopes.includes(config.read_scope) || !config.scopes.includes(config.approval_scope) ||
+        (config.admin_scope !== undefined && (!config.scopes.includes(config.admin_scope) ||
+          [config.read_scope, config.approval_scope, 'openid'].includes(config.admin_scope))) ||
         config.read_scope === config.approval_scope || new URL(origin).origin !== origin ||
         !(origin.startsWith('https://') || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin))) {
       throw new Error('The sign-in configuration is invalid.');
@@ -140,7 +142,7 @@ export class CognitoLogin {
       new TextEncoder().encode(encodedHeader+'.'+encodedClaims))) throw new Error('invalid ID signature');
     return claims;
   }
-  async complete(callback) {
+  async complete(callback, {admin = false} = {}) {
     const stored = this.#storage.getItem(pkceKey); this.#storage.removeItem(pkceKey);
     try {
       const transaction = JSON.parse(stored), url = new URL(callback), query = url.searchParams;
@@ -164,7 +166,8 @@ export class CognitoLogin {
       const access = jwtObject(tokens.access_token.split('.')[1]);
       if (access.iss !== this.#config.issuer || access.client_id !== this.#config.client_id || access.token_use !== 'access' ||
           !Number.isFinite(access.exp) || access.exp*1000 <= this.#now() || typeof access.scope !== 'string' ||
-          !access.scope.split(/\s+/).includes(this.#config.read_scope)) throw new Error('invalid access claims');
+          (!access.scope.split(/\s+/).includes(this.#config.read_scope) &&
+           !(admin && this.#config.admin_scope && access.scope.split(/\s+/).includes(this.#config.admin_scope)))) throw new Error('invalid access claims');
       const id = await this.#verifyId(tokens.id_token,transaction.nonce);
       if (id.sub !== access.sub) throw new Error('token subjects differ');
       const incidentId = transaction.incidentId;

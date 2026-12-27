@@ -265,3 +265,49 @@ test('createExternalIncidentsRequester enforces GET, Bearer token, safe options,
   await assert.rejects(() => noTokenReq('/v1/operations/external-incidents'), /Authentication required/);
   assert.equal(unauthorized, 2);
 });
+
+const { parseInvestigation, investigationHtml } = await server.ssrLoadModule('/src/live/ExternalInvestigation.tsx');
+const endpoint_id = 'ep-' + 'a'.repeat(32);
+const detail = {...SAMPLE_DETAIL, endpoint_id};
+const investigation = {
+  incident_id:detail.incident_id, endpoint_id, revision:detail.opened_revision,
+  service:detail.service, method:detail.method, route:detail.route,
+  source:'jaeger', policy:'external-trace-rca/v1', actions_allowed:false,
+  window_start:detail.started_at, window_end:detail.confirmed_at, received_at:detail.last_bucket_end,
+  trace_count:5, violating_count:3, votes:3, status:'ranked', qualified_root:'tax-api',
+  abstention_reasons:[], edges:[{caller:detail.service,callee:'tax-api',calls:3,errors:3,max_ms:910}],
+  evidence:[{trace_id:'a'.repeat(32),span_id:'b'.repeat(16),kind:'server',service:'tax-api',duration_ms:910,http_status:503}],
+  evidence_truncated:false,
+};
+test('investigation scope, read-only guard and offline VI/EN report', () => {
+  const url = EXTERNAL_INCIDENTS_PATHS.detail(detail.incident_id) + '/investigation';
+  assert.equal(validateExternalIncidentsPath(url,'https://example.test'),url);
+  assert.throws(()=>validateExternalIncidentsPath(url+'/other','https://example.test'));
+  for (const bad of [{revision:3},{incident_id:'other'},{endpoint_id:'ep-0'},{route:'/other'},
+    {evidence:[]},{edges:[]},{abstention_reasons:Array(17).fill('timeout')},
+    {edges:Array(201).fill(investigation.edges[0])},{window_start:detail.confirmed_at},
+    {qualified_root:'<script>'},{actions_allowed:true},{votes:6},{status:'abstained'},{received_at:null}]) {
+    assert.throws(()=>parseInvestigation({...investigation,...bad},detail));
+  }
+  const injected = {...detail, evidence:[
+    {...detail.evidence[0],payload:{secret:'hidden123'},outcome:'<script>test</script>'},
+    {...detail.evidence[0],config_revision:4,kind:'future_evidence'},
+  ]};
+  const html = investigationHtml(injected,{...investigation,evidence_truncated:true},false);
+  assert.match(html,/Nghi phạm chính · tax-api/);
+  assert.match(html,/Chỉ trích dẫn một phần span/);
+  assert.match(html,/HTTP 503/);
+  assert.match(html,/default-src 'none'/);
+  assert.doesNotMatch(html,/hidden123|future_evidence|<script>|<img|<iframe/);
+  const noData = {...investigation,qualified_root:null,status:'abstained',abstention_reasons:['missing-parent']};
+  assert.match(investigationHtml(detail,noData,true),/Missing parent span/);
+});
+
+test('paged evidence accepts only sequential rows and matching cursor', () => {
+  const first = {...detail,evidence_count:2,next_after_seq:1};
+  assert.equal(parseExternalIncidentDetail(first,detail.incident_id).next_after_seq,1);
+  assert.throws(()=>parseExternalIncidentDetail({...first,next_after_seq:2},detail.incident_id));
+  const second = {...first,evidence:[{...detail.evidence[0],seq:2}],next_after_seq:null};
+  assert.equal(parseExternalIncidentDetail(second,detail.incident_id,1).evidence[0].seq,2);
+  assert.throws(()=>parseExternalIncidentDetail(second,detail.incident_id,0));
+});

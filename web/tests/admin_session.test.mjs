@@ -226,7 +226,8 @@ test('createAdminRequester attaches forced Bearer token, omits credentials, hand
   const fetcher = async (url, init) => {
     calls.push({ url, init });
     if (url.endsWith('/401')) return new Response(JSON.stringify({ code: 'unauthorized' }), { status: 401 });
-    if (url.endsWith('/403')) return new Response(JSON.stringify({ code: 'insufficient_scope' }), { status: 403 });
+    if (url.endsWith('/403')) return new Response(JSON.stringify({ code: 'admin_scope_required' }), { status: 403 });
+    if (url.endsWith('/expired')) return new Response(JSON.stringify({ code: 'insufficient_scope' }), { status: 403 });
     return new Response(JSON.stringify({ items: [] }), { status: 200 });
   };
 
@@ -268,12 +269,14 @@ test('createAdminRequester attaches forced Bearer token, omits credentials, hand
   assert.equal(unauth.status, 401);
   assert.equal(unauthorizedCount, 1);
 
+  await request('/v1/admin/expired');
+  assert.equal(unauthorizedCount, 2);
   // Missing token rejects without invoking fetch.
   const beforeMissing = calls.length;
   currentToken = null;
   await assert.rejects(() => request('/v1/admin/services'), (err) => err.status === 401);
   assert.equal(calls.length, beforeMissing);
-  assert.equal(unauthorizedCount, 2);
+  assert.equal(unauthorizedCount, 3);
 });
 
 test('App renders Admin link only when live.adminHref is configured and outside Primary navigation', () => {

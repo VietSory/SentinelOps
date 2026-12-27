@@ -1,4 +1,4 @@
-// Pure verification record mapper for offline HTML export (no runtime imports: Vite & Node 24 load directly).
+import { redactSensitiveValue } from './verificationExport.ts';
 import type { Incident, RemediationProposal, VerificationCheck } from '../types/sentinelops';
 import type {
   VerificationActionItem,
@@ -34,7 +34,7 @@ const unit = (v: unknown): number | null => {
 };
 const txt = (v: unknown, max = 500): string | null => {
   if (typeof v !== 'string') return null;
-  const s = v.trim();
+  const s = redactSensitiveValue(v).trim();
   return s ? (s.length > max ? `${s.slice(0, max - 1)}…` : s) : null;
 };
 const fmtNum = (n: number, d: number, locale: VerificationLocale) =>
