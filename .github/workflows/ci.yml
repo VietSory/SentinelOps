@@ -716,7 +716,7 @@ jobs:
                           time.sleep(.25)
                       else: raise RuntimeError('UI test server did not start')
                   subprocess.run([sys.executable,'-m','scripts.check_operator_ui','--fixtures',
-                      '--output','artifacts/ui-browser'],check=True)
+                      '--output','artifacts/ui-browser/operator'],check=True)
               finally:
                   server.terminate()
                   server.wait(timeout=10)
