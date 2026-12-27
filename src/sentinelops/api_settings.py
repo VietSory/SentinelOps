@@ -33,6 +33,7 @@ class Settings:
     admin_database_path: str | None = None
     admin_token: str | None = field(default=None,repr=False)
     admin_prometheus_url: str | None = None
+    admin_ui_dist: str | None = None
 
     def __post_init__(self):
         if self.oidc is not None and (self.api_token or self.operator_token or self.admin_token):
@@ -59,6 +60,13 @@ class Settings:
             raise ValueError("SENTINELOPS_ADMIN_DATABASE_PATH must be a local SQLite file path")
         if self.admin_prometheus_url is not None:
             _validate_endpoint(self.admin_prometheus_url)
+        if self.admin_ui_dist is not None and (
+            not isinstance(self.admin_ui_dist, str)
+            or not self.admin_ui_dist.strip()
+            or "://" in self.admin_ui_dist
+            or "\x00" in self.admin_ui_dist
+        ):
+            raise ValueError("SENTINELOPS_ADMIN_UI_DIST must be a local build directory path")
         if self.demo_mode and self.environment not in ("local","test"):
             raise ValueError("demo mode is restricted to local/test environments")
         if bool(self.model_store) != bool(self.model_release_ref):
@@ -118,6 +126,7 @@ class Settings:
                    admin_database_path=os.getenv("SENTINELOPS_ADMIN_DATABASE_PATH"),
                    admin_token=os.getenv("SENTINELOPS_ADMIN_TOKEN"),
                    admin_prometheus_url=os.getenv("SENTINELOPS_ADMIN_PROMETHEUS_URL"),
+                   admin_ui_dist=os.getenv("SENTINELOPS_ADMIN_UI_DIST"),
                    oidc=oidc_from_env())
 
 
