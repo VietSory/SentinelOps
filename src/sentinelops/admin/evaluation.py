@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Callable
 
+from sentinelops.admin.registry import BUSY_TIMEOUT_MS, _ensure_wal
 from sentinelops.contracts import utc_time
 from sentinelops.telemetry.core import stable_id, timestamp
 
@@ -207,9 +208,9 @@ class DynamicSloEvaluator:
 
     def _init_db(self) -> None:
         self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA busy_timeout = 5000")
+        self._conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         if self.db_path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode = WAL")
+            _ensure_wal(self._conn)
         with self._conn:
             self._conn.executescript("""
                 CREATE TABLE IF NOT EXISTS service_states (
@@ -601,11 +602,27 @@ class DynamicSloEvaluator:
         state["pending_evidence"] = []
         state["updated_at"] = event_at
 
+        previous_bucket_end = state["last_bucket_end"]
+        previous_incident_id = state["active_incident_id"]
+        target_incidents: list[tuple[str, str | None]] = []
+        if previous_incident_id is not None:
+            target_incidents.append((previous_incident_id, previous_bucket_end))
+
         if endpoint_changed:
             state["last_bucket_end"] = None
+            # Only telemetry from the same endpoint can prove recovery. Switching
+            # back to a previous endpoint resumes its open incident, if any.
+            active = self._conn.execute(
+                """SELECT incident_id, last_bucket_end FROM episodes
+                   WHERE service_name = ? AND status = 'open' AND method = ? AND route = ?
+                   ORDER BY confirmed_at DESC LIMIT 1""",
+                (cfg["name"], cfg["method"], cfg["route"]),
+            ).fetchone()
+            state["active_incident_id"] = active["incident_id"] if active else None
+            if active is not None and active["incident_id"] != previous_incident_id:
+                target_incidents.append((active["incident_id"], active["last_bucket_end"]))
 
-        if state["active_incident_id"] is not None:
-            incident_id = state["active_incident_id"]
+        for incident_id, bucket_end in target_incidents:
             self._conn.execute(
                 "UPDATE episodes SET last_revision = ?, state = 'incident', recovery_buckets = 0, updated_at = ? WHERE incident_id = ?",
                 (cfg["revision"], event_at, incident_id),
@@ -614,7 +631,7 @@ class DynamicSloEvaluator:
                 incident_id,
                 kind="revision_changed",
                 event_at=event_at,
-                bucket_end=state["last_bucket_end"],
+                bucket_end=bucket_end,
                 config_revision=cfg["revision"],
                 outcome="revision_changed",
                 payload={"previous": previous_snapshot, "current": cfg, "endpoint_changed": endpoint_changed},
@@ -624,7 +641,7 @@ class DynamicSloEvaluator:
                     incident_id,
                     kind="service_disabled",
                     event_at=event_at,
-                    bucket_end=state["last_bucket_end"],
+                    bucket_end=bucket_end,
                     config_revision=cfg["revision"],
                     outcome="disabled",
                     payload={"reason": "service_disabled", "incident_remains_open": True},
@@ -634,22 +651,11 @@ class DynamicSloEvaluator:
                     incident_id,
                     kind="service_enabled",
                     event_at=event_at,
-                    bucket_end=state["last_bucket_end"],
+                    bucket_end=bucket_end,
                     config_revision=cfg["revision"],
                     outcome="enabled",
                     payload={"reason": "service_enabled"},
                 )
-
-        if endpoint_changed:
-            # Only telemetry from the same endpoint can prove recovery. Switching
-            # back to a previous endpoint resumes its open incident, if any.
-            active = self._conn.execute(
-                """SELECT incident_id FROM episodes
-                   WHERE service_name = ? AND status = 'open' AND method = ? AND route = ?
-                   ORDER BY confirmed_at DESC LIMIT 1""",
-                (cfg["name"], cfg["method"], cfg["route"]),
-            ).fetchone()
-            state["active_incident_id"] = active["incident_id"] if active else None
 
         if not cfg["enabled"]:
             state["health_status"] = "disabled"
