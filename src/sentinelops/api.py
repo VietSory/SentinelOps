@@ -242,11 +242,15 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             if settings.admin_enabled:
                 scopes.append(oidc.admin_scope)
                 payload['admin_scope'] = oidc.admin_scope
+            if dynamic_slo_runtime is not None:
+                payload['external_incidents_enabled'] = True
             return payload
         if settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
             payload = {'mode': 'manual'}
             if settings.admin_enabled and settings.admin_token:
                 payload['admin_scope'] = 'sentinelops/admin.write'
+            if dynamic_slo_runtime is not None:
+                payload['external_incidents_enabled'] = True
             return payload
         return {'mode': 'unavailable'}
 

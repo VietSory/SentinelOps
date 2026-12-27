@@ -423,11 +423,13 @@ def test_ui_auth_config_includes_admin_scope_only_when_admin_enabled():
     with TestClient(create_app(Settings(environment="aws-dev", oidc=oidc, admin_enabled=False))) as api:
         cfg = api.get("/ui/auth-config").json()
         assert "admin_scope" not in cfg
+        assert "external_incidents_enabled" not in cfg
         assert oidc.admin_scope not in cfg["scopes"]
 
     with TestClient(create_app(Settings(environment="aws-dev", oidc=oidc, admin_enabled=True))) as api:
         cfg = api.get("/ui/auth-config").json()
         assert cfg["admin_scope"] == oidc.admin_scope
+        assert "external_incidents_enabled" not in cfg
         assert cfg["scopes"] == ["openid", oidc.operator_scope, oidc.approval_scope, oidc.admin_scope]
         assert cfg["read_scope"] == oidc.operator_scope
         assert cfg["approval_scope"] == oidc.approval_scope

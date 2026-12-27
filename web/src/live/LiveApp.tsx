@@ -12,6 +12,7 @@ import {
   getAdminScope,
   hasJwtScope,
   isAdminRoute,
+  isExternalIncidentsEnabled,
   routeFromPathname,
   safeInternalReturnPath,
   savePendingReturnPath,
@@ -181,6 +182,7 @@ export default function LiveApp() {
   const adminHeadingRef=React.useRef<HTMLHeadingElement|null>(null);
   const isAdmin=route==='admin';
   const adminScope=getAdminScope(authConfig);
+  const externalIncidentsEnabled=isExternalIncidentsEnabled(authConfig);
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
   const [authSwitchNotice,setAuthSwitchNotice]=React.useState('');
   const hasSession=Boolean(state.session||adminSessionActive);
@@ -970,7 +972,7 @@ export default function LiveApp() {
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
-    externalIncidentsPanel:state.session&&adminScope&&!isAdmin?<ExternalIncidents request={externalIncidentsRequest}/>:null,
+    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,
     buildVerificationRecord}}/>;

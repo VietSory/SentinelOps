@@ -55,6 +55,15 @@ export function isAdminScopeConfigured(config: unknown): boolean {
   return getAdminScope(config) !== null;
 }
 
+export function isExternalIncidentsEnabled(config: unknown): boolean {
+  return Boolean(
+    config &&
+      typeof config === 'object' &&
+      !Array.isArray(config) &&
+      (config as { external_incidents_enabled?: unknown }).external_incidents_enabled === true,
+  );
+}
+
 /**
  * Determine whether an Admin-initiated session may be reused when switching to Operations.
  * Only OIDC sessions carrying read_scope may be shared across Operations and Admin.
