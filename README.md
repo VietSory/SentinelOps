@@ -8,6 +8,7 @@ SentinelOps là dự án AIOps cho ba microservice **Checkout, Payment và Inven
 | --- | --- |
 | Xem giao diện và thử luồng duyệt incident | [Demo trên trình duyệt với dữ liệu mẫu](#1-xem-demo-trên-trình-duyệt) |
 | Quan sát dữ liệu thật từ các service chạy trên máy | [Testbed local](#2-chạy-testbed-local) |
+| Chạy Admin Phase 1 và Dynamic SLO cho dịch vụ ngoài trên laptop | [Hướng dẫn Admin Phase 1](docs/delivery/ADMIN_PHASE1.md) |
 | Deploy lại demo vào tài khoản AWS của bạn | [Quy trình dựng AWS dev](scripts/aws_demo/REBUILD.md) |
 | Đọc thiết kế, model hoặc kết quả đã đo | [Mục lục tài liệu](docs/README.md) |
 
