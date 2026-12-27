@@ -523,12 +523,270 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             "completed_flows": state["completed_flows"],
         }
 
+    def run_manual_session(browser) -> dict[str, Any]:
+        store = AdminFixtureStore()
+        manual_cfg = {"mode": "manual", "admin_scope": ADMIN_SCOPE}
+        admin_token = "local-admin-only-token-32-characters-01"
+        operator_token = "local-operator-only-token-32-chars-0002"
+        state: dict[str, Any] = {
+            "incident_auth": [],
+            "admin_auth": [],
+            "external_calls": [],
+            "page_errors": [],
+            "api_calls": [],
+        }
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block", timezone_id="UTC")
+        page = ctx.new_page()
+        page.set_default_timeout(10000)
+        page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
+
+        def handler(route):
+            req = route.request
+            url = urlsplit(req.url)
+            if not req.url.startswith(ORIGIN):
+                state["external_calls"].append(req.url)
+                route.abort()
+                return
+            p = url.path
+            if p in (ADMIN_PATH, "/ui/admin", "/ui/", "/ui/callback"):
+                route.fulfill(path=dist_dir / "index.html", content_type="text/html")
+                return
+            if p.startswith("/ui/assets/"):
+                rel = p[len("/ui/assets/"):]
+                asset = next((c for c in (ui_assets_dir / rel, dist_assets_dir / rel, ui_assets_dir / Path(rel).name, dist_assets_dir / Path(rel).name) if c.is_file()), None)
+                if asset:
+                    route.fulfill(path=asset, content_type="text/css" if asset.suffix == ".css" else "text/javascript")
+                else:
+                    route.fulfill(status=404)
+                return
+            if p == "/ui/auth-config":
+                route.fulfill(json=manual_cfg)
+                return
+            if p.startswith("/v1/incidents"):
+                state["incident_auth"].append(req.headers.get("authorization", ""))
+                route.fulfill(json={"schema_version": "1.0", "items": [], "next_cursor": None})
+                return
+            if p == "/ready":
+                route.fulfill(json={"status": "ready", "dependencies": {"incident_store": True, "authentication": True, "model": True}})
+                return
+            if p == "/ready/incidents":
+                route.fulfill(json={"status": "ready", "component": "incident-store"})
+                return
+            if p.startswith("/v1/runbook-proposals"):
+                route.fulfill(json={"items": [], "has_more": False})
+                return
+            if p.startswith("/v1/observability/overview"):
+                route.fulfill(json={"schema_version": "live-observability/v1", "services": [], "series": {}})
+                return
+            if p.startswith("/v1/observability/risk"):
+                route.fulfill(json={"schema_version": "live-risk/v1", "services": {}})
+                return
+            if p.startswith("/v1/admin/"):
+                state["api_calls"].append(f"{req.method} {p}")
+                state["admin_auth"].append(req.headers.get("authorization", ""))
+                if p == "/v1/admin/services" and req.method == "GET":
+                    route.fulfill(json=store.list_services())
+                    return
+                if p == "/v1/admin/discovery" and req.method == "GET":
+                    route.fulfill(json=store.list_discovery())
+                    return
+            route.fulfill(status=404, json={"code": "not_found"})
+
+        ctx.route("**/*", handler)
+        page.goto(ORIGIN + ADMIN_PATH + "?lang=vi", wait_until="networkidle")
+        page.get_by_text("Token local chỉ dùng cho Admin").wait_for()
+        page.get_by_label("API access token").fill(admin_token)
+        page.get_by_role("button", name="Kết nối").click()
+        page.get_by_role("rowheader", name=re.compile(r"checkout-worker")).wait_for()
+        assert state["incident_auth"] == [], f"Manual Admin login must not call /v1/incidents: {state['incident_auth']}"
+        assert all(auth == f"Bearer {admin_token}" for auth in state["admin_auth"])
+
+        # Returning to Operations must discard the local Admin token and require re-login.
+        page.get_by_role("button", name="Quay lại Operations").first.click()
+        page.get_by_text(re.compile(r"token Operations")).wait_for()
+        page.get_by_label("API access token").wait_for()
+        assert urlsplit(page.url).path == "/ui/"
+        assert state["incident_auth"] == [], f"Returning from local Admin must not leak Admin token to /v1/incidents: {state['incident_auth']}"
+
+        # Explicit re-login with operator token uses ONLY the operator token on /v1/incidents.
+        page.get_by_label("API access token").fill(operator_token)
+        page.get_by_role("button", name="Kết nối").click()
+        page.get_by_text("Dữ liệu trực tiếp").wait_for()
+        assert state["incident_auth"] and all(auth == f"Bearer {operator_token}" for auth in state["incident_auth"])
+
+        # Reverse direction: Operations -> Admin in manual mode clears Operator token and requires Admin token.
+        admin_calls_before_switch = len(state["admin_auth"])
+        page.locator('a[href="/ui/admin/"]').click()
+        page.get_by_text(re.compile(r"token Admin")).wait_for()
+        page.get_by_label("API access token").wait_for()
+        assert urlsplit(page.url).path == ADMIN_PATH
+        assert len(state["admin_auth"]) == admin_calls_before_switch, "Operator token must not call /v1/admin/*"
+
+        # Sign in directly on Admin again, then test browser Back (popstate) clears Admin session too.
+        incidents_before_back = len(state["incident_auth"])
+        page.get_by_label("API access token").fill(admin_token)
+        page.get_by_role("button", name="Kết nối").click()
+        page.get_by_role("rowheader", name=re.compile(r"checkout-worker")).wait_for()
+        page.go_back()
+        page.get_by_text(re.compile(r"token Operations")).wait_for()
+        page.get_by_label("API access token").wait_for()
+        assert urlsplit(page.url).path == "/ui/"
+        assert len(state["incident_auth"]) == incidents_before_back, "popstate Back from manual Admin must not leak Admin token to /v1/incidents"
+
+        # Forward (popstate) from Ops back to Admin with a live Ops token also clears the Ops session.
+        page.get_by_label("API access token").fill(operator_token)
+        page.get_by_role("button", name="Kết nối").click()
+        page.get_by_text("Dữ liệu trực tiếp").wait_for()
+        admin_calls_before_fwd = len(state["admin_auth"])
+        page.go_forward()
+        page.get_by_text(re.compile(r"token Admin")).wait_for()
+        page.get_by_label("API access token").wait_for()
+        assert urlsplit(page.url).path == ADMIN_PATH
+        assert len(state["admin_auth"]) == admin_calls_before_fwd, "popstate Forward from manual Ops must not leak Operator token to /v1/admin/*"
+
+        ctx.close()
+        return {
+            "label": "manual-local-direct-admin",
+            "api_calls": state["api_calls"],
+            "admin_token_never_hit_incidents": all(auth != f"Bearer {admin_token}" for auth in state["incident_auth"]),
+            "operator_token_never_hit_admin": all(auth != f"Bearer {operator_token}" for auth in state["admin_auth"]),
+            "operator_token_hit_incidents": bool(state["incident_auth"]) and all(auth == f"Bearer {operator_token}" for auth in state["incident_auth"]),
+            "popstate_both_directions_cleared": True,
+            "external_calls": state["external_calls"],
+            "page_errors": state["page_errors"],
+        }
+
+    def run_oidc_exit_reuse(browser) -> dict[str, Any]:
+        store = AdminFixtureStore()
+        state: dict[str, Any] = {
+            "authorize": None,
+            "incident_auth_during_admin": [],
+            "incident_auth_after_exit": [],
+            "ops_poll_during_admin": [],
+            "phase": "admin",
+            "access_token": None,
+            "external_calls": [],
+            "page_errors": [],
+        }
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block", timezone_id="UTC")
+        page = ctx.new_page()
+        page.set_default_timeout(10000)
+        page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
+
+        def handler(route):
+            req = route.request
+            url = urlsplit(req.url)
+            query = parse_qs(url.query)
+            if req.url.startswith(cfg["domain"] + "/oauth2/authorize?"):
+                state["authorize"] = query
+                route.fulfill(content_type="text/html", body="<p>Fixture OAuth authorize</p>")
+                return
+            if req.url == cfg["domain"] + "/oauth2/token":
+                ts = int(time.time())
+                nonce = state["authorize"]["nonce"][0]
+                access = sign({"iss": cfg["issuer"], "client_id": cfg["client_id"], "sub": "fixture-user", "token_use": "access", "exp": ts + 300, "scope": f"{READ_SCOPE} {ADMIN_SCOPE}"})
+                identity = sign({"iss": cfg["issuer"], "aud": cfg["client_id"], "sub": "fixture-user", "token_use": "id", "iat": ts, "exp": ts + 300, "nonce": nonce})
+                state["access_token"] = access
+                route.fulfill(json={"token_type": "Bearer", "access_token": access, "id_token": identity, "expires_in": 300})
+                return
+            if req.url == cfg["jwks_url"]:
+                route.fulfill(json={"keys": [jwk]})
+                return
+            if not req.url.startswith(ORIGIN):
+                state["external_calls"].append(req.url)
+                route.abort()
+                return
+            p = url.path
+            if p in (ADMIN_PATH, "/ui/admin", "/ui/", "/ui/callback"):
+                route.fulfill(path=dist_dir / "index.html", content_type="text/html")
+                return
+            if p.startswith("/ui/assets/"):
+                rel = p[len("/ui/assets/"):]
+                asset = next((c for c in (ui_assets_dir / rel, dist_assets_dir / rel, ui_assets_dir / Path(rel).name, dist_assets_dir / Path(rel).name) if c.is_file()), None)
+                if asset:
+                    route.fulfill(path=asset, content_type="text/css" if asset.suffix == ".css" else "text/javascript")
+                else:
+                    route.fulfill(status=404)
+                return
+            if p == "/ui/auth-config":
+                route.fulfill(json=cfg)
+                return
+            if p.startswith("/v1/incidents"):
+                auth = req.headers.get("authorization", "")
+                if state["phase"] == "admin":
+                    state["incident_auth_during_admin"].append(auth)
+                else:
+                    state["incident_auth_after_exit"].append(auth)
+                route.fulfill(json={"schema_version": "1.0", "items": [], "next_cursor": None})
+                return
+            if p == "/ready":
+                route.fulfill(json={"status": "ready", "dependencies": {"incident_store": True, "authentication": True, "model": True}})
+                return
+            if p == "/ready/incidents":
+                route.fulfill(json={"status": "ready", "component": "incident-store"})
+                return
+            if p.startswith("/v1/runbook-proposals") or p.startswith("/v1/observability/"):
+                if state["phase"] == "admin":
+                    state["ops_poll_during_admin"].append(p)
+                if p.startswith("/v1/runbook-proposals"):
+                    route.fulfill(json={"items": [], "has_more": False})
+                elif p.startswith("/v1/observability/overview"):
+                    route.fulfill(json={"schema_version": "live-observability/v1", "services": [], "series": {}})
+                else:
+                    route.fulfill(json={"schema_version": "live-risk/v1", "services": {}})
+                return
+            if p == "/v1/admin/services":
+                route.fulfill(json=store.list_services())
+                return
+            if p == "/v1/admin/discovery":
+                route.fulfill(json=store.list_discovery())
+                return
+            route.fulfill(status=404, json={"code": "not_found"})
+
+        ctx.route("**/*", handler)
+        # Step A: Direct OIDC login on /ui/admin/ -> 0 incident calls -> exit to /ui/ reuses exact token.
+        page.goto(ORIGIN + ADMIN_PATH + "?lang=vi", wait_until="networkidle")
+        page.get_by_role("button", name=re.compile(r"Cognito|Đăng nhập|Sign in", re.I)).click()
+        page.wait_for_url(cfg["domain"] + "/oauth2/authorize?*")
+        page.goto(ORIGIN + "/ui/callback?code=fixture-code&state=" + state["authorize"]["state"][0], wait_until="networkidle")
+        page.get_by_role("rowheader", name=re.compile(r"checkout-worker")).wait_for()
+        assert state["incident_auth_during_admin"] == []
+
+        state["phase"] = "ops"
+        page.get_by_role("button", name="Quay lại Operations").first.click()
+        page.get_by_text("Dữ liệu trực tiếp").wait_for()
+        assert urlsplit(page.url).path == "/ui/"
+
+        # Step B: Switch Operations -> Admin in OIDC mode: reuses session and halts periodic Ops polling.
+        state["phase"] = "admin"
+        state["incident_auth_during_admin"].clear()
+        state["ops_poll_during_admin"].clear()
+        page.clock.install()
+        page.locator('a[href="/ui/admin/"]').click()
+        page.get_by_role("rowheader", name=re.compile(r"checkout-worker")).wait_for()
+        assert urlsplit(page.url).path == ADMIN_PATH
+        page.clock.fast_forward(35_000)
+        page.wait_for_timeout(150)
+
+        expected = f"Bearer {state['access_token']}"
+        ctx.close()
+        return {
+            "label": "oidc-exit-reuses-session",
+            "zero_incident_calls_during_admin": not state["incident_auth_during_admin"],
+            "zero_ops_polls_during_admin": not state["ops_poll_during_admin"],
+            "reused_same_oidc_token_in_ops": bool(state["incident_auth_after_exit"]) and all(a == expected for a in state["incident_auth_after_exit"]),
+            "external_calls": state["external_calls"],
+            "page_errors": state["page_errors"],
+        }
+
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
             admin_res = run_session(browser, has_admin_scope=True, label="authorized", interactive=True)
             denied_scope_res = run_session(browser, has_admin_scope=False, label="forbidden-missing-scope")
             denied_backend_res = run_session(browser, has_admin_scope=True, force_backend_403=True, label="forbidden-backend-403")
+            manual_res = run_manual_session(browser)
+            oidc_exit_res = run_oidc_exit_reuse(browser)
         finally:
             browser.close()
 
@@ -556,12 +814,25 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         and not denied_backend_res["incident_calls"]
         and not denied_backend_res["external_calls"]
         and not denied_backend_res["page_errors"]
+        and manual_res["admin_token_never_hit_incidents"]
+        and manual_res["operator_token_never_hit_admin"]
+        and manual_res["operator_token_hit_incidents"]
+        and manual_res["popstate_both_directions_cleared"]
+        and not manual_res["external_calls"]
+        and not manual_res["page_errors"]
+        and oidc_exit_res["zero_incident_calls_during_admin"]
+        and oidc_exit_res["zero_ops_polls_during_admin"]
+        and oidc_exit_res["reused_same_oidc_token_in_ops"]
+        and not oidc_exit_res["external_calls"]
+        and not oidc_exit_res["page_errors"]
     )
     return {
         "ok": ok,
         "authorized": admin_res,
         "forbidden_missing_scope": denied_scope_res,
         "forbidden_backend_403": denied_backend_res,
+        "manual_local_direct_admin": manual_res,
+        "oidc_exit_reuses_session": oidc_exit_res,
     }
 
 
