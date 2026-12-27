@@ -39,7 +39,10 @@ import {
 import {
   AdminApiError,
   HTTP_METHODS,
+  ROUTE_MAX_LENGTH,
+  SERVICE_NAME_MAX_LENGTH,
   buildServicePayload,
+  validateEndpointDraft,
   validateServiceDraft,
   type AdminAppProps,
   type DiscoveredService,
@@ -619,20 +622,20 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const handleEditorVerify = async () => {
     if (!editor) return;
+    const endpointErrors = validateEndpointDraft(editor.draft, {
+      isEditing: editor.mode === 'edit',
+      existingNames,
+      isEn,
+    });
+    if (Object.keys(endpointErrors).length > 0) {
+      setTouchedFields((prev) => ({ ...prev, name: true, method: true, route: true }));
+      setFieldErrors((prev) => ({ ...prev, ...endpointErrors }));
+      setEditorError(null);
+      return;
+    }
     const name = editor.draft.name.trim();
     const method = editor.draft.method.trim().toUpperCase();
     const route = editor.draft.route.trim();
-    if (!name || !route.startsWith('/')) {
-      setEditorError(
-        new AdminApiError(
-          'validation',
-          isEn
-            ? 'Enter a valid service name and route starting with "/" before verifying.'
-            : 'Nhập tên service và route bắt đầu bằng "/" trước khi kiểm kết nối.',
-        ),
-      );
-      return;
-    }
     const key = verifyEndpointKey(name, method, route);
     editorEndpointRef.current = key;
     const guard = editorVerifyGuardRef.current!;
@@ -1636,7 +1639,8 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                   onBlur={() => markFieldTouched('name')}
                   aria-invalid={Boolean(fieldErrors.name)}
                   aria-describedby={fieldErrors.name ? 'svc-name-error' : 'svc-name-help'}
-                  placeholder="payment-service"
+                  maxLength={SERVICE_NAME_MAX_LENGTH}
+                  placeholder="billing-api"
                   className={cn(
                     'mt-1.5 h-10 w-full rounded-lg border px-3 text-sm font-mono',
                     editor.mode === 'edit'
@@ -1657,8 +1661,8 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                         ? 'Unique service key cannot be renamed.'
                         : 'Khóa định danh service không thể đổi tên.'
                       : isEn
-                        ? 'Unique key (letters, digits, ".", "_", "-").'
-                        : 'Khóa duy nhất (chữ, số, ".", "_", "-").'}
+                        ? 'Lowercase slug (a-z, 0-9, single "-"), 1–63 chars; core services reserved.'
+                        : 'Slug chữ thường (a-z, 0-9, "-" đơn), 1–63 ký tự; không dùng 3 service lõi.'}
                   </p>
                 )}
               </div>
@@ -1700,6 +1704,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                     id="svc-route"
                     type="text"
                     required
+                    maxLength={ROUTE_MAX_LENGTH}
                     value={editor.draft.route}
                     onChange={(e) => updateDraftField('route', e.target.value)}
                     onBlur={() => markFieldTouched('route')}
