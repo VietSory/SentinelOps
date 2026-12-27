@@ -719,6 +719,10 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         assert not queries
         investigate.click()
         page.get_by_text("Leading suspect · course-service").wait_for()
+        page.get_by_role("button", name=re.compile(r"^vi$", re.I)).click()
+        page.get_by_text("Nghi phạm chính · course-service").wait_for()
+        page.get_by_role("button", name=re.compile(r"^en$", re.I)).click()
+        page.get_by_text("Leading suspect · course-service").wait_for()
         assert len(queries) == 1
         for width in (1440, 768, 390):
             page.set_viewport_size({"width": width, "height": 900})

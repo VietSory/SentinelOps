@@ -519,6 +519,10 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
   const detailSeqRef = React.useRef(0);
   const detailCtrlRef = React.useRef<AbortController | null>(null);
 
+  // A language change must not refetch the incident and discard its trace evidence.
+  const language = React.useRef(isEn);
+  React.useEffect(() => { language.current = isEn; }, [isEn]);
+
   const loadList = React.useCallback(async () => {
     listCtrlRef.current?.abort();
     const controller = new AbortController();
@@ -528,7 +532,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
     setLoading(true);
     setError(null);
     try {
-      const loaded = await loadExternalIncidents(request, controller.signal, isEn);
+      const loaded = await loadExternalIncidents(request, controller.signal, language.current);
       if (seq !== listSeqRef.current) return;
       setDetail(null);
       setDetailError(null);
@@ -538,14 +542,14 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
       setError(
         err instanceof Error && err.message
           ? err.message
-          : isEn
+          : language.current
             ? 'Could not load external incidents.'
             : 'Không tải được danh sách sự cố dịch vụ ngoài.',
       );
     } finally {
       if (seq === listSeqRef.current) setLoading(false);
     }
-  }, [request, isEn]);
+  }, [request]);
 
   const loadDetail = React.useCallback(
     async (incidentId: string, previous?: ExternalIncidentDetail) => {
@@ -566,7 +570,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
         });
         if (seq !== detailSeqRef.current) return;
         if (!response.ok) {
-          const message = await readErrorMessage(response, isEn);
+          const message = await readErrorMessage(response, language.current);
           if (seq !== detailSeqRef.current) return;
           setDetailError(message);
           return;
@@ -574,7 +578,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
         const parsed = parseExternalIncidentDetail(await response.json(), incidentId, after);
         if (previous) {
           if (previous.endpoint_id !== parsed.endpoint_id || previous.opened_revision !== parsed.opened_revision)
-            throw new Error(isEn ? 'Incident changed' : 'Sự cố đã thay đổi');
+            throw new Error(language.current ? 'Incident changed' : 'Sự cố đã thay đổi');
           parsed.evidence = [...previous.evidence, ...parsed.evidence];
         }
         if (seq !== detailSeqRef.current) return;
@@ -584,7 +588,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
         const message =
           err instanceof Error && err.message
             ? err.message
-            : isEn
+            : language.current
               ? 'Could not load incident evidence.'
               : 'Không tải được bằng chứng sự cố.';
         setDetailError(message);
@@ -592,7 +596,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
         if (seq === detailSeqRef.current) setDetailLoadingId(null);
       }
     },
-    [request, isEn],
+    [request],
   );
 
   React.useEffect(() => {

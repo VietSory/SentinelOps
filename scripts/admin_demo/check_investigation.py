@@ -17,7 +17,7 @@ from sentinelops.api import create_app
 from sentinelops.api_settings import Settings
 
 
-def drill(bin_dir: Path):
+def drill(bin_dir: Path, *, slow: bool = False):
     with academic_stack(bin_dir) as urls, TemporaryDirectory() as root:
         database = Path(root) / "admin.db"
         prepare_pair(database)
@@ -26,10 +26,10 @@ def drill(bin_dir: Path):
                             admin_database_path=str(database), admin_prometheus_url=urls["prometheus"],
                             admin_jaeger_url=urls["jaeger"])
         with TestClient(create_app(settings=settings)) as api, httpx.Client(trust_env=False) as traffic:
-            return exercise(api, traffic, urls, settings)
+            return exercise(api, traffic, urls, settings, slow)
 
 
-def exercise(api, traffic, urls, settings):
+def exercise(api, traffic, urls, settings, slow):
     admin = {"Authorization": "Bearer " + settings.admin_token}
     operator = {"Authorization": "Bearer " + settings.operator_token}
     enroll = "/v1/student/enroll"
@@ -52,11 +52,11 @@ def exercise(api, traffic, urls, settings):
         failed = now < start + 120
         if failed != previous:
             traffic.post(urls["course"] + "/_demo/fault", json={
-                "enabled": failed, "error_rate": int(failed), "delay_ms": 0}).raise_for_status()
+                "enabled": failed, "error_rate": int(failed and not slow), "delay_ms": 320 if failed and slow else 0}).raise_for_status()
             previous = failed
-            print("Course 503" if failed else "Course restored", flush=True)
+            print(("Course slow" if slow else "Course 503") if failed else "Course restored", flush=True)
         response = traffic.post(urls["student"] + enroll, json={"code": "INT305", "action": "enroll"})
-        assert response.status_code == (503 if failed else 200)
+        assert response.status_code == (503 if failed and not slow else 200)
         traffic.get(urls["student"] + grades).raise_for_status()
         if now >= next_poll:
             next_poll = now + 10
@@ -68,6 +68,10 @@ def exercise(api, traffic, urls, settings):
                 path = f"{operations}/{row['incident_id']}"
                 if not report:
                     assert row["status"] == "open"
+                    if slow:
+                        assert row["peak_error_rate_pct"] == 0 and row["peak_p95_ms"] > 200
+                    else:
+                        assert row["peak_error_rate_pct"] > 5
                     assert api.get(path + "/investigation", headers=admin).status_code == 401
                     result = api.get(path + "/investigation", headers=operator).raise_for_status().json()
                     report = {k: v for k, v in result.items() if k != "evidence"}
@@ -88,5 +92,6 @@ def exercise(api, traffic, urls, settings):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--slow", action="store_true", help="Delay Course by 320 ms instead of returning 503")
     args = parser.parse_args()
-    print(json.dumps(drill(args.bin_dir)))
+    print(json.dumps(drill(args.bin_dir, slow=args.slow)))
