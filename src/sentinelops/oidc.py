@@ -25,6 +25,7 @@ REFRESH_INTERVAL_SECONDS = 30
 SUBJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@|+-]{0,199}")
 PRODUCER, OPERATOR = "producer", "operator"
 APPROVER = "approver"
+ADMIN = "admin"
 
 
 class TokenRejected(Exception):
@@ -57,6 +58,7 @@ class OidcConfig:
     jwks_ttl_seconds: int = 300
     approval_scope: str = "sentinelops/remediation.approve"
     login_domain: str | None = None
+    admin_scope: str = "sentinelops/admin.write"
 
     def __post_init__(self):
         _https(self.issuer, "OIDC issuer")
@@ -66,9 +68,9 @@ class OidcConfig:
         # Cognito access tokens carry the app client in client_id instead of aud.
         if self.audience_claim not in ("aud", "client_id"):
             raise ValueError("OIDC audience claim must be aud or client_id")
-        scopes = (self.producer_scope, self.operator_scope, self.approval_scope)
-        if any(not isinstance(s, str) or not s or any(c.isspace() for c in s) for s in scopes) or len(set(scopes)) != 3:
-            raise ValueError("OIDC producer, operator and approval scopes must be distinct single tokens")
+        scopes = (self.producer_scope, self.operator_scope, self.approval_scope, self.admin_scope)
+        if any(not isinstance(s, str) or not s or any(c.isspace() for c in s) for s in scopes) or len(set(scopes)) != 4:
+            raise ValueError("OIDC producer, operator, approval and admin scopes must be distinct single tokens")
         if self.login_domain is not None:
             if not isinstance(self.login_domain, str):
                 raise ValueError('Cognito login domain must be an HTTPS origin')
@@ -198,7 +200,8 @@ class OidcVerifier:
         else:
             raise TokenRejected("token scope claim has an invalid shape")
         if required_scope is not None:
-            roles = {config.producer_scope: PRODUCER, config.operator_scope: OPERATOR, config.approval_scope: APPROVER}
+            roles = {config.producer_scope: PRODUCER, config.operator_scope: OPERATOR,
+                     config.approval_scope: APPROVER, config.admin_scope: ADMIN}
             if required_scope not in roles:
                 raise ValueError('unsupported server-required scope')
             if required_scope not in scopes or (required_scope == config.approval_scope and config.operator_scope not in scopes):

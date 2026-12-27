@@ -1,0 +1,448 @@
+"""Prometheus/OTel telemetry provider for external HTTP service admin config.
+
+Locked metric convention for external demo apps sending OTLP to the existing
+collector (``observability/otel-collector-config.yaml``, gRPC ``:4317`` or
+HTTP ``:4318``, scraped by Prometheus at ``:8889`` with ``job="otel-collector"``
+and ``scrape_interval=5s``; ``processors: []`` keeps 60s buckets unbuffered):
+
+- Counter ``sentinelops_http_requests`` (``unit="{request}"``) exported as
+  ``sentinelops_http_requests_total``.
+- Histogram ``sentinelops_http_request_duration_ms`` (``unit="ms"``, explicit
+  boundaries ``DURATION_HISTOGRAM_BOUNDARIES_MS``) exported as
+  ``sentinelops_http_request_duration_ms_milliseconds_bucket``.
+- Optional counter ``sentinelops_http_errors`` (``unit="{error}"``) exported as
+  ``sentinelops_http_errors_total`` (errors are derived from
+  ``sentinelops_http_requests_total{status_code=~"5[0-9][0-9]"}``).
+
+Required datapoint attributes on every HTTP metric (do not rely on resource
+attributes alone because the shared collector does not enable
+``resource_to_telemetry_conversion``):
+
+- ``service``: lowercase slug ``^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$``, not one
+  of ``CORE_SERVICES``.
+- ``method``: uppercase HTTP method in ``ALLOWED_METHODS``.
+- ``route``: normalized template starting with ``/`` (never concrete IDs,
+  query strings, fragments, ``__unmatched__``, or probe/internal routes).
+- ``status_code``: numeric HTTP status code (e.g. ``200``, ``503``).
+
+No separate collector config is required; because the shared Prometheus job uses
+``honor_labels: true``, this provider pins ``job``, validates every label and
+response shape, rejects core/probe/arbitrary labels, and never turns source
+errors into healthy or empty observations.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from sentinelops.telemetry.core import BUSINESS_ROUTES, histogram_quantile, timestamp
+from sentinelops.telemetry.prometheus import DURATION, REQUESTS
+
+CORE_SERVICES = frozenset(BUSINESS_ROUTES)
+ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+EXCLUDED_ROUTES = frozenset({"__unmatched__", "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/internal"})
+EXCLUDED_ROUTE_PREFIXES = ("/internal/",)
+
+REQUEST_METRIC = "sentinelops_http_requests"
+DURATION_METRIC = "sentinelops_http_request_duration_ms"
+ERROR_METRIC = "sentinelops_http_errors"
+PROMETHEUS_REQUESTS = REQUESTS
+PROMETHEUS_DURATION_BUCKETS = DURATION
+PROMETHEUS_ERRORS = "sentinelops_http_errors_total"
+DURATION_HISTOGRAM_BOUNDARIES_MS = (
+    0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000,
+    1250, 1500, 2000, 2500, 4000, 5000, 7500, 10000,
+)
+
+DEFAULT_JOB = "otel-collector"
+DEFAULT_SCRAPE_INTERVAL_SECONDS = 5
+DEFAULT_WATERMARK_SECONDS = 30
+DEFAULT_MAX_AGE_SECONDS = 120
+DEFAULT_MINIMUM_REQUESTS = 30
+DEFAULT_MINIMUM_COVERAGE = 0.8
+DEFAULT_BUCKET_COUNT = 5
+
+_SERVICE_RE = re.compile(r"^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_ROUTE_RE = re.compile(r"^/[A-Za-z0-9._~:/{}-]*$")
+_JOB_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+
+
+class TelemetrySourceError(RuntimeError):
+    """Prometheus source is unavailable, returned warnings, or violated shape."""
+
+
+def _validate_endpoint(endpoint: str) -> str:
+    if not isinstance(endpoint, str) or any(ch.isspace() or ord(ch) < 32 for ch in endpoint):
+        raise ValueError("invalid Prometheus endpoint")
+    parsed = urlsplit(endpoint)
+    try:
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
+            raise ValueError("invalid Prometheus port")
+    except ValueError:
+        raise ValueError("invalid Prometheus port") from None
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Prometheus endpoint must be a credential-free HTTP(S) URL without query or fragment")
+    return endpoint.rstrip("/")
+
+
+def _is_valid_service(name: Any) -> bool:
+    return isinstance(name, str) and bool(_SERVICE_RE.fullmatch(name)) and name not in CORE_SERVICES
+
+
+def _is_valid_method(method: Any) -> bool:
+    return isinstance(method, str) and method in ALLOWED_METHODS
+
+
+def _is_valid_route(route: Any) -> bool:
+    if not isinstance(route, str) or not 1 <= len(route) <= 256:
+        return False
+    if route in EXCLUDED_ROUTES or any(route.startswith(prefix) for prefix in EXCLUDED_ROUTE_PREFIXES):
+        return False
+    if not _ROUTE_RE.fullmatch(route) or "//" in route or ".." in route.split("/"):
+        return False
+    return True
+
+
+def _validate_endpoint_labels(name: str, method: str, route: str) -> None:
+    if not _is_valid_service(name):
+        raise ValueError("invalid or core service name")
+    if not _is_valid_method(method):
+        raise ValueError("unsupported HTTP method")
+    if not _is_valid_route(route):
+        raise ValueError("invalid or excluded HTTP route template")
+
+
+def _latest_completed_bucket(now: datetime, watermark_seconds: int) -> datetime:
+    timestamp(now)
+    cutoff = int((now - timedelta(seconds=watermark_seconds)).timestamp())
+    return datetime.fromtimestamp(cutoff // 60 * 60, timezone.utc)
+
+
+def _epoch_to_utc(epoch: float) -> str:
+    return timestamp(datetime.fromtimestamp(epoch, timezone.utc))
+
+
+def _selector(job: str, name: str, method: str, route: str) -> str:
+    return ",".join(
+        f"{key}={json.dumps(value)}"
+        for key, value in (("job", job), ("service", name), ("method", method), ("route", route))
+    )
+
+
+def _parse_vector(body: Any, *, max_timestamp: float) -> list[tuple[dict[str, str], float]]:
+    if not isinstance(body, dict) or body.get("status") != "success" or body.get("warnings"):
+        raise TelemetrySourceError("Prometheus query failed or returned warnings")
+    data = body.get("data")
+    if not isinstance(data, dict) or data.get("resultType") != "vector":
+        raise TelemetrySourceError("expected a Prometheus instant vector")
+    raw_result = data.get("result")
+    if not isinstance(raw_result, list):
+        raise TelemetrySourceError("invalid Prometheus vector result")
+    items: list[tuple[dict[str, str], float]] = []
+    for series in raw_result:
+        if not isinstance(series, dict):
+            raise TelemetrySourceError("invalid Prometheus series entry")
+        labels = series.get("metric", {})
+        if not isinstance(labels, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in labels.items()
+        ):
+            raise TelemetrySourceError("invalid Prometheus metric labels")
+        sample = series.get("value")
+        if not isinstance(sample, list) or len(sample) != 2:
+            raise TelemetrySourceError("invalid Prometheus sample tuple")
+        try:
+            sample_time = float(sample[0])
+            value = float(sample[1])
+        except (TypeError, ValueError) as exc:
+            raise TelemetrySourceError("non-numeric Prometheus sample") from exc
+        if not math.isfinite(sample_time) or not math.isfinite(value) or value < 0:
+            raise TelemetrySourceError("non-finite or negative Prometheus sample")
+        if sample_time > max_timestamp:
+            raise TelemetrySourceError("Prometheus returned a future sample")
+        items.append((labels, value))
+    return items
+
+
+def _scalar(samples: list[tuple[dict[str, str], float]], key: str) -> float | None:
+    if len(samples) > 1:
+        raise TelemetrySourceError(f"expected at most one aggregate sample for {key}")
+    if not samples:
+        return None
+    labels, value = samples[0]
+    if labels:
+        raise TelemetrySourceError(f"unexpected labels in aggregate sample for {key}")
+    return value
+
+
+def _compute_p95_ms(
+    samples: list[tuple[dict[str, str], float]],
+    requests: float,
+) -> float | None:
+    if not samples:
+        return None
+    buckets: list[tuple[float, float]] = []
+    seen_bounds: set[float] = set()
+    for labels, value in samples:
+        if set(labels) != {"le"}:
+            raise TelemetrySourceError("unexpected labels in histogram bucket response")
+        try:
+            bound = float(labels["le"])
+        except ValueError:
+            return None
+        if math.isnan(bound) or bound < 0 or bound in seen_bounds:
+            return None
+        seen_bounds.add(bound)
+        buckets.append((bound, value))
+    ordered = tuple(sorted(buckets, key=lambda item: item[0]))
+    try:
+        p95 = histogram_quantile(ordered, 0.95)
+    except ValueError:
+        return None
+    total = ordered[-1][1]
+    if abs(total - requests) > max(1.0, requests * 0.02):
+        return None
+    return p95
+
+
+def _coverage_ratio(
+    *,
+    up: float | None,
+    scrapes: float | None,
+    series_scrapes: float | None,
+    hist_scrapes: float | None,
+    expected_scrapes: float,
+) -> float:
+    if up != 1 or expected_scrapes <= 0:
+        return 0.0
+    if scrapes is None or series_scrapes is None or hist_scrapes is None:
+        return 0.0
+    return min(1.0, scrapes / expected_scrapes, series_scrapes / expected_scrapes, hist_scrapes / expected_scrapes)
+
+
+class PrometheusAdminTelemetry:
+    """Async Prometheus telemetry provider for Admin discovery, verify, and 60s buckets."""
+
+    def __init__(
+        self,
+        endpoint: str = "http://127.0.0.1:9090",
+        *,
+        job: str = DEFAULT_JOB,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        scrape_interval_seconds: int = DEFAULT_SCRAPE_INTERVAL_SECONDS,
+        watermark_seconds: int = DEFAULT_WATERMARK_SECONDS,
+        max_age_seconds: int = DEFAULT_MAX_AGE_SECONDS,
+        minimum_requests: int = DEFAULT_MINIMUM_REQUESTS,
+        minimum_coverage: float = DEFAULT_MINIMUM_COVERAGE,
+        bucket_count: int = DEFAULT_BUCKET_COUNT,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.endpoint = _validate_endpoint(endpoint)
+        if not isinstance(job, str) or not _JOB_RE.fullmatch(job):
+            raise ValueError("invalid Prometheus job label")
+        if type(scrape_interval_seconds) is not int or not 1 <= scrape_interval_seconds <= 60 or 60 % scrape_interval_seconds:
+            raise ValueError("scrape_interval_seconds must divide 60")
+        if type(watermark_seconds) is not int or not 0 <= watermark_seconds <= 300:
+            raise ValueError("invalid watermark_seconds")
+        if type(max_age_seconds) is not int or not 1 <= max_age_seconds <= 3600:
+            raise ValueError("invalid max_age_seconds")
+        if type(minimum_requests) is not int or minimum_requests < 1:
+            raise ValueError("invalid minimum_requests")
+        if isinstance(minimum_coverage, bool) or not math.isfinite(minimum_coverage) or not 0 < minimum_coverage <= 1:
+            raise ValueError("invalid minimum_coverage")
+        if type(bucket_count) is not int or not 1 <= bucket_count <= 60:
+            raise ValueError("bucket_count must be between 1 and 60")
+        self.job = job
+        self.scrape_interval_seconds = scrape_interval_seconds
+        self.expected_scrapes = 60 / scrape_interval_seconds
+        self.watermark_seconds = watermark_seconds
+        self.max_age_seconds = max_age_seconds
+        self.minimum_requests = minimum_requests
+        self.minimum_coverage = minimum_coverage
+        self.bucket_count = bucket_count
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._client = httpx.AsyncClient(
+            timeout=timeout,
+            trust_env=False,
+            follow_redirects=False,
+            headers=dict(headers) if headers else None,
+            transport=transport,
+        )
+
+    async def __aenter__(self) -> PrometheusAdminTelemetry:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    def _now(self) -> datetime:
+        current = self._clock()
+        timestamp(current)
+        return current
+
+    async def _query(self, expression: str, at: datetime) -> list[tuple[dict[str, str], float]]:
+        eval_time = at.timestamp()
+        try:
+            response = await self._client.get(
+                f"{self.endpoint}/api/v1/query",
+                params={"query": expression, "time": eval_time},
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise TelemetrySourceError(f"Prometheus query failed: {type(exc).__name__}") from exc
+        return _parse_vector(body, max_timestamp=eval_time)
+
+    def _bucket_queries(self, name: str, method: str, route: str) -> dict[str, str]:
+        sel = _selector(self.job, name, method, route)
+        job_sel = f"job={json.dumps(self.job)}"
+        return {
+            "requests": f"sum(increase({REQUESTS}{{{sel}}}[60s]))",
+            "errors": f'sum(increase({REQUESTS}{{{sel},status_code=~"5[0-9][0-9]"}}[60s])) or vector(0)',
+            "buckets": f"sum by (le) (increase({DURATION}{{{sel}}}[60s]))",
+            "up": f"min(min_over_time(up{{{job_sel}}}[60s]))",
+            "scrapes": f"min(count_over_time(up{{{job_sel}}}[60s]))",
+            # Use max across sub-series so a new status_code/bucket appearing
+            # mid-minute does not falsely drop endpoint scrape coverage.
+            "series_scrapes": f"max(count_over_time({REQUESTS}{{{sel}}}[60s]))",
+            "hist_scrapes": f"max(count_over_time({DURATION}{{{sel}}}[60s]))",
+        }
+
+    async def _fetch_bucket(self, name: str, method: str, route: str, end: datetime) -> dict[str, Any]:
+        expressions = self._bucket_queries(name, method, route)
+        keys = tuple(expressions)
+        results = await asyncio.gather(*(self._query(expressions[key], end) for key in keys))
+        decoded = dict(zip(keys, results))
+        raw_requests = _scalar(decoded["requests"], "requests")
+        raw_errors = _scalar(decoded["errors"], "errors")
+        coverage = _coverage_ratio(
+            up=_scalar(decoded["up"], "up"),
+            scrapes=_scalar(decoded["scrapes"], "scrapes"),
+            series_scrapes=_scalar(decoded["series_scrapes"], "series_scrapes"),
+            hist_scrapes=_scalar(decoded["hist_scrapes"], "hist_scrapes"),
+            expected_scrapes=self.expected_scrapes,
+        )
+        return {
+            "end": end,
+            "raw_requests": raw_requests,
+            "raw_errors": raw_errors,
+            "buckets": decoded["buckets"],
+            "coverage": coverage,
+            "up": _scalar(decoded["up"], "up"),
+        }
+
+    async def discover(self) -> list[dict[str, str]]:
+        """Discover non-core external HTTP endpoints with valid canonical labels."""
+        now = self._now()
+        job_sel = f"job={json.dumps(self.job)}"
+        expression = f"max by (service, method, route) (timestamp({REQUESTS}{{{job_sel}}}))"
+        samples = await self._query(expression, now)
+        discovered: dict[tuple[str, str, str], float] = {}
+        now_ts = now.timestamp()
+        for labels, seen_ts in samples:
+            if set(labels) != {"service", "method", "route"}:
+                continue
+            name, method, route = labels["service"], labels["method"], labels["route"]
+            if not (_is_valid_service(name) and _is_valid_method(method) and _is_valid_route(route)):
+                continue
+            if seen_ts <= 0 or seen_ts > now_ts:
+                continue
+            key = (name, method, route)
+            if key not in discovered or seen_ts > discovered[key]:
+                discovered[key] = seen_ts
+        return [
+            {"name": name, "method": method, "route": route, "last_seen": _epoch_to_utc(seen_ts)}
+            for (name, method, route), seen_ts in sorted(discovered.items())
+        ]
+
+    async def verify(self, name: str, method: str, route: str) -> dict[str, Any]:
+        """Verify telemetry freshness and completeness for one external endpoint."""
+        _validate_endpoint_labels(name, method, route)
+        now = self._now()
+        sel = _selector(self.job, name, method, route)
+        last_seen_expr = f"max(timestamp({REQUESTS}{{{sel}}}))"
+        hist_seen_expr = f"max(timestamp({DURATION}{{{sel}}}))"
+        bucket_end = _latest_completed_bucket(now, self.watermark_seconds)
+        req_seen_samples, hist_seen_samples, bucket = await asyncio.gather(
+            self._query(last_seen_expr, now),
+            self._query(hist_seen_expr, now),
+            self._fetch_bucket(name, method, route, bucket_end),
+        )
+        req_seen_ts = _scalar(req_seen_samples, "last_seen")
+        hist_seen_ts = _scalar(hist_seen_samples, "hist_last_seen")
+        now_ts = now.timestamp()
+        if req_seen_ts is not None and (req_seen_ts <= 0 or req_seen_ts > now_ts):
+            raise TelemetrySourceError("invalid request telemetry timestamp")
+        if hist_seen_ts is not None and (hist_seen_ts <= 0 or hist_seen_ts > now_ts):
+            raise TelemetrySourceError("invalid histogram telemetry timestamp")
+
+        last_seen = _epoch_to_utc(req_seen_ts) if req_seen_ts is not None else None
+        if req_seen_ts is None or (now_ts - req_seen_ts) > self.max_age_seconds or bucket["up"] != 1:
+            return {"status": "waiting", "last_seen": last_seen, "requests": 0}
+
+        raw_requests = bucket["raw_requests"]
+        raw_errors = bucket["raw_errors"]
+        if raw_requests is None or raw_errors is None:
+            return {"status": "insufficient", "last_seen": last_seen, "requests": 0}
+
+        requests_count = round(raw_requests)
+        if hist_seen_ts is None or (now_ts - hist_seen_ts) > self.max_age_seconds:
+            return {"status": "insufficient", "last_seen": last_seen, "requests": requests_count}
+        if bucket["coverage"] < self.minimum_coverage:
+            return {"status": "insufficient", "last_seen": last_seen, "requests": requests_count}
+        if requests_count < self.minimum_requests or raw_errors > raw_requests + 1e-6:
+            return {"status": "insufficient", "last_seen": last_seen, "requests": requests_count}
+        if _compute_p95_ms(bucket["buckets"], raw_requests) is None:
+            return {"status": "insufficient", "last_seen": last_seen, "requests": requests_count}
+        return {"status": "ready", "last_seen": last_seen, "requests": requests_count}
+
+    async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]:
+        """Return valid completed 60s buckets in ascending ``end_at`` order."""
+        _validate_endpoint_labels(name, method, route)
+        now = self._now()
+        latest = _latest_completed_bucket(now, self.watermark_seconds)
+        ends = [latest - timedelta(minutes=offset) for offset in range(self.bucket_count - 1, -1, -1)]
+        fetched = await asyncio.gather(*(self._fetch_bucket(name, method, route, end) for end in ends))
+        items: list[dict[str, Any]] = []
+        for bucket in fetched:
+            raw_requests = bucket["raw_requests"]
+            raw_errors = bucket["raw_errors"]
+            if bucket["coverage"] < self.minimum_coverage:
+                continue
+            if raw_requests is None or raw_errors is None or raw_requests <= 0:
+                continue
+            if raw_errors > raw_requests + 1e-6:
+                continue
+            p95_ms = _compute_p95_ms(bucket["buckets"], raw_requests)
+            if p95_ms is None:
+                continue
+            requests_count = round(raw_requests)
+            if requests_count <= 0:
+                continue
+            errors_count = min(requests_count, round(raw_errors))
+            items.append({
+                "end_at": timestamp(bucket["end"]),
+                "requests": requests_count,
+                "errors": errors_count,
+                "p95_ms": p95_ms,
+            })
+        return items
