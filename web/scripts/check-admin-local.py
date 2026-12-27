@@ -7,7 +7,7 @@ provider. Generates random admin/operator bearer tokens in memory and never
 prints them.
 
 Usage:
-  /tmp/p1-venv/bin/python web/scripts/check-admin-local.py [--dist web/dist]
+  python web/scripts/check-admin-local.py [--dist web/dist]
 """
 from __future__ import annotations
 
