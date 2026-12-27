@@ -80,7 +80,7 @@ def test_dynamic_slo_runtime_stays_off_when_flag_disabled_or_unconfigured(tmp_pa
         assert api.get("/ui/auth-config").json() == {"mode": "manual"}
     assert not (tmp_path / "admin.slo.db").exists()
 
-    # Flag on but missing DB path: runtime not created, route stays 404.
+    # Flag on but missing DB path: runtime not created, route stays 404, auth-config omits external_incidents_enabled.
     no_db = create_app(
         Settings(admin_enabled=True, operator_token=OPERATOR, admin_token=ADMIN),
         admin_provider=provider,
@@ -88,14 +88,85 @@ def test_dynamic_slo_runtime_stays_off_when_flag_disabled_or_unconfigured(tmp_pa
     assert no_db.state.dynamic_slo_runtime is None
     with TestClient(no_db) as api:
         assert api.get("/v1/operations/external-incidents", headers=bearer(OPERATOR)).status_code == 404
+        assert api.get("/ui/auth-config").json() == {"mode": "manual", "admin_scope": "sentinelops/admin.write"}
 
-    # Flag on but missing provider: runtime not created, route stays 404.
+    # Flag on but missing provider: runtime not created, route stays 404, auth-config omits external_incidents_enabled.
     no_provider = create_app(
         Settings(admin_enabled=True, operator_token=OPERATOR, admin_token=ADMIN, admin_database_path=db),
     )
     assert no_provider.state.dynamic_slo_runtime is None
     with TestClient(no_provider) as api:
         assert api.get("/v1/operations/external-incidents", headers=bearer(OPERATOR)).status_code == 404
+        assert api.get("/ui/auth-config").json() == {"mode": "manual", "admin_scope": "sentinelops/admin.write"}
+
+
+def test_ui_auth_config_decouples_external_incidents_from_admin_scope(tmp_path):
+    db = str(tmp_path / "admin.db")
+    provider = StubBucketProvider()
+
+    # Manual operator + runtime WITHOUT admin_token: exposes external_incidents_enabled, hides admin_scope.
+    ops_only = create_app(
+        Settings(admin_enabled=True, operator_token=OPERATOR, admin_database_path=db),
+        admin_provider=provider,
+    )
+    assert ops_only.state.dynamic_slo_runtime is not None
+    with TestClient(ops_only) as api:
+        assert api.get("/ui/auth-config").json() == {"mode": "manual", "external_incidents_enabled": True}
+        assert api.get("/v1/operations/external-incidents", headers=bearer(OPERATOR)).status_code == 200
+        assert api.get("/v1/admin/services", headers=bearer(OPERATOR)).status_code == 503
+
+    # Manual admin + runtime + operator: exposes both flags independently.
+    both = create_app(
+        Settings(admin_enabled=True, operator_token=OPERATOR, admin_token=ADMIN, admin_database_path=db),
+        admin_provider=provider,
+    )
+    with TestClient(both) as api:
+        assert api.get("/ui/auth-config").json() == {
+            "mode": "manual",
+            "admin_scope": "sentinelops/admin.write",
+            "external_incidents_enabled": True,
+        }
+
+    # OIDC with login_domain: external_incidents_enabled tracks runtime mount, admin_scope tracks admin_enabled.
+    oidc_cfg = OidcConfig(
+        ISSUER,
+        AUDIENCE,
+        ISSUER + "/.well-known/jwks.json",
+        audience_claim="client_id",
+        login_domain="https://login.example",
+    )
+    async def fetch(url):
+        return JWKS
+    verifier = OidcVerifier(oidc_cfg, fetch=fetch)
+
+    oidc_no_runtime = create_app(
+        Settings(environment="aws", admin_enabled=True, oidc=oidc_cfg),
+        identity_verifier=verifier,
+    )
+    with TestClient(oidc_no_runtime) as api:
+        cfg = api.get("/ui/auth-config").json()
+        assert cfg["admin_scope"] == oidc_cfg.admin_scope
+        assert "external_incidents_enabled" not in cfg
+
+    oidc_with_runtime = create_app(
+        Settings(environment="aws", admin_enabled=True, oidc=oidc_cfg, admin_database_path=db),
+        identity_verifier=verifier,
+        admin_provider=provider,
+    )
+    with TestClient(oidc_with_runtime) as api:
+        cfg = api.get("/ui/auth-config").json()
+        assert cfg["admin_scope"] == oidc_cfg.admin_scope
+        assert cfg["external_incidents_enabled"] is True
+
+    oidc_flag_off = create_app(
+        Settings(environment="aws", admin_enabled=False, oidc=oidc_cfg, admin_database_path=db),
+        identity_verifier=verifier,
+        admin_provider=provider,
+    )
+    with TestClient(oidc_flag_off) as api:
+        cfg = api.get("/ui/auth-config").json()
+        assert "admin_scope" not in cfg
+        assert "external_incidents_enabled" not in cfg
 
 
 def test_dynamic_slo_runtime_wires_api_auth_live_config_update_and_separate_db(tmp_path):

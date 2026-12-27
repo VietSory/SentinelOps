@@ -33,6 +33,7 @@ const {
   hasJwtScope,
   isAdminRoute,
   isAdminScopeConfigured,
+  isExternalIncidentsEnabled,
   routeFromPathname,
   safeInternalReturnPath,
   savePendingReturnPath,
@@ -144,6 +145,21 @@ test('auth-config admin_scope detection and JWT scope UI hint', () => {
   assert.equal(getAdminScope({ mode: 'oidc', admin_scope: 'sentinelops/admin.write' }), 'sentinelops/admin.write');
   assert.equal(isAdminScopeConfigured({ admin_scope: 'sentinelops/admin.write' }), true);
   assert.equal(isAdminScopeConfigured({ mode: 'manual' }), false);
+
+  assert.equal(isExternalIncidentsEnabled({ mode: 'manual', external_incidents_enabled: true }), true);
+  assert.equal(isExternalIncidentsEnabled({ mode: 'oidc', external_incidents_enabled: true }), true);
+  for (const cfg of [
+    null,
+    undefined,
+    [],
+    { mode: 'manual' },
+    { mode: 'manual', admin_scope: 'sentinelops/admin.write' },
+    { mode: 'manual', external_incidents_enabled: false },
+    { mode: 'manual', external_incidents_enabled: 'true' },
+    { mode: 'manual', external_incidents_enabled: 1 },
+  ]) {
+    assert.equal(isExternalIncidentsEnabled(cfg), false);
+  }
 
   const withScope = fakeJwt({ scope: 'openid sentinelops/incidents.read sentinelops/admin.write' });
   const withScp = fakeJwt({ scp: ['sentinelops/incidents.read', 'sentinelops/admin.write'] });
