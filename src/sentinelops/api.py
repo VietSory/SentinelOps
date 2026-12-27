@@ -128,7 +128,9 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         resolved_admin_provider = owned_admin_provider
     resolved_admin_registry = admin_registry
     if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
-        resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
+        resolved_admin_registry = AdminServiceRegistry(
+            settings.admin_database_path, endpoints_enabled=settings.admin_endpoints_enabled
+        )
     dynamic_slo_runtime = None
     if (
         settings.admin_enabled
@@ -215,7 +217,10 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     @app.middleware('http')
     async def ui_auth_headers(request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith('/ui') and settings.oidc and settings.oidc.login_domain:
+        if request.url.path.startswith(('/v1/admin/', '/v1/operations/', '/ui/auth-config')):
+            response.headers['X-Content-Type-Options'] = 'nosniff'
+            response.headers['Cache-Control'] = 'no-store'
+        if (request.url.path == '/ui' or request.url.path.startswith('/ui/')) and settings.oidc and settings.oidc.login_domain:
             from urllib.parse import urlsplit
             issuer = urlsplit(settings.oidc.issuer)
             origin = f'{issuer.scheme}://{issuer.netloc}'
@@ -242,6 +247,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             if settings.admin_enabled:
                 scopes.append(oidc.admin_scope)
                 payload['admin_scope'] = oidc.admin_scope
+            if settings.admin_enabled and getattr(resolved_admin_registry, 'endpoints_enabled', False):
+                payload['endpoints_enabled'] = True
             if dynamic_slo_runtime is not None:
                 payload['external_incidents_enabled'] = True
             return payload
@@ -249,6 +256,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             payload = {'mode': 'manual'}
             if settings.admin_enabled and settings.admin_token:
                 payload['admin_scope'] = 'sentinelops/admin.write'
+            if settings.admin_enabled and getattr(resolved_admin_registry, 'endpoints_enabled', False):
+                payload['endpoints_enabled'] = True
             if dynamic_slo_runtime is not None:
                 payload['external_incidents_enabled'] = True
             return payload
@@ -631,4 +640,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         from sentinelops.admin.runtime import install_operations_routes
 
         install_operations_routes(app, runtime=dynamic_slo_runtime, authorize_operator=authorize_operator)
+        from sentinelops.admin.investigation import install_investigation_route
+
+        if getattr(resolved_admin_registry, "endpoints_enabled", False):
+            install_investigation_route(app, dynamic_slo_runtime, authorize_operator, settings.admin_jaeger_url)
     return app

@@ -95,7 +95,7 @@ def academic_stack(bin_dir: str | Path):
             },
             "service": {"telemetry": telemetry, "pipelines": {
                 "traces": {"receivers": ["otlp"], "processors": ["batch"], "exporters": ["otlp"]},
-                "metrics": {"receivers": ["otlp"], "processors": ["batch"], "exporters": ["prometheus"]},
+                "metrics": {"receivers": ["otlp"], "processors": [], "exporters": ["prometheus"]},
             }},
         })
         launch("otel", [str(binaries / "otelcol"), "--config", collector], urls["metrics"] + "/metrics")

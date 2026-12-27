@@ -130,7 +130,7 @@ def _convert_admin(db: sqlite3.Connection, pair: str, now: str) -> tuple[dict, d
             raise RegistryIntegrityError("service does not match its history")
         for identity, config in configs.items():
             key = endpoint_id(*identity)
-            if config != head:
+            if config != head and config["enabled"]:
                 config = {**config, "enabled": False, "revision": head["revision"] + 1}
                 db.execute("INSERT INTO admin_endpoint_history VALUES (?,?,?,?,?)",
                            (key, config["revision"], json.dumps(config), "migration_pause", now))
