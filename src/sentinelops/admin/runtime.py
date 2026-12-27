@@ -156,7 +156,6 @@ class DynamicSloRuntime:
         self,
         evaluator: DynamicSloEvaluator,
         raw_service: dict[str, Any],
-        now: datetime,
     ) -> dict[str, Any]:
         cfg = validate_service_config(raw_service)
         effective_dt = await self._effective_at(cfg)
@@ -170,7 +169,7 @@ class DynamicSloRuntime:
         if effective_dt is None:
             return skipped
         if not cfg["enabled"]:
-            result = evaluator.evaluate_buckets(cfg, [], evaluated_at=now)
+            result = evaluator.evaluate_buckets(cfg, [], evaluated_at=self._now())
             return {
                 "service": cfg["name"],
                 "revision": cfg["revision"],
@@ -201,7 +200,8 @@ class DynamicSloRuntime:
         # Fetching telemetry can outlive a disable, restore or threshold edit.
         if await self._effective_at(cfg) != effective_dt:
             return skipped
-        result = evaluator.evaluate_buckets(cfg, eligible, evaluated_at=now)
+        # The fetch can cross a window boundary or outlive the freshness limit.
+        result = evaluator.evaluate_buckets(cfg, eligible, evaluated_at=self._now())
         return {
             "service": cfg["name"],
             "revision": cfg["revision"],
@@ -235,7 +235,7 @@ class DynamicSloRuntime:
             for raw_service in services:
                 name = raw_service.get("name", "<invalid>") if isinstance(raw_service, dict) else "<invalid>"
                 try:
-                    summary["services"][name] = await self._evaluate_one(evaluator, raw_service, now)
+                    summary["services"][name] = await self._evaluate_one(evaluator, raw_service)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

@@ -533,3 +533,34 @@ def test_configuration_changed_during_telemetry_fetch_cannot_open_incident(tmp_p
                 assert result["services"][name]["status"] == "skipped_revision_race"
 
     asyncio.run(run())
+
+
+def test_slow_fetch_rechecks_window_freshness_for_each_service(tmp_path):
+    async def run() -> None:
+        clock = FakeClock(BASE + timedelta(minutes=2, seconds=30))
+        registry = AdminServiceRegistry(tmp_path / "admin.db")
+        for name in ("delayed", "fresh"):
+            registry.put_service(name, make_service_payload(name), actor="admin", at=timestamp(BASE))
+
+        class Provider:
+            async def buckets(self, name, method, route):
+                if name == "delayed":
+                    clock.advance(minutes=2)
+                return [
+                    {"end_at": timestamp(BASE + timedelta(minutes=i)), "requests": 50,
+                     "errors": 10, "p95_ms": 100}
+                    for i in ((1, 2) if name == "delayed" else (3, 4))
+                ]
+
+        async with DynamicSloRuntime(
+            db_path=tmp_path / "slo.db", registry=registry, provider=Provider(),
+            poll_interval_seconds=None, clock=clock,
+        ) as runtime:
+            result = await runtime.run_once()
+            assert result["errors"] == {}
+            incidents = runtime.list_incidents()["items"]
+            assert [item["service"] for item in incidents] == ["fresh"]
+            assert incidents[0]["confirmed_at"] == timestamp(clock())
+            assert result["services"]["delayed"]["result"]["stale_data"]
+
+    asyncio.run(run())
