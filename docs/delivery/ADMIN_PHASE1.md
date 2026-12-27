@@ -1,6 +1,6 @@
 # Hướng dẫn chạy Admin Phase 1 trên laptop
 
-Tài liệu mô tả cách chạy cục bộ cấu hình **Admin `/v1/admin`**, **Dynamic SLO runtime**, giao diện **Admin / Operations**, **OTel Collector + Prometheus** và hai dịch vụ demo độc lập theo chuẩn `8c2a896`.
+Tài liệu mô tả cách chạy cục bộ cấu hình **Admin `/v1/admin`**, **Dynamic SLO runtime**, giao diện **Admin / Operations**, **OTel Collector + Prometheus** và hai dịch vụ demo độc lập.
 
 ## 1. Dependency và thành phần
 
@@ -76,7 +76,7 @@ Nhãn bắt buộc trên **mỗi datapoint**:
 ### Phân quyền
 
 - **Admin** (`SENTINELOPS_ADMIN_TOKEN` hoặc OIDC `sentinelops/admin.write`): gọi `/v1/admin/*`. Token producer/operator bị từ chối `403`.
-- **Operator** (`SENTINELOPS_OPERATOR_TOKEN` hoặc OIDC `sentinelops/incidents.read`): gọi `GET /v1/operations/external-incidents` và `GET /v1/operations/external-incidents/{incident_id}`. Token producer/admin bị từ chối `403` (`401` nếu thiếu/sai bearer).
+- **Operator** (`SENTINELOPS_OPERATOR_TOKEN` hoặc OIDC `sentinelops/incidents.read`): gọi `GET /v1/operations/external-incidents` và `GET /v1/operations/external-incidents/{incident_id}`. Ở chế độ static bearer (`manual`), thiếu/sai bearer hoặc dùng `SENTINELOPS_ADMIN_TOKEN` bị từ chối `401` (`unauthorized`), còn `SENTINELOPS_API_TOKEN` (producer) bị từ chối `403` (`operator_required`). Ở chế độ OIDC, token hợp lệ nhưng thiếu scope `sentinelops/incidents.read` bị từ chối `403` (`insufficient_scope`).
 - **Producer** (`SENTINELOPS_API_TOKEN` hoặc OIDC `sentinelops/incidents.write`): không truy cập được Admin và `external-incidents`.
 - **OIDC** (ngoài `local`/`test`, không trộn với static bearer token): cấu hình `SENTINELOPS_OIDC_ISSUER`, `SENTINELOPS_OIDC_AUDIENCE`, `SENTINELOPS_OIDC_JWKS_URL` và các scope `SENTINELOPS_OIDC_ADMIN_SCOPE`, `SENTINELOPS_OIDC_OPERATOR_SCOPE`, `SENTINELOPS_OIDC_PRODUCER_SCOPE`, `SENTINELOPS_OIDC_APPROVAL_SCOPE`.
 
@@ -170,37 +170,40 @@ python3 -m scripts.admin_demo.traffic --target both --count 30 --seed 42 \
 
 ### 6.2. Sinh lưu lượng đều để `verify` trước khi đăng ký
 
-Để tránh dồn request một lần lệch ranh giới phút, phát **lưu lượng đều mỗi 3 giây** trong một vòng lặp hữu hạn (`30` vòng × `3s` = `90s` để có trọn ít nhất 1 bucket `60s` đủ mẫu):
+Để tránh dồn request một lần hoặc dừng traffic trước khi `verify` chọn bucket, phát **lưu lượng đều mỗi 3 giây** qua trọn **1 bucket UTC hoàn chỉnh** (`[FULL_START, FULL_END)`) và giữ lưu lượng tiếp tục chạy cho tới khi qua watermark `30s` (+ scrape `5s`):
 - `shipping-service`: `4` req / `3s` ≈ `80` req/phút vào `GET /v1/shipping/quote`.
 - `student-api`: `6` req / `3s` ≈ `120` req/phút chia cho 2 route (≈ `60` req/phút/route).
 
 ```bash
-for step in $(seq 1 30); do
+START_TS="$(date -u +%s)"
+FULL_START="$(( (START_TS / 60 + 1) * 60 ))"
+FULL_END="$(( FULL_START + 60 ))"
+VERIFY_AT="$(( FULL_END + 35 ))" # watermark 30s + scrape 5s
+
+step=0
+while [ "$(date -u +%s)" -lt "$VERIFY_AT" ]; do
+  step=$((step + 1))
   python3 -m scripts.admin_demo.traffic --target shipping --count 4 --seed "$((10 + step))" \
     --shipping-url http://127.0.0.1:8102 --timeout 2.0 >/dev/null
   python3 -m scripts.admin_demo.traffic --target student --count 6 --seed "$((10 + step))" \
     --student-url http://127.0.0.1:8101 --timeout 2.0 >/dev/null
-  if [ "$step" -lt 30 ]; then sleep 3; fi
+  sleep 3
 done
 
-# Chờ bucket 60s vừa đóng qua watermark 30s (+ scrape 5s)
-sleep 40
-```
-
-Sau khi có traffic và qua watermark, chạy **verify** qua UI `/ui/admin/` hoặc API:
-
-```bash
+# Gọi verify ngay khi lưu lượng vừa duy trì qua trọn [FULL_START, FULL_END) + watermark 30s
 curl -sS -X POST http://127.0.0.1:18000/v1/admin/verify \
   -H "Authorization: Bearer $SENTINELOPS_ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name": "shipping-service", "method": "GET", "route": "/v1/shipping/quote"}'
 ```
 
+`FULL_START` luôn bắt đầu ở phút `:00` UTC kế tiếp nên lưu lượng đã chạy đều trước khi bucket mở. Nếu bấm **Verify** thủ công trên UI `/ui/admin/` thay vì chạy `curl` ngay trong block trên, đổi `VERIFY_AT="$(( FULL_END + 85 ))"` để giữ traffic ổn định trong lúc thao tác (trước khi `verify` chuyển sang phút kế tiếp).
+
 Khi kết quả là `{"status": "ready", ...}`, đăng ký/bật `shipping-service` (`enabled: true`, `revision: 0` khi tạo mới) qua UI `/ui/admin/` hoặc `PUT /v1/admin/services/shipping-service`. `DynamicSloRuntime` **không hồi tố** bucket bắt đầu trước `history.at` của revision hiện tại.
 
 ### 6.3. Bật lỗi 503 trên `shipping-service` (giữ `student-api` chạy đều)
 
-Vòng lặp hữu hạn `55` bước × `3s` ≈ `165s` (gần 3 phút) giúp phủ trọn tối thiểu 2 bucket `60s` UTC hoàn tất sau `history.at` dù bắt đầu giữa phút, đồng thời vẫn duy trì lưu lượng khỏe đều trên `student-api` để kiểm cách ly:
+Tính ranh giới phút UTC sau khi bật lỗi (và sau `history.at`) để phủ trọn tối thiểu **2 bucket `60s` UTC hoàn chỉnh liên tiếp**, đồng thời giữ lưu lượng khỏe đều trên `student-api` để kiểm cách ly:
 
 ```bash
 # Bật lỗi 503 chỉ trên shipping-service
@@ -208,17 +211,24 @@ curl -sS -X POST http://127.0.0.1:8102/_demo/fault \
   -H 'Content-Type: application/json' \
   -d '{"enabled": true, "error_rate": 1.0, "delay_ms": 0, "route": "/v1/shipping/quote"}'
 
-# Phát lưu lượng đều 4 req/3s (shipping) và 6 req/3s (student)
-for step in $(seq 1 55); do
+# Phát lưu lượng đều 4 req/3s (shipping) và 6 req/3s (student) qua trọn 2 phút UTC + watermark
+START_TS="$(date -u +%s)"
+FULL_START="$(( (START_TS / 60 + 1) * 60 ))"
+SECOND_FULL_END="$(( FULL_START + 120 ))"
+STOP_AT="$(( SECOND_FULL_END + 35 ))" # watermark 30s + scrape 5s
+
+step=0
+while [ "$(date -u +%s)" -lt "$STOP_AT" ]; do
+  step=$((step + 1))
   python3 -m scripts.admin_demo.traffic --target shipping --count 4 --seed "$((100 + step))" \
     --shipping-url http://127.0.0.1:8102 --timeout 2.0 >/dev/null
   python3 -m scripts.admin_demo.traffic --target student --count 6 --seed "$((100 + step))" \
     --student-url http://127.0.0.1:8101 --timeout 2.0 >/dev/null
-  if [ "$step" -lt 55 ]; then sleep 3; fi
+  sleep 3
 done
 
-# Chờ bucket vi phạm thứ 2 đóng + watermark 30s + chu kỳ poll runtime 30s
-sleep 90
+# Chờ thêm 1 chu kỳ poll mặc định của DynamicSloRuntime (30s + biên 5s)
+sleep 35
 ```
 
 Kiểm tra incident mở (chỉ có `shipping-service`, không có `student-api`):
@@ -236,22 +246,29 @@ curl -sS -X POST http://127.0.0.1:8102/_demo/fault \
   -H 'Content-Type: application/json' \
   -d '{"enabled": false}'
 
-# Phát lưu lượng khỏe đều trên cả 2 dịch vụ trong ~165s
-for step in $(seq 1 55); do
+# Phát lưu lượng khỏe đều trên cả 2 dịch vụ qua trọn 2 phút UTC + watermark
+START_TS="$(date -u +%s)"
+FULL_START="$(( (START_TS / 60 + 1) * 60 ))"
+SECOND_FULL_END="$(( FULL_START + 120 ))"
+STOP_AT="$(( SECOND_FULL_END + 35 ))" # watermark 30s + scrape 5s
+
+step=0
+while [ "$(date -u +%s)" -lt "$STOP_AT" ]; do
+  step=$((step + 1))
   python3 -m scripts.admin_demo.traffic --target shipping --count 4 --seed "$((200 + step))" \
     --shipping-url http://127.0.0.1:8102 --timeout 2.0 >/dev/null
   python3 -m scripts.admin_demo.traffic --target student --count 6 --seed "$((200 + step))" \
     --student-url http://127.0.0.1:8101 --timeout 2.0 >/dev/null
-  if [ "$step" -lt 55 ]; then sleep 3; fi
+  sleep 3
 done
 
-# Chờ bucket khỏe thứ 2 đóng + watermark 30s + chu kỳ poll runtime 30s
-sleep 90
+# Chờ thêm 1 chu kỳ poll mặc định của DynamicSloRuntime (30s + biên 5s)
+sleep 35
 ```
 
 Kiểm tra trạng thái `recovered` qua `GET /v1/operations/external-incidents/{incident_id}` hoặc lọc `?service=shipping-service&status=recovered`.
 
-*Lý do chờ watermark:* `PrometheusAdminTelemetry` giữ `watermark_seconds=30` (chỉ đọc bucket sau khi đóng 30 giây), Prometheus scrape mỗi `5s`, và `DynamicSloRuntime` poll mặc định mỗi `30s`. Khoảng chờ `sleep 90` đảm bảo bucket cuối đã hoàn tất và được đánh giá trước khi truy vấn.
+*Lý do chờ watermark:* `PrometheusAdminTelemetry` giữ `watermark_seconds=30` (chỉ đọc bucket sau khi đóng 30 giây), Prometheus scrape mỗi `5s`, và `DynamicSloRuntime` poll mặc định mỗi `30s`. Vòng lặp giữ traffic tới `FULL_END + 35` (mục 6.2) hoặc `SECOND_FULL_END + 35` (mục 6.3/6.4) nên bucket cuối đã đóng và qua watermark trước khi vòng dừng; `sleep 35` tiếp theo đảm bảo runtime kịp đánh giá chu kỳ poll kế tiếp.
 
 ## 7. Endpoint Admin và Operations
 
@@ -301,4 +318,4 @@ Khi `SENTINELOPS_ENABLE_ADMIN=false` (mặc định):
 | `discovery` rỗng hoặc bỏ qua service | `service.name` không trùng nhãn `service`, thiếu `service.namespace="sentinelops"` khi cần, hoặc sai `job` | Kiểm series trong Prometheus: OTLP mang `job="<service>"` hoặc `job="sentinelops/<service>"`; chỉ `up` mang `job="otel-collector"` |
 | `verify` trả `waiting` / `insufficient` | Chưa phát traffic đều đủ `>= 30` req trong bucket `60s`, `up != 1`, `coverage < 0.8` | Chạy vòng lặp đều ở mục 6.2 trước khi verify, chờ qua watermark `30s` rồi gọi lại |
 | `/ui/admin/` trả `404` hoặc lỗi asset | Thiếu `SENTINELOPS_ADMIN_UI_DIST` hoặc build thiếu `VITE_BASE_PATH=/ui/` | Build lại bằng `VITE_BASE_PATH=/ui/ npm run build` và trỏ đúng `web/dist` |
-| Không thấy incident ngoài dù có lỗi 503 | Chưa đủ 2 bucket liên tiếp `>= 30` request, chưa qua watermark `30s` + poll `30s`, hoặc bucket trước `history.at` | Kiểm `GET /v1/admin/services/{name}/history`, chờ `sleep 90` sau vòng cuối rồi kiểm `external-incidents` |
+| Không thấy incident ngoài dù có lỗi 503 | Chưa đủ 2 bucket liên tiếp `>= 30` request, chưa qua watermark `30s` + poll `30s`, hoặc bucket trước `history.at` | Kiểm `GET /v1/admin/services/{name}/history`, chạy đủ 2 phút UTC + watermark và chờ `sleep 35` theo mục 6.3 rồi kiểm `external-incidents` |
