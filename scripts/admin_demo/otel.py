@@ -1,4 +1,14 @@
-"""Minimal stdlib OpenTelemetry HTTP (OTLP/JSON) exporter and fault controller."""
+"""Minimal stdlib OpenTelemetry HTTP (OTLP/JSON) exporter and fault controller.
+
+Locked metric convention matching ``sentinelops.admin.telemetry``:
+- Counter ``sentinelops_http_requests`` (``unit="{request}"``, CUMULATIVE)
+- Histogram ``sentinelops_http_request_duration_ms`` (``unit="ms"``, CUMULATIVE,
+  ``DURATION_HISTOGRAM_BOUNDARIES_MS``)
+- Counter ``sentinelops_http_errors`` (``unit="{error}"``, CUMULATIVE) on 5xx
+
+Every HTTP metric datapoint carries canonical attributes:
+``service``, ``method``, ``route``, ``status_code``.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +23,18 @@ import time
 from typing import Any
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+
+REQUEST_METRIC = "sentinelops_http_requests"
+DURATION_METRIC = "sentinelops_http_request_duration_ms"
+ERROR_METRIC = "sentinelops_http_errors"
+
+DURATION_HISTOGRAM_BOUNDARIES_MS: tuple[float, ...] = (
+    0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000,
+    1250, 1500, 2000, 2500, 4000, 5000, 7500, 10000,
+)
+
+# OTLP AggregationTemporality: 2 = AGGREGATION_TEMPORALITY_CUMULATIVE
+AGGREGATION_TEMPORALITY_CUMULATIVE = 2
 
 
 def utc_now_iso() -> str:
@@ -31,6 +53,13 @@ def _attr_value(value: str | int | float | bool) -> dict[str, Any]:
 
 def _attributes(items: dict[str, str | int | float | bool]) -> list[dict[str, Any]]:
     return [{"key": k, "value": _attr_value(v)} for k, v in items.items()]
+
+
+def _bucket_index(value_ms: float, bounds: tuple[float, ...] = DURATION_HISTOGRAM_BOUNDARIES_MS) -> int:
+    for idx, bound in enumerate(bounds):
+        if value_ms <= bound:
+            return idx
+    return len(bounds)
 
 
 @dataclass
@@ -112,7 +141,7 @@ class FaultController:
 
 
 class OTelHttpEmitter:
-    """Buffers HTTP request telemetry and optionally exports OTLP/HTTP JSON."""
+    """Buffers HTTP request telemetry and optionally exports cumulative OTLP/HTTP JSON."""
 
     def __init__(
         self,
@@ -124,10 +153,46 @@ class OTelHttpEmitter:
         self.service_name = service_name
         self.otlp_endpoint = otlp_endpoint.rstrip("/") if otlp_endpoint else None
         self.export_timeout = export_timeout
+        self._start_ns = time.time_ns()
         self._lock = threading.Lock()
         self._records: deque[dict[str, Any]] = deque(maxlen=max_records)
+        self._req_counts: dict[tuple[str, str, int], int] = {}
+        self._err_counts: dict[tuple[str, str, int], int] = {}
+        self._hist_counts: dict[tuple[str, str, int], int] = {}
+        self._hist_sums_ms: dict[tuple[str, str, int], float] = {}
+        self._hist_buckets: dict[tuple[str, str, int], list[int]] = {}
         self._export_errors = 0
         self._exported_count = 0
+
+    def _update_cumulative(
+        self,
+        *,
+        method: str,
+        route: str,
+        status: int,
+        latency_ms: float,
+    ) -> tuple[int, int | None, int, float, list[int]]:
+        key = (method, route, status)
+        with self._lock:
+            req_total = self._req_counts.get(key, 0) + 1
+            self._req_counts[key] = req_total
+
+            err_total: int | None = None
+            if status >= 500:
+                err_total = self._err_counts.get(key, 0) + 1
+                self._err_counts[key] = err_total
+
+            h_count = self._hist_counts.get(key, 0) + 1
+            h_sum = self._hist_sums_ms.get(key, 0.0) + latency_ms
+            buckets = self._hist_buckets.get(key)
+            if buckets is None:
+                buckets = [0] * (len(DURATION_HISTOGRAM_BOUNDARIES_MS) + 1)
+                self._hist_buckets[key] = buckets
+            buckets[_bucket_index(latency_ms)] += 1
+
+            self._hist_counts[key] = h_count
+            self._hist_sums_ms[key] = h_sum
+            return req_total, err_total, h_count, h_sum, list(buckets)
 
     def record(
         self,
@@ -138,26 +203,42 @@ class OTelHttpEmitter:
         start_ns: int,
         end_ns: int,
     ) -> dict[str, Any]:
+        method_up = method.upper()
         latency_ms = max(0.0, (end_ns - start_ns) / 1_000_000.0)
         entry = {
+            "service": self.service_name,
             "service.name": self.service_name,
-            "method": method,
+            "method": method_up,
             "route": route,
-            "status": status,
+            "status_code": status,
             "latency_ms": round(latency_ms, 3),
             "at": utc_now_iso(),
         }
+        cum = self._update_cumulative(
+            method=method_up,
+            route=route,
+            status=status,
+            latency_ms=latency_ms,
+        )
         with self._lock:
             self._records.append(entry)
 
         if self.otlp_endpoint:
-            self._export_otlp(method=method, route=route, status=status, start_ns=start_ns, end_ns=end_ns, latency_ms=latency_ms)
+            self._export_otlp(
+                method=method_up,
+                route=route,
+                status=status,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                cumulative=cum,
+            )
         return entry
 
     def recent(self, limit: int = 50) -> dict[str, Any]:
         with self._lock:
             items = list(self._records)[-max(1, limit) :]
             return {
+                "service": self.service_name,
                 "service.name": self.service_name,
                 "otlp_endpoint": self.otlp_endpoint,
                 "exported_count": self._exported_count,
@@ -175,6 +256,10 @@ class OTelHttpEmitter:
         end_ns: int,
     ) -> dict[str, Any]:
         span_attrs = {
+            "service": self.service_name,
+            "method": method,
+            "route": route,
+            "status_code": status,
             "http.request.method": method,
             "http.route": route,
             "http.response.status_code": status,
@@ -213,18 +298,78 @@ class OTelHttpEmitter:
         method: str,
         route: str,
         status: int,
-        start_ns: int,
         end_ns: int,
-        latency_ms: float,
+        cumulative: tuple[int, int | None, int, float, list[int]],
     ) -> dict[str, Any]:
-        attrs = _attributes(
+        req_total, err_total, h_count, h_sum_ms, buckets = cumulative
+        dp_attrs = _attributes(
             {
-                "http.request.method": method,
-                "http.route": route,
-                "http.response.status_code": status,
+                "service": self.service_name,
+                "method": method,
+                "route": route,
+                "status_code": status,
             }
         )
-        duration_s = latency_ms / 1000.0
+        start_str = str(self._start_ns)
+        end_str = str(end_ns)
+
+        metrics: list[dict[str, Any]] = [
+            {
+                "name": REQUEST_METRIC,
+                "unit": "{request}",
+                "sum": {
+                    "aggregationTemporality": AGGREGATION_TEMPORALITY_CUMULATIVE,
+                    "isMonotonic": True,
+                    "dataPoints": [
+                        {
+                            "startTimeUnixNano": start_str,
+                            "timeUnixNano": end_str,
+                            "asInt": str(req_total),
+                            "attributes": dp_attrs,
+                        }
+                    ],
+                },
+            },
+            {
+                "name": DURATION_METRIC,
+                "unit": "ms",
+                "histogram": {
+                    "aggregationTemporality": AGGREGATION_TEMPORALITY_CUMULATIVE,
+                    "dataPoints": [
+                        {
+                            "startTimeUnixNano": start_str,
+                            "timeUnixNano": end_str,
+                            "count": str(h_count),
+                            "sum": round(h_sum_ms, 6),
+                            "bucketCounts": [str(c) for c in buckets],
+                            "explicitBounds": list(DURATION_HISTOGRAM_BOUNDARIES_MS),
+                            "attributes": dp_attrs,
+                        }
+                    ],
+                },
+            },
+        ]
+
+        if err_total is not None:
+            metrics.append(
+                {
+                    "name": ERROR_METRIC,
+                    "unit": "{error}",
+                    "sum": {
+                        "aggregationTemporality": AGGREGATION_TEMPORALITY_CUMULATIVE,
+                        "isMonotonic": True,
+                        "dataPoints": [
+                            {
+                                "startTimeUnixNano": start_str,
+                                "timeUnixNano": end_str,
+                                "asInt": str(err_total),
+                                "attributes": dp_attrs,
+                            }
+                        ],
+                    },
+                }
+            )
+
         return {
             "resourceMetrics": [
                 {
@@ -234,26 +379,7 @@ class OTelHttpEmitter:
                     "scopeMetrics": [
                         {
                             "scope": {"name": "admin_demo.http", "version": "1.0.0"},
-                            "metrics": [
-                                {
-                                    "name": "http.server.request.duration",
-                                    "unit": "s",
-                                    "histogram": {
-                                        "aggregationTemporality": 1,  # DELTA
-                                        "dataPoints": [
-                                            {
-                                                "startTimeUnixNano": str(start_ns),
-                                                "timeUnixNano": str(end_ns),
-                                                "count": "1",
-                                                "sum": duration_s,
-                                                "bucketCounts": ["1"],
-                                                "explicitBounds": [],
-                                                "attributes": attrs,
-                                            }
-                                        ],
-                                    },
-                                }
-                            ],
+                            "metrics": metrics,
                         }
                     ],
                 }
@@ -283,7 +409,7 @@ class OTelHttpEmitter:
         status: int,
         start_ns: int,
         end_ns: int,
-        latency_ms: float,
+        cumulative: tuple[int, int | None, int, float, list[int]],
     ) -> None:
         assert self.otlp_endpoint is not None
         ok_trace = self._post_json(
@@ -302,9 +428,8 @@ class OTelHttpEmitter:
                 method=method,
                 route=route,
                 status=status,
-                start_ns=start_ns,
                 end_ns=end_ns,
-                latency_ms=latency_ms,
+                cumulative=cumulative,
             ),
         )
         with self._lock:

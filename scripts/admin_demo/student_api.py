@@ -724,6 +724,7 @@ def make_handler(
                     limit = int(qs.get("limit", ["50"])[0])
                     self._send_json(200, emitter.recent(limit=limit))
                 else:
+                    record_telemetry = False
                     status = 404
                     self._send_json(status, {"error": "not_found", "route": route})
             finally:
@@ -771,6 +772,7 @@ def make_handler(
                         else:
                             self._send_json(200, result)
                 else:
+                    record_telemetry = False
                     status = 404
                     self._send_json(status, {"error": "not_found", "route": route})
             finally:
