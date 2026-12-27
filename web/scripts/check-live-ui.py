@@ -206,7 +206,7 @@ def check_explanation_panel(page, explanation, mode, source, width, output_dir):
     if root['score'] is None:
         expect(badge).not_to_contain_text(re.compile(r'\d+\s*%'))
     else:
-        expect(badge).to_contain_text(f"{round(root['score'] * 100)}%")
+        expect(badge).to_contain_text(f"{root['score']:.2f}")
     if width == 390:
         assert_no_horizontal_overflow(page)
     set_locale(page, 'vi')
@@ -297,6 +297,7 @@ def scenario(browser, width, output_dir, read_only=False):
             if envelope['payload']['root_cause_ranking']:
                 service=envelope['payload']['root_cause_ranking'][0]['service']
                 envelope['rca_coverage']={service:0.8}
+                envelope['rca_assessment']={'abstained': False, 'reasons': [], 'coverage': {service: 0.8}}
             route.fulfill(json=envelope);return
         if path.endswith('/actions'):
             incident=path.split('/')[3];revision=int(query['revision'][0])
@@ -376,7 +377,7 @@ def scenario(browser, width, output_dir, read_only=False):
     check_incident_list(page, records, width)
     incoming_badge = rows.filter(has_text=incoming).get_by_test_id('rca-confidence')
     expect(incoming_badge).to_have_attribute('data-source', 'ai')
-    expect(incoming_badge).to_contain_text('73%')
+    expect(incoming_badge).to_contain_text('0.73')
     assert_provider_hidden(page, 'incident list (EN)')
     set_locale(page, 'vi')
     assert_provider_hidden(page, 'incident list (VI)')
@@ -436,7 +437,7 @@ def scenario(browser, width, output_dir, read_only=False):
         expect(card.get_by_role('button',name='Reject',exact=True)).to_be_disabled()
         fixture['stale']=False
         page.get_by_role('button',name='Reload proposals',exact=True).click()
-        expect(card.get_by_text('pending',exact=True)).to_be_visible()
+        expect(card.get_by_text('Waiting for approval',exact=True)).to_be_visible()
         card.get_by_role('textbox',name='Decision reason',exact=True).fill('Fresh revision and image review')
         expect(approve).to_be_enabled()
         fixture['lose_reply']=True
@@ -546,6 +547,12 @@ def paginated_approval_scenario(browser, output_dir):
             env['payload']['root_cause_ranking'] = [
                 {'service': 'checkout-service', 'score': 0.52, 'evidence_refs': ['fixture-evidence-1']},
             ]
+        ranking = env['payload']['root_cause_ranking']
+        env['rca_assessment'] = {
+            'abstained': not ranking,
+            'reasons': [] if ranking else ['insufficient-coverage'],
+            'coverage': {row['service']: 0.8 for row in ranking},
+        }
         return env
 
     newest_payload = make_envelope(newest_id, 3)['payload']
@@ -736,7 +743,7 @@ def paginated_approval_scenario(browser, output_dir):
     ranked_row = rows.filter(has_text=ranked_old_id)
     ranked_badge = ranked_row.get_by_test_id('rca-confidence')
     expect(ranked_badge).to_have_attribute('data-source', 'ranking')
-    expect(ranked_badge).to_contain_text('65%')
+    expect(ranked_badge).to_contain_text('0.65')
     expect(ranked_row).to_contain_text('payment-service')
     expect(ranked_row).not_to_contain_text('AI abstained')
 
@@ -802,9 +809,10 @@ def paginated_approval_scenario(browser, output_dir):
     }
 
 
-def oom_proposal_scenario(browser, output_dir):
+def oom_proposal_scenario(browser, output_dir, *, manual=False):
     """Verify pod-memory-limit-demo/v1 OOM proposals use review_change instead of review_images."""
     now = datetime.now(timezone.utc)
+    approval_fields = {'approval_mode': 'manual_memory_recovery'} if manual else {}
     incident_id = 'INC-OOM-DEMO'
     oom_image = 'localhost:5001/oom-demo@sha256:' + 'e' * 64
     pod_uid = 'pod-uid-oom-fixture-1'
@@ -967,15 +975,14 @@ def oom_proposal_scenario(browser, output_dir):
         if path == f'/v1/runbook-proposals/{proposal_id}/decision':
             assert request.method == 'POST'
             body = request.post_data_json
-            assert set(body) == {'decision', 'reason', 'approval_mode'} and body['reason'].strip()
-            assert body['approval_mode'] == 'manual_memory_recovery'
+            assert body == {'decision': 'approve', 'reason': reason_text, **approval_fields}
             assert request.headers['if-match'] == '"' + proposal['proposal_sha256'] + '"'
             fixture['posts'].append(body)
             proposal.update(
                 status='approved' if body['decision'] == 'approve' else 'engineer',
                 approval={
                     'decision': body['decision'], 'reason': body['reason'], 'approved_by': 'fixture-owner',
-                    'approval_mode': 'manual_memory_recovery',
+                    **approval_fields,
                     'proposal_sha256': proposal['proposal_sha256'], 'approved_at': now.isoformat(),
                 },
             )
@@ -1014,14 +1021,16 @@ def oom_proposal_scenario(browser, output_dir):
     card.get_by_role('textbox', name='Decision reason', exact=True).fill(reason_text)
     expect(approve_btn).to_be_enabled()
     page.once('dialog', lambda dialog: dialog.accept())
-    approve_btn.click()
+    manual_btn = card.get_by_role('button', name='Manual memory recovery', exact=True)
+    expect(manual_btn).to_be_enabled()
+    (manual_btn if manual else approve_btn).click()
     expect(card.get_by_text('fixture-owner', exact=False)).to_be_visible()
-    assert fixture['posts'] == [{'decision': 'approve', 'reason': reason_text, 'approval_mode': 'manual_memory_recovery'}], fixture['posts']
+    assert fixture['posts'] == [{'decision': 'approve', 'reason': reason_text, **approval_fields}], fixture['posts']
 
     assert not errors, errors
     context.close()
     return {
-        'scenario': 'oom_memory_limit_proposal_approval',
+        'scenario': 'oom_manual_recovery' if manual else 'oom_memory_limit_proposal_approval',
         'incomplete_evidence_blocked': True,
         'memory_evidence_displayed': True,
         'decision_posts': len(fixture['posts']),
@@ -1036,13 +1045,14 @@ def main():
     widths = [int(width) for width in os.environ.get('UI_TEST_WIDTHS', '1440,390').split(',')]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path='/run/current-system/sw/bin/google-chrome-stable', headless=True,
+            headless=True,
             args=['--no-sandbox', '--disable-dev-shm-usage'],
         )
         try:
             scenarios = [scenario(browser, width, args.output_dir, width < 1024) for width in widths]
             scenarios.append(paginated_approval_scenario(browser, args.output_dir))
             scenarios.append(oom_proposal_scenario(browser, args.output_dir))
+            scenarios.append(oom_proposal_scenario(browser, args.output_dir, manual=True))
             print(json.dumps({'status':'PASS','scenarios':scenarios}))
         finally:
             browser.close()

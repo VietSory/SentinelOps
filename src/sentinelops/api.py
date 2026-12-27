@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime,timezone
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 
@@ -25,10 +26,13 @@ from sentinelops.incidents.repository import IncidentRepository,RepositoryIntegr
 from sentinelops.telemetry.core import stable_id
 from sentinelops.ml.registry import ModelRegistry, ModelUnavailable, IncompatibleFeatures
 from sentinelops.telemetry.store import ArtifactStore
-from sentinelops.ui.routes import router as ui_router, ui_index, HEADERS as UI_HEADERS
+from sentinelops.ui.routes import build_ui_router, HEADERS as UI_HEADERS
 from sentinelops.remediation.reader import ActionReader, decode_cursor as decode_action_cursor
 from sentinelops.operator_evidence import rca_assessment
 from sentinelops.remediation.proposal_api import install_routes as install_proposal_routes
+from sentinelops.admin.registry import AdminServiceRegistry
+from sentinelops.admin.routes import install_routes as install_admin_routes
+from sentinelops.admin.telemetry import PrometheusAdminTelemetry
 from sentinelops.explanations.service import ExplanationProvider, explain_incident
 from sentinelops.explanations.bedrock import bedrock_runtime_provider
 from sentinelops.explanations.openai_compatible import openai_responses_provider
@@ -104,7 +108,8 @@ def _reject_direct_inference(registry):
 
 
 def create_app(settings: Settings | None = None,*,repository=None,model_registry=None,action_reader=None,
-               explanation_provider: ExplanationProvider | None = None, identity_verifier=None) -> FastAPI:
+               explanation_provider: ExplanationProvider | None = None, identity_verifier=None,
+               admin_registry: AdminServiceRegistry | None = None, admin_provider=None) -> FastAPI:
     settings = settings or Settings.from_env()
     if explanation_provider is not None and not isinstance(explanation_provider, ExplanationProvider):
         raise ValueError("explanation provider must use the bounded backend adapter")
@@ -116,6 +121,33 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         registry = ModelRegistry.load(ArtifactStore(settings.model_store), settings.model_release_ref)
     bedrock_runtime = None
     llm_runtime = None
+    owned_admin_provider = None
+    resolved_admin_provider = admin_provider
+    if resolved_admin_provider is None and settings.admin_enabled and settings.admin_prometheus_url:
+        owned_admin_provider = PrometheusAdminTelemetry(settings.admin_prometheus_url)
+        resolved_admin_provider = owned_admin_provider
+    resolved_admin_registry = admin_registry
+    if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
+        resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
+    dynamic_slo_runtime = None
+    if (
+        settings.admin_enabled
+        and resolved_admin_registry is not None
+        and getattr(resolved_admin_registry, "path", None) is not None
+        and resolved_admin_provider is not None
+        and callable(getattr(resolved_admin_provider, "buckets", None))
+    ):
+        from sentinelops.admin.runtime import DynamicSloRuntime
+
+        runtime_db_path = Path(resolved_admin_registry.path).with_name(
+            f"{Path(resolved_admin_registry.path).stem}.slo.db"
+        )
+        dynamic_slo_runtime = DynamicSloRuntime(
+            db_path=runtime_db_path,
+            registry=resolved_admin_registry,
+            provider=resolved_admin_provider,
+            close_provider=False,
+        )
     if explanation_provider is None:
         if settings.llm_base_url is not None:
             llm_runtime, explanation_provider = openai_responses_provider(
@@ -148,26 +180,36 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                     app.state.action_reader = ActionReader(action_pool, health_artifacts=health_artifacts)
                 except (ValueError,*STORE_ERRORS):
                     logger.error("action_reader_configuration_invalid")
+            if dynamic_slo_runtime is not None:
+                await dynamic_slo_runtime.start()
             yield
         finally:
             try:
-                if action_pool is not None:
-                    await action_pool.close()
+                if dynamic_slo_runtime is not None:
+                    await dynamic_slo_runtime.stop()
             finally:
                 try:
-                    if pool is not None:
-                        await pool.close()
+                    if action_pool is not None:
+                        await action_pool.close()
                 finally:
-                    if bedrock_runtime is not None:
-                        await bedrock_runtime.close()
-                    if llm_runtime is not None:
-                        await llm_runtime.close()
+                    try:
+                        if pool is not None:
+                            await pool.close()
+                    finally:
+                        if bedrock_runtime is not None:
+                            await bedrock_runtime.close()
+                        if llm_runtime is not None:
+                            await llm_runtime.close()
+                        if owned_admin_provider is not None:
+                            await owned_admin_provider.aclose()
 
     app = FastAPI(title="SentinelOps API",version="0.2.1",lifespan=lifespan,
                   description="Incident persistence with revision headers. Real inference is unavailable until a model is activated; local demo mode is explicit.")
     app.state.incident_repository = repository
     app.state.action_reader = action_reader
     app.add_middleware(RequestSafetyMiddleware)
+    admin_ui_dist = settings.admin_ui_dist if settings.admin_enabled else None
+    ui_router, serve_ui_index = build_ui_router(admin_ui_dist)
     app.include_router(ui_router)
 
     @app.middleware('http')
@@ -185,18 +227,32 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     async def oauth_callback():
         # The browser consumes and immediately removes the authorization code;
         # the backend never exchanges, logs or persists browser tokens.
-        return await ui_index()
+        return serve_ui_index()
 
     @app.get('/ui/auth-config', include_in_schema=False)
     async def ui_auth_config():
         oidc = settings.oidc
         if oidc and oidc.login_domain:
-            return {'mode': 'oidc', 'issuer': oidc.issuer, 'client_id': oidc.audience,
+            scopes = ['openid', oidc.operator_scope, oidc.approval_scope]
+            payload = {'mode': 'oidc', 'issuer': oidc.issuer, 'client_id': oidc.audience,
                     'domain': oidc.login_domain, 'jwks_url': oidc.jwks_url,
-                    'scopes': ['openid', oidc.operator_scope, oidc.approval_scope],
+                    'scopes': scopes,
                     'read_scope': oidc.operator_scope, 'approval_scope': oidc.approval_scope,
                     'callback_path': '/ui/callback'}
-        return {'mode': 'manual' if settings.environment in LOCAL_ENVIRONMENTS and oidc is None else 'unavailable'}
+            if settings.admin_enabled:
+                scopes.append(oidc.admin_scope)
+                payload['admin_scope'] = oidc.admin_scope
+            if dynamic_slo_runtime is not None:
+                payload['external_incidents_enabled'] = True
+            return payload
+        if settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
+            payload = {'mode': 'manual'}
+            if settings.admin_enabled and settings.admin_token:
+                payload['admin_scope'] = 'sentinelops/admin.write'
+            if dynamic_slo_runtime is not None:
+                payload['external_incidents_enabled'] = True
+            return payload
+        return {'mode': 'unavailable'}
 
     @app.exception_handler(ApiError)
     async def api_error(request,exc):
@@ -225,7 +281,12 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             except TokenRejected:
                 raise ApiError(401,"unauthorized","A valid bearer token is required") from None
             except ScopeMissing:
-                code = 'approval_scope_required' if settings.oidc and required_scope == settings.oidc.approval_scope else 'insufficient_scope'
+                if settings.oidc and required_scope == settings.oidc.approval_scope:
+                    code = 'approval_scope_required'
+                elif settings.oidc and required_scope == settings.oidc.admin_scope:
+                    code = 'admin_scope_required'
+                else:
+                    code = 'insufficient_scope'
                 raise ApiError(403,code,"The token does not carry the required SentinelOps scope") from None
             except VerifierUnavailable:
                 raise ApiError(503,"authentication_unavailable","The identity provider keys are unavailable") from None
@@ -263,6 +324,24 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         if verifier is None:
             return await authorize_operator(request)
         return await authenticate(request, required_scope=settings.oidc.approval_scope)
+
+    async def authorize_admin(request: Request) -> str:
+        if verifier is not None:
+            return await authenticate(request, required_scope=settings.oidc.admin_scope)
+        if settings.environment not in LOCAL_ENVIRONMENTS:
+            raise ApiError(503,"authentication_adapter_unavailable","Production identity adapter is not configured")
+        if not settings.admin_token:
+            raise ApiError(503,"authentication_unavailable","Admin API authentication is not configured")
+        scheme,_,token = request.headers.get("authorization","").partition(" ")
+        if scheme.lower()!="bearer":
+            raise ApiError(401,"unauthorized","A valid bearer token is required")
+        presented = token.encode()
+        if secrets.compare_digest(presented,settings.admin_token.encode()):
+            return "local-admin:" + stable_id(settings.admin_token)[:24]
+        if ((settings.api_token and secrets.compare_digest(presented,settings.api_token.encode()))
+                or (settings.operator_token and secrets.compare_digest(presented,settings.operator_token.encode()))):
+            raise ApiError(403,"admin_scope_required","An admin credential is required")
+        raise ApiError(401,"unauthorized","A valid bearer token is required")
 
     async def require_repository(request: Request):
         repo = request.app.state.incident_repository
@@ -543,4 +622,13 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
 
     install_proposal_routes(app, settings, authorize_operator=authorize_operator,
                            authorize_decider=authorize_approver, require_repository=require_repository, call=call)
+    app.state.admin_registry = resolved_admin_registry
+    app.state.admin_provider = resolved_admin_provider
+    app.state.dynamic_slo_runtime = dynamic_slo_runtime
+    install_admin_routes(app, settings, authorize_admin=authorize_admin,
+                         registry=resolved_admin_registry, provider=resolved_admin_provider)
+    if dynamic_slo_runtime is not None:
+        from sentinelops.admin.runtime import install_operations_routes
+
+        install_operations_routes(app, runtime=dynamic_slo_runtime, authorize_operator=authorize_operator)
     return app

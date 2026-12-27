@@ -104,6 +104,56 @@ def test_hosted_login_configuration_rejects_unsafe_or_mismatched_binding(change)
     with pytest.raises(ValueError): OidcConfig(**{**base,**change})
 
 
+@pytest.mark.parametrize('issuer', [
+    'https://idp.example;script-src-elem/pool',
+    'https://idp.example,evil.example/pool',
+    "https://idp.example'unsafe-inline'/pool",
+    'https://idp.example"x/pool',
+    'https://idp.example\\evil/pool',
+    'https://idp.example:99999/pool',
+    'https://idp.example:0/pool',
+    'https://idp.example:0443/pool',
+    'https://idp.example:/pool',
+    'https://idp.example\r\n/pool',
+    'https://idp.example /pool',
+    'https://user:@idp.example/pool',
+    'https://@idp.example/pool',
+    'https://..idp.example/pool',
+    'https://idp.example./pool',
+    'https://-idp.example/pool',
+])
+def test_hosted_login_rejects_invalid_issuer_origin_before_csp(issuer):
+    with pytest.raises(ValueError):
+        OidcConfig(
+            issuer=issuer,
+            audience=AUDIENCE,
+            jwks_url=issuer.rstrip('/') + '/.well-known/jwks.json',
+            audience_claim='client_id',
+            login_domain='https://login.example',
+        )
+
+
+@pytest.mark.parametrize(('issuer', 'expected_origin'), [
+    ('https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_AbCdEf123',
+     'https://cognito-idp.ap-southeast-1.amazonaws.com'),
+    ('https://IDP.Example/pool', 'https://IDP.Example'),
+    ('https://idp.example:8443/pool', 'https://idp.example:8443'),
+])
+def test_hosted_login_accepts_valid_cognito_and_origin_issuers_in_csp(issuer, expected_origin):
+    config = OidcConfig(
+        issuer=issuer,
+        audience=AUDIENCE,
+        jwks_url=issuer.rstrip('/') + '/.well-known/jwks.json',
+        audience_claim='client_id',
+        login_domain='https://login.example',
+    )
+    with TestClient(create_app(Settings(environment='aws-dev', oidc=config))) as api:
+        page = api.get('/ui/callback')
+        assert page.status_code == 200
+        policy = page.headers['content-security-policy']
+        assert f"connect-src 'self' https://login.example {expected_origin};" in policy
+
+
 @pytest.mark.parametrize('case', ['expired', 'issuer', 'audience', 'foreign-key', 'unknown-kid', 'hs256',
                                   'none', 'id-token', 'no-sub', 'bad-sub', 'garbage', 'alg-mismatch'])
 def test_invalid_tokens_are_rejected(case):

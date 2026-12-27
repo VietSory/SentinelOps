@@ -685,10 +685,20 @@ jobs:
       - run: pip install -e '.[dev,ui-test]'
       - run: npm ci --prefix web
       - run: npm run build --prefix web
+        env:
+          VITE_BASE_PATH: /ui/
       - run: node --test web/tests/*.test.mjs
       - run: node --test tests/ui/*.test.mjs
-      - run: pytest -q tests/test_operator_ui.py tests/test_api.py tests/test_incident_api_contracts.py
+      - name: Verify API, Admin UI routes and built web/dist
+        run: |
+          test -f web/dist/index.html || { echo 'web/dist/index.html is missing after build' >&2; exit 1; }
+          pytest -q tests/test_operator_ui.py tests/test_api.py tests/test_incident_api_contracts.py tests/test_admin_ui_routes.py
       - run: python -m playwright install --with-deps chromium
+      - name: Verify Admin and Operations in Chromium
+        run: |
+          python web/scripts/check-admin-local.py --dist web/dist
+          python web/scripts/check-admin-ui.py --dist web/dist --out artifacts/ui-browser/admin
+          python web/scripts/check-live-ui.py --output-dir artifacts/ui-browser/operations
       - name: Verify operator UI in a real browser using explicit software fixtures
         run: |
           python - <<'PY'
@@ -709,7 +719,7 @@ jobs:
                           time.sleep(.25)
                       else: raise RuntimeError('UI test server did not start')
                   subprocess.run([sys.executable,'-m','scripts.check_operator_ui','--fixtures',
-                      '--output','artifacts/ui-browser'],check=True)
+                      '--output','artifacts/ui-browser/operator'],check=True)
               finally:
                   server.terminate()
                   server.wait(timeout=10)

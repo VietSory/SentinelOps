@@ -22,9 +22,11 @@ import jwt
 ALGORITHMS = ("RS256", "ES256")
 JWKS_MAX_BYTES = 64 * 1024
 REFRESH_INTERVAL_SECONDS = 30
+HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*")
 SUBJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@|+-]{0,199}")
 PRODUCER, OPERATOR = "producer", "operator"
 APPROVER = "approver"
+ADMIN = "admin"
 
 
 class TokenRejected(Exception):
@@ -57,6 +59,7 @@ class OidcConfig:
     jwks_ttl_seconds: int = 300
     approval_scope: str = "sentinelops/remediation.approve"
     login_domain: str | None = None
+    admin_scope: str = "sentinelops/admin.write"
 
     def __post_init__(self):
         _https(self.issuer, "OIDC issuer")
@@ -66,19 +69,30 @@ class OidcConfig:
         # Cognito access tokens carry the app client in client_id instead of aud.
         if self.audience_claim not in ("aud", "client_id"):
             raise ValueError("OIDC audience claim must be aud or client_id")
-        scopes = (self.producer_scope, self.operator_scope, self.approval_scope)
-        if any(not isinstance(s, str) or not s or any(c.isspace() for c in s) for s in scopes) or len(set(scopes)) != 3:
-            raise ValueError("OIDC producer, operator and approval scopes must be distinct single tokens")
+        scopes = (self.producer_scope, self.operator_scope, self.approval_scope, self.admin_scope)
+        if any(not isinstance(s, str) or not s or any(c.isspace() for c in s) for s in scopes) or len(set(scopes)) != 4:
+            raise ValueError("OIDC producer, operator, approval and admin scopes must be distinct single tokens")
         if self.login_domain is not None:
             if not isinstance(self.login_domain, str):
                 raise ValueError('Cognito login domain must be an HTTPS origin')
             parts = urlsplit(self.login_domain)
+            issuer_parts = urlsplit(self.issuer)
+            try:
+                issuer_port = issuer_parts.port
+            except ValueError:
+                raise ValueError('OIDC issuer must have a valid HTTPS origin') from None
+            issuer_host = issuer_parts.hostname or ''
+            expected_netloc = f'{issuer_host}:{issuer_port}' if issuer_port is not None else issuer_host
             if (parts.scheme != 'https' or not parts.hostname or parts.username is not None
                 or parts.password is not None or parts.path or parts.query or parts.fragment
                 or parts.port is not None or not re.fullmatch(r'[A-Za-z0-9.-]+', parts.hostname)
                 or self.login_domain != 'https://' + parts.hostname
-                or any(c.isspace() for c in self.issuer)
-                or urlsplit(self.issuer).query or urlsplit(self.issuer).fragment
+                or issuer_parts.username is not None or issuer_parts.password is not None
+                or (issuer_port is not None and not 1 <= issuer_port <= 65535)
+                or not HOSTNAME.fullmatch(issuer_host)
+                or issuer_parts.netloc.lower() != expected_netloc
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in self.issuer)
+                or issuer_parts.query or issuer_parts.fragment
                 or self.jwks_url != self.issuer.rstrip('/') + '/.well-known/jwks.json'
                 or self.audience_claim != 'client_id'
                 or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', self.audience)):
@@ -198,7 +212,8 @@ class OidcVerifier:
         else:
             raise TokenRejected("token scope claim has an invalid shape")
         if required_scope is not None:
-            roles = {config.producer_scope: PRODUCER, config.operator_scope: OPERATOR, config.approval_scope: APPROVER}
+            roles = {config.producer_scope: PRODUCER, config.operator_scope: OPERATOR,
+                     config.approval_scope: APPROVER, config.admin_scope: ADMIN}
             if required_scope not in roles:
                 raise ValueError('unsupported server-required scope')
             if required_scope not in scopes or (required_scope == config.approval_scope and config.operator_scope not in scopes):
