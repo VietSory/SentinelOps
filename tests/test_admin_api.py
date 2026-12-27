@@ -491,9 +491,9 @@ def test_real_prometheus_provider_wiring_lifecycle_and_validation(tmp_path):
             at = float(params.get("time", [str(time.time())])[0])
             now_ts = datetime.now(timezone.utc).timestamp()
             result = []
-            if "max by (service, method, route)" in expr:
+            if "max by (job, service, method, route)" in expr:
                 result = [{
-                    "metric": {"service": "orders-api", "method": "GET", "route": "/v1/orders"},
+                    "metric": {"job": "orders-api", "service": "orders-api", "method": "GET", "route": "/v1/orders"},
                     "value": [at, str(now_ts - 5)],
                 }]
             elif expr.startswith("max(timestamp("):
