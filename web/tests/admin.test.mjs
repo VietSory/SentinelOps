@@ -20,6 +20,9 @@ test.after(() => server.close());
 
 const {
   validateServiceDraft,
+  validateEndpointDraft,
+  CORE_SERVICES,
+  EXCLUDED_ROUTES,
   buildServicePayload,
   isValidService,
   isValidVerifyResponse,
@@ -430,8 +433,56 @@ test('late history response from previous service cannot overwrite current servi
   await pA;
 
   assert.equal(errorState, null);
+  assert.equal(
+    historyState.map((entry) => entry.config.name).join(','),
+    'service-b',
+  );
+});
+
+test('#0113 enforces lowercase slug 1..63, excludes 3 core services, and rejects probe/internal/invalid routes', () => {
+  const existing = new Set();
+
+  // Bad slugs: uppercase, dot, underscore, trailing/double hyphen, leading digit, >63 chars
+  for (const badName of ['PaymentAPI', 'billing.api', 'billing_api', 'billing-', 'billing--api', '1service', 'a'.repeat(64)]) {
+    const errsVi = validateEndpointDraft({ name: badName, method: 'GET', route: '/v1/items' }, { isEditing: false, existingNames: existing, isEn: false });
+    const errsEn = validateEndpointDraft({ name: badName, method: 'GET', route: '/v1/items' }, { isEditing: false, existingNames: existing, isEn: true });
+    assert.ok(errsVi.name, `expected VI error for ${badName}`);
+    assert.ok(errsEn.name, `expected EN error for ${badName}`);
+  }
+
+  // Valid boundary slugs: 1 char and 63 chars
+  assert.deepEqual(validateEndpointDraft({ name: 'a', method: 'GET', route: '/v1/items' }, { isEditing: false, existingNames: existing, isEn: true }), {});
+  assert.deepEqual(validateEndpointDraft({ name: 'a'.repeat(63), method: 'GET', route: '/v1/items' }, { isEditing: false, existingNames: existing, isEn: true }), {});
+
+  // Core 3 services rejected in both create and edit
+  assert.equal(CORE_SERVICES.size, 3);
+  for (const core of CORE_SERVICES) {
+    assert.ok(validateEndpointDraft({ name: core, method: 'POST', route: '/v1/custom' }, { isEditing: false, existingNames: existing, isEn: true }).name);
+    assert.ok(validateEndpointDraft({ name: core, method: 'POST', route: '/v1/custom' }, { isEditing: true, existingNames: existing, isEn: false }).name);
+  }
+
+  // Probe, internal, invalid chars, query, fragment, //, .., >256 chars rejected
+  for (const badRoute of [
+    ...EXCLUDED_ROUTES,
+    '/internal/debug',
+    '/v1//items',
+    '/v1/../secret',
+    '/v1/items?foo=1',
+    '/v1/items#frag',
+    '/v1/my items',
+    '/' + 'a'.repeat(256),
+  ]) {
+    const errs = validateEndpointDraft({ name: 'billing-api', method: 'GET', route: badRoute }, { isEditing: false, existingNames: existing, isEn: true });
+    assert.ok(errs.route, `expected route error for ${badRoute}`);
+  }
+
+  // Valid route templates including {id} and 256-char boundary
   assert.deepEqual(
-    historyState.map((entry) => entry.config.name),
-    ['service-b'],
+    validateEndpointDraft({ name: 'billing-api', method: 'PATCH', route: '/v1/invoices/{id}' }, { isEditing: false, existingNames: existing, isEn: true }),
+    {},
+  );
+  assert.deepEqual(
+    validateEndpointDraft({ name: 'billing-api', method: 'OPTIONS', route: '/' + 'a'.repeat(255) }, { isEditing: false, existingNames: existing, isEn: true }),
+    {},
   );
 });
