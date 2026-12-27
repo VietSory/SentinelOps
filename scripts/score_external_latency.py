@@ -10,11 +10,45 @@ import os
 from pathlib import Path
 
 from sentinelops.ml.alibaba_training import load_config, load_minutes, service_windows_fast, split_of
+from sentinelops.ml.lane_b_runtime import LaneBDetector
+from sentinelops.ml.local_evaluation import DetectorPersistence
+from sentinelops.ml.model_benchmark_detector import predict_detectors
+from sentinelops.ml.model_benchmark_detector_combo import COMBO_MODEL, combo_score
+from sentinelops.ml.model_benchmark_detector_fit import BUCKET_SECONDS, DetectorMinute, project_detector_run
 from sentinelops.ml.models import load_bundle
 from sentinelops.public_data.alibaba import file_sha256
 
 # ADR-022. Do not accept a different bundle via CLI, API or discovery.
 MANIFEST = "d52df5846ac5027507d96b67c751f02f2c5519e3ea970fbdc3599207d18eb84e"
+
+
+# ADR-023 final handoff. The development pilot is not interchangeable.
+LANE_B_FIT = "113e847de028b371cb47f5470c26a9b3cd9578bfcd396b8ae2d7987a124ab076"
+
+
+def load_lane_b(root):
+    return LaneBDetector.load(root, model_id=COMBO_MODEL, fit_sha256=LANE_B_FIT)
+
+
+def lane_b_scores(detector, service, series):
+    """Use the frozen combo and separately score the standalone ADSketch operating point."""
+    fit = detector.fit
+    history = (DetectorMinute(service, int(t) * BUCKET_SECONDS, float(rt)) for t, rt in series.rt.items())
+    projected = project_detector_run(history, run_id=service, split="inference")
+    protocol = dict(step_seconds=BUCKET_SECONDS, entry_windows=fit.persistence, exit_windows=fit.persistence)
+    state = {key: DetectorPersistence(protocol) for key in ("combo", "adsketch")}
+    by_minute = {}
+    for pred in predict_detectors(fit.model, projected):
+        if pred.model_id in ("adsketch", "median_mad"):
+            by_minute.setdefault(pred.timestamp // BUCKET_SECONDS, {})[pred.model_id] = pred.score
+    for minute, row in by_minute.items():
+        stamp = datetime.fromtimestamp(minute * BUCKET_SECONDS, timezone.utc).isoformat()
+        row["combo"] = combo_score(row["median_mad"], row["adsketch"], detector.operating_point["thresholds"])
+        for name, model in (("combo", COMBO_MODEL), ("adsketch", "adsketch")):
+            flag = None if row[name] is None else row[name] >= fit.calibration[model]["threshold"]
+            row[name + "_flag"] = flag
+            row[name + "_entered"] = state[name].update(stamp, stamp, flag)["entered"]
+    return by_minute
 
 
 def score(bundle, windows):
@@ -35,7 +69,7 @@ def score(bundle, windows):
     ]
 
 
-def replay(bundle, minutes, report):
+def replay(bundle, minutes, report, lane_b=None):
     manifest = bundle[0]
     if file_sha256(report) != manifest["provenance"]["report_sha256"]:
         raise ValueError("Training report does not match the pinned bundle")
@@ -54,6 +88,10 @@ def replay(bundle, minutes, report):
         series = group.set_index("minute")[["http_rt_ms", "http_mcr_sum"]].rename(
             columns={"http_rt_ms": "rt", "http_mcr_sum": "rate"}).sort_index()
         rows = score(bundle, service_windows_fast(series, config))
+        if lane_b:
+            predictions = lane_b_scores(lane_b, service, series)
+            for row in rows:
+                row["lane_b"] = predictions[row["minute"]]
         for row in rows:
             row["mean_ms"] = float(series.at[row["minute"], "rt"])
         runs.append({"service": service, "windows": rows})
@@ -66,7 +104,7 @@ def replay(bundle, minutes, report):
             "selection": "first ten complete services in lexical order", "runs": runs}
 
 
-async def live(bundle, endpoint_id):
+async def live(bundle, endpoint_id, lane_b=None):
     import pandas as pd
     from sentinelops.admin.registry import AdminServiceRegistry
     from sentinelops.admin.telemetry import (PrometheusAdminTelemetry, _latest_completed_bucket,
@@ -109,6 +147,10 @@ async def live(bundle, endpoint_id):
         raise ValueError("Endpoint changed during collection")
     series = pd.DataFrame.from_dict(observations, orient="index", columns=["rt", "rate"]).sort_index()
     rows = score(bundle, service_windows_fast(series, config)[-1:])
+    if lane_b and rows:
+        # A one-shot read cannot prove an alert transition before the available history.
+        prediction = lane_b_scores(lane_b, endpoint_id, series)[rows[0]["minute"]]
+        rows[0]["lane_b"] = {k: v for k, v in prediction.items() if not k.endswith("_entered")}
     if datetime.now(timezone.utc) >= end + timedelta(minutes=1):
         raise ValueError("Forecast anchor expired. Retry on a fresh completed minute.")
     if not rows or rows[0]["minute"] != int(end.timestamp()) // 60:
@@ -122,6 +164,7 @@ async def live(bundle, endpoint_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--lane-b-root", type=Path, help="ADR-023 handoff directory containing fit/b/fit.json")
     modes = parser.add_subparsers(dest="mode", required=True)
     archive = modes.add_parser("replay")
     archive.add_argument("--minutes", type=Path, required=True)
@@ -132,8 +175,15 @@ def main():
     manifest = bundle[0]
     if manifest["provenance"]["config"] != load_config():
         raise ValueError("Feature configuration differs from the trained model")
-    result = (replay(bundle, args.minutes, args.report) if args.mode == "replay"
-              else asyncio.run(live(bundle, args.endpoint_id)))
+    lane_b = load_lane_b(args.lane_b_root) if args.lane_b_root else None
+    result = (replay(bundle, args.minutes, args.report, lane_b) if args.mode == "replay"
+              else asyncio.run(live(bundle, args.endpoint_id, lane_b)))
+    if lane_b:
+        result["lane_b"] = dict(fit_sha256=LANE_B_FIT, model_id=COMBO_MODEL,
+                                component_thresholds=lane_b.operating_point["thresholds"],
+                                combo_threshold=lane_b.operating_point["threshold"],
+                                standalone_adsketch_threshold=lane_b.fit.calibration["adsketch"]["threshold"],
+                                persistence=lane_b.fit.persistence)
     result.update(model_version=manifest["model_version"], manifest_sha256=MANIFEST,
                   if_threshold=manifest["thresholds"]["isolation_forest"],
                   risk_thresholds=manifest["risk_thresholds"], horizon_seconds=300,
