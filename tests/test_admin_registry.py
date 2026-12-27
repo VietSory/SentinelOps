@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
+import threading
 
 import pytest
 
@@ -231,3 +232,33 @@ def test_error_rate_pct_boundaries_are_accepted(tmp_path):
     updated = reg.put_service("orders-service", service_payload(error_rate_pct=100, revision=1), actor="admin-1")
     assert updated["error_rate_pct"] == 100.0
     assert json.loads(json.dumps(updated)) == updated
+
+
+def test_concurrent_wal_initialization_barrier_repeats_cleanly(tmp_path):
+    # Reproduces issue #0111: 6 separate registry instances racing to initialize
+    # a brand-new SQLite database with PRAGMA journal_mode=WAL.
+    for iteration in range(30):
+        db_path = tmp_path / f"race_{iteration}.db"
+        barrier = threading.Barrier(6)
+
+        def create_attempt(idx):
+            reg = AdminServiceRegistry(db_path)
+            barrier.wait(timeout=5.0)
+            try:
+                return reg.put_service(
+                    "orders-service",
+                    service_payload(p95_ms=100 + idx, revision=0),
+                    actor=f"a-{idx}",
+                )
+            except ServiceConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(create_attempt, range(6)))
+
+        winners = [r for r in results if r is not None]
+        assert len(winners) == 1 and winners[0]["revision"] == 1
+        final = AdminServiceRegistry(db_path)
+        assert len(final.history("orders-service")) == 1
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
