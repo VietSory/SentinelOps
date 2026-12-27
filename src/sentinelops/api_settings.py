@@ -3,6 +3,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from sentinelops.admin.telemetry import _validate_endpoint
 from sentinelops.oidc import OidcConfig
 
 LOCAL_ENVIRONMENTS = ("local","test")
@@ -31,6 +32,7 @@ class Settings:
     admin_enabled: bool = False
     admin_database_path: str | None = None
     admin_token: str | None = field(default=None,repr=False)
+    admin_prometheus_url: str | None = None
 
     def __post_init__(self):
         if self.oidc is not None and (self.api_token or self.operator_token or self.admin_token):
@@ -55,6 +57,8 @@ class Settings:
             or "\x00" in self.admin_database_path
         ):
             raise ValueError("SENTINELOPS_ADMIN_DATABASE_PATH must be a local SQLite file path")
+        if self.admin_prometheus_url is not None:
+            _validate_endpoint(self.admin_prometheus_url)
         if self.demo_mode and self.environment not in ("local","test"):
             raise ValueError("demo mode is restricted to local/test environments")
         if bool(self.model_store) != bool(self.model_release_ref):
@@ -113,6 +117,7 @@ class Settings:
                    admin_enabled=os.getenv("SENTINELOPS_ENABLE_ADMIN","false").lower()=="true",
                    admin_database_path=os.getenv("SENTINELOPS_ADMIN_DATABASE_PATH"),
                    admin_token=os.getenv("SENTINELOPS_ADMIN_TOKEN"),
+                   admin_prometheus_url=os.getenv("SENTINELOPS_ADMIN_PROMETHEUS_URL"),
                    oidc=oidc_from_env())
 
 

@@ -31,6 +31,7 @@ from sentinelops.operator_evidence import rca_assessment
 from sentinelops.remediation.proposal_api import install_routes as install_proposal_routes
 from sentinelops.admin.registry import AdminServiceRegistry
 from sentinelops.admin.routes import install_routes as install_admin_routes
+from sentinelops.admin.telemetry import PrometheusAdminTelemetry
 from sentinelops.explanations.service import ExplanationProvider, explain_incident
 from sentinelops.explanations.bedrock import bedrock_runtime_provider
 from sentinelops.explanations.openai_compatible import openai_responses_provider
@@ -119,6 +120,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         registry = ModelRegistry.load(ArtifactStore(settings.model_store), settings.model_release_ref)
     bedrock_runtime = None
     llm_runtime = None
+    owned_admin_provider = None
+    resolved_admin_provider = admin_provider
+    if resolved_admin_provider is None and settings.admin_enabled and settings.admin_prometheus_url:
+        owned_admin_provider = PrometheusAdminTelemetry(settings.admin_prometheus_url)
+        resolved_admin_provider = owned_admin_provider
     if explanation_provider is None:
         if settings.llm_base_url is not None:
             llm_runtime, explanation_provider = openai_responses_provider(
@@ -165,6 +171,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                         await bedrock_runtime.close()
                     if llm_runtime is not None:
                         await llm_runtime.close()
+                    if owned_admin_provider is not None:
+                        await owned_admin_provider.aclose()
 
     app = FastAPI(title="SentinelOps API",version="0.2.1",lifespan=lifespan,
                   description="Incident persistence with revision headers. Real inference is unavailable until a model is activated; local demo mode is explicit.")
@@ -194,11 +202,16 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     async def ui_auth_config():
         oidc = settings.oidc
         if oidc and oidc.login_domain:
-            return {'mode': 'oidc', 'issuer': oidc.issuer, 'client_id': oidc.audience,
+            scopes = ['openid', oidc.operator_scope, oidc.approval_scope]
+            payload = {'mode': 'oidc', 'issuer': oidc.issuer, 'client_id': oidc.audience,
                     'domain': oidc.login_domain, 'jwks_url': oidc.jwks_url,
-                    'scopes': ['openid', oidc.operator_scope, oidc.approval_scope],
+                    'scopes': scopes,
                     'read_scope': oidc.operator_scope, 'approval_scope': oidc.approval_scope,
                     'callback_path': '/ui/callback'}
+            if settings.admin_enabled:
+                scopes.append(oidc.admin_scope)
+                payload['admin_scope'] = oidc.admin_scope
+            return payload
         return {'mode': 'manual' if settings.environment in LOCAL_ENVIRONMENTS and oidc is None else 'unavailable'}
 
     @app.exception_handler(ApiError)
@@ -573,7 +586,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
         resolved_admin_registry = AdminServiceRegistry(settings.admin_database_path)
     app.state.admin_registry = resolved_admin_registry
-    app.state.admin_provider = admin_provider
+    app.state.admin_provider = resolved_admin_provider
     install_admin_routes(app, settings, authorize_admin=authorize_admin,
-                         registry=resolved_admin_registry, provider=admin_provider)
+                         registry=resolved_admin_registry, provider=resolved_admin_provider)
     return app

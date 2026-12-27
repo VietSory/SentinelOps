@@ -1,22 +1,5 @@
-from sentinelops.admin.registry import (
-    AdminServiceRegistry,
-    RegistryIntegrityError,
-    ServiceConflict,
-    ServiceNotFound,
-    ServiceValidationError,
-    validate_endpoint,
-    validate_service_payload,
-)
-from sentinelops.admin.routes import TelemetryProvider, install_routes
+"""Admin service configuration modules.
 
-__all__ = [
-    "AdminServiceRegistry",
-    "RegistryIntegrityError",
-    "ServiceConflict",
-    "ServiceNotFound",
-    "ServiceValidationError",
-    "TelemetryProvider",
-    "install_routes",
-    "validate_endpoint",
-    "validate_service_payload",
-]
+Keep package initialization free of HTTP framework imports so standalone
+modules (such as registry, telemetry, and evaluation) do not pull in FastAPI.
+"""
