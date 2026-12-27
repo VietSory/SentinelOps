@@ -975,7 +975,7 @@ export default function LiveApp() {
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
-    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
+    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents latencySignalsEnabled={authConfig?.latency_signals_enabled===true} investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,
     buildVerificationRecord}}/>;

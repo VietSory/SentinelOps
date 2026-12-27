@@ -65,7 +65,7 @@ from sentinelops.admin.registry import (
     validate_endpoint,
 )
 from sentinelops.telemetry.core import histogram_quantile, timestamp
-from sentinelops.telemetry.prometheus import DURATION, REQUESTS
+from sentinelops.telemetry.prometheus import DURATION, DURATION_COUNT, DURATION_SUM, REQUESTS
 
 REQUEST_METRIC = "sentinelops_http_requests"
 DURATION_METRIC = "sentinelops_http_request_duration_ms"
@@ -372,6 +372,60 @@ class PrometheusAdminTelemetry:
         except (httpx.HTTPError, TimeoutError, ValueError, RecursionError) as exc:
             raise TelemetrySourceError(f"Prometheus query failed: {type(exc).__name__}") from exc
         return _parse_vector(body, max_timestamp=eval_time)
+
+    async def _minute_range(self, expression: str, start: int, end: int) -> dict[int, float]:
+        """One bounded scalar series at UTC minute ends, with no interpolation across missing points."""
+        try:
+            async with self._slots, asyncio.timeout(self._timeout):
+                async with self._client.stream(
+                    "GET", f"{self.endpoint}/api/v1/query_range",
+                    params={"query": expression, "start": start, "end": end, "step": 60},
+                    headers={"Accept-Encoding": "identity"},
+                ) as response:
+                    body = json.loads(await bounded_body(response, 64 * 1024))
+            data = body["data"]
+            series = data["result"]
+            if (body["status"] != "success" or body.get("warnings") or data["resultType"] != "matrix"
+                    or not isinstance(series, list) or len(series) > 1):
+                raise ValueError
+            if not series:
+                return {}
+            values = series[0]["values"]
+            if series[0]["metric"] != {} or not isinstance(values, list) or len(values) > 65:
+                raise ValueError
+            points = {}
+            for ts, raw in values:
+                value = float(raw)
+                if (not start <= ts <= end or ts % 60 or ts in points or not math.isfinite(value) or value < 0):
+                    raise ValueError
+                points[ts] = value
+            return points
+        except (httpx.HTTPError, TimeoutError, TypeError, KeyError, ValueError, OverflowError, RecursionError) as exc:
+            raise TelemetrySourceError("Invalid Prometheus minute range") from exc
+
+    async def latency_history(self, name, method, route, *, effective_at, end):
+        _validate_endpoint_labels(name, method, route)
+        last = int(end.timestamp())
+        first = max(last - 64 * 60, math.ceil(effective_at.timestamp() / 60) * 60 + 60)
+        if first > last:
+            return {}
+        selector = self._endpoint_selector(name, method, route)
+        queries = self._bucket_queries(name, method, route)
+        coverage = ("up", "scrapes", "series_scrapes", "hist_scrapes")
+        expressions = [queries[key] for key in (*coverage, "requests")]
+        expressions.extend(f"sum(increase({metric}{{{selector}}}[60s]))" for metric in (DURATION_SUM, DURATION_COUNT))
+        *health, counts, totals, histogram = await asyncio.gather(
+            *(self._minute_range(q, first, last) for q in expressions))
+        observations = {}
+        for ts in range(last, first - 1, -60):
+            ratio = _coverage_ratio(expected_scrapes=self.expected_scrapes,
+                                    **{k: values.get(ts) for k, values in zip(coverage, health)})
+            n, duration = counts.get(ts, 0), totals.get(ts, 0)
+            if (ratio < self.minimum_coverage or n < self.minimum_requests or duration <= 0
+                    or not math.isclose(n, histogram.get(ts, 0), abs_tol=1e-6)):
+                break
+            observations[ts // 60] = (duration / n, n)
+        return observations
 
     async def _bucket_query(self, key: str, expression: str, end: datetime):
         # The collector's closed-minute coverage is identical across endpoints.

@@ -1,3 +1,4 @@
+import { LatencySignals } from './LatencySignals';
 import * as React from 'react';
 import { ExternalInvestigation, evidenceKindLabel } from './ExternalInvestigation';
 import {
@@ -23,6 +24,7 @@ export type ExternalRequestFn = (path: string, init?: RequestInit) => Promise<Re
 
 export interface ExternalIncidentsProps {
   investigationsEnabled?: boolean;
+  latencySignalsEnabled?: boolean;
   request: ExternalRequestFn;
 }
 
@@ -113,7 +115,8 @@ export function validateExternalIncidentsPath(path: string, origin: string): str
     rawPathname.length > EXTERNAL_INCIDENTS_DETAIL_PREFIX.length &&
     (/^[^/]+$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)) ||
      /^dslo-[a-f0-9]{16}\/investigation$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)));
-  if (!isList && !isDetail) {
+  const isSignal = /^\/v1\/operations\/latency-signals(?:\/ep-[a-f0-9]{32})?$/.test(path);
+  if (!isList && !isDetail && !isSignal) {
     throw new Error('External incidents requests may only target /v1/operations/external-incidents');
   }
   if (
@@ -129,7 +132,7 @@ export function validateExternalIncidentsPath(path: string, origin: string): str
     parsed.origin !== origin ||
     parsed.username ||
     parsed.password ||
-    (parsed.pathname !== EXTERNAL_INCIDENTS_PATHS.list &&
+    (!isSignal && parsed.pathname !== EXTERNAL_INCIDENTS_PATHS.list &&
       !parsed.pathname.startsWith(EXTERNAL_INCIDENTS_DETAIL_PREFIX))
   ) {
     throw new Error('External incidents requests may only target same-origin Operations endpoints');
@@ -481,7 +484,7 @@ function EvidencePayloadSummary({
   );
 }
 
-export default function ExternalIncidents({ request, investigationsEnabled }: ExternalIncidentsProps) {
+export default function ExternalIncidents({ request, investigationsEnabled, latencySignalsEnabled }: ExternalIncidentsProps) {
   const { locale, isEn } = useLocale();
   const [panelOpen, setPanelOpen] = React.useState(true);
   const [items, setItems] = React.useState<ExternalIncidentSummary[]>([]);
@@ -687,6 +690,7 @@ export default function ExternalIncidents({ request, investigationsEnabled }: Ex
 
       {panelOpen && (
         <CardContent className="pt-4 space-y-4">
+          {latencySignalsEnabled && <LatencySignals request={request}/>}
           {error && (
             <div
               role="alert"

@@ -1,6 +1,6 @@
 # Chấm điểm độ trễ bằng model đã huấn luyện
 
-Công cụ dòng lệnh chạy riêng với Python 3.12 và các phụ thuộc ML đã khóa. Kết quả chỉ dùng để đối chiếu. Không kích hoạt release, tạo sự cố hay tự khắc phục.
+Operations và công cụ dòng lệnh dùng chung đường suy luận trên Python 3.12 với các phụ thuộc ML đã khóa. Kết quả chỉ dùng để đối chiếu. Không kích hoạt release, tạo sự cố hay tự khắc phục.
 
 Bản de38fc6b dùng Isolation Forest cho bất thường và XGBoost cho nguy cơ vượt mức trung bình 750 ms trong 300 giây. Đây là ngưỡng của model, khác p95 tùy chỉnh của endpoint. Không lấy p95 thay trung bình. ADR-022 giữ XGBoost. ADR-023 đổi detector trên demo EKS sang ADSketch + MAD. Khi có `--lane-b-root`, công cụ chấm thêm tổ hợp theo ADR-023 và ADSketch độc lập. Bỏ tùy chọn này để chỉ chạy de38fc6b.
 
@@ -35,4 +35,24 @@ Dùng môi trường Phase 2 đã cấu hình SENTINELOPS_ADMIN_DATABASE_PATH v�
 PYTHONPATH=src:. python -m scripts.score_external_latency --bundle "$BUNDLE" --lane-b-root "$LANE_B_ROOT" live --endpoint-id "$ENDPOINT_ID"
 ```
 
-Cần ít nhất 10 phút liên tiếp sau khi phiên bản cấu hình có hiệu lực. Đọc tối đa 65 phút. Hệ thống đối chiếu số lượt với histogram và dùng tổng thời lượng chia cho số lượt. Nếu nguồn thiếu, phiên bản thay đổi hoặc dự báo hết hạn, lệnh dừng mà không tự chọn dữ liệu thay thế. Điểm trên endpoint ngoài chưa được hiệu chuẩn cho quyết định vận hành.
+Cần ít nhất 10 phút liên tiếp sau khi phiên bản cấu hình có hiệu lực. Đọc tối đa 65 phút. Hệ thống đối chiếu số lượt với histogram và dùng tổng thời lượng chia cho số lượt. Nếu nguồn thiếu hoặc phiên bản thay đổi, lệnh dừng. Khi dự báo hết hạn, hai trường risk_state và xgboost_score trả về null. Điểm trên endpoint ngoài chưa được hiệu chuẩn cho quyết định vận hành.
+
+## Bật trong Operations
+
+Dùng một tiến trình FastAPI với phụ thuộc ML. Hoàn tất cấu hình [Admin Phase 2](ADMIN_PHASE2.md) và build giao diện trước khi khởi động API. Bật cả hai biến trong môi trường máy chủ. Thư mục BUNDLE chứa manifest.json, detector.joblib và risk.json. Thư mục LANE_B_ROOT chứa fit/b/fit.json.
+
+```bash
+export SENTINELOPS_EXTERNAL_ML_BUNDLE="${BUNDLE:?Thiếu thư mục de38fc6b}"
+export SENTINELOPS_EXTERNAL_LANE_B_ROOT="${LANE_B_ROOT:?Thiếu thư mục Lane B v17}"
+python -m uvicorn sentinelops.main:app --host 127.0.0.1 --port 18000
+```
+
+1. Trong Admin, bật endpoint đã gửi dữ liệu về Collector. Mỗi phút cần tối thiểu 30 yêu cầu, đủ 80% lượt scrape và số lượt đo thời lượng khớp bộ đếm yêu cầu. Sử dụng các series có hậu tố `_sum` và `_count` của histogram. Dữ liệu trước khi phiên bản mới có hiệu lực không được sử dụng.
+2. Trong Operations, chọn **Sự cố**, mở **Sự cố dịch vụ ngoài** và chọn endpoint trong **Phát hiện bất thường độ trễ**. Có thể xem khi chưa có sự cố. Mục này cần quyền Operator. Token Admin riêng không đủ quyền. Chỉ máy chủ cấu hình đường dẫn model và nguồn Prometheus.
+3. Đối chiếu điểm ADSketch độc lập và điểm MAD của cấu hình v17 với ngưỡng tương ứng. Nhãn bất thường trong danh sách nguồn dựa trên cờ ADSketch độc lập. Cờ này chỉ phản ánh một cửa sổ. Người trực kiểm tra thêm diễn biến SLO và trace trước khi báo sự cố.
+4. Đọc trạng thái XGBoost cho mức trung bình 750 ms. Hệ thống không chuyển điểm dự báo thành xác suất sự cố. Dự báo chỉ được công bố trong phút tính từ mốc cuối cửa sổ. Với watermark 30 giây, trạng thái hết hạn có thể xuất hiện khoảng 30 giây trước khi có điểm mới.
+5. Nếu thiếu dữ liệu, xem số phút liên tiếp. Nếu không tải được điểm, kiểm tra tình trạng nguồn, quyền, phiên bản thư viện và checksum. Không tự chuyển sang trọng số thử nghiệm hoặc dữ liệu lịch sử.
+
+Server đọc theo từng phút UTC sau watermark, kể cả khi chưa mở giao diện. Các phiên dùng chung kết quả của một phút. Hai API GET `/v1/operations/latency-signals` và `/v1/operations/latency-signals/{endpoint_id}` trả danh sách endpoint đang bật và kết quả mới nhất. Tắt endpoint hoặc đổi phiên bản làm mất hiệu lực điểm cũ. Dữ liệu điểm chỉ lưu trong bộ nhớ của tiến trình. Khi khởi động lại, hệ thống đọc lại lịch sử từ Prometheus.
+
+Để quay lại chế độ SLO và trace, bỏ hai biến rồi khởi động lại API. Không cần sửa dữ liệu Admin, model hoặc cấu hình của ba dịch vụ lõi.

@@ -328,3 +328,15 @@ test('offline handoff shows measured impact before spans and distinguishes recov
   assert.match(en,/Exported/);
   assert.doesNotMatch(en,/Natural recovery/);
 });
+
+test('operator tokens only reach exact latency list or endpoint paths', () => {
+  const root = '/v1/operations/latency-signals';
+  const path = root + '/ep-' + 'a'.repeat(32);
+  const origin = 'https://example.test';
+  assert.equal(validateExternalIncidentsPath(root, origin), root);
+  assert.equal(validateExternalIncidentsPath(path, origin), path);
+  for (const invalid of [root + '/', root + '/other', path + '/history', path + '?url=x',
+    path + '#x', path + '%2f', 'https://elsewhere.example' + path, path + '/..']) {
+    assert.throws(() => validateExternalIncidentsPath(invalid, origin));
+  }
+});

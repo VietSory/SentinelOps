@@ -5,7 +5,7 @@ import math
 from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts.score_external_latency import MANIFEST, load_lane_b
+from sentinelops.admin.latency_model import MANIFEST, load_lane_b
 from sentinelops.ml.lane_b_runtime import LaneBDetector
 from sentinelops.ml.alibaba_live import relative_feature_values
 from sentinelops.ml.alibaba_training import load_config, load_minutes, split_of

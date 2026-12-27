@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextlib import asynccontextmanager
 from datetime import datetime,timezone
@@ -150,6 +151,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             provider=resolved_admin_provider,
             close_provider=False,
         )
+    signals_enabled = bool(
+        dynamic_slo_runtime and getattr(resolved_admin_registry, "endpoints_enabled", False)
+        and settings.external_ml_bundle and settings.external_lane_b_root
+        and callable(getattr(resolved_admin_provider, "latency_history", None))
+    )
     if explanation_provider is None:
         if settings.llm_base_url is not None:
             llm_runtime, explanation_provider = openai_responses_provider(
@@ -159,8 +165,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             bedrock_runtime, explanation_provider = bedrock_runtime_provider(
                 region=settings.bedrock_region, model_id=settings.bedrock_model_id)
 
+    poll_signals = None
+
     @asynccontextmanager
     async def lifespan(app):
+        signal_task = None
         pool = action_pool = None
         try:
             if repository is not None:
@@ -184,9 +193,14 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                     logger.error("action_reader_configuration_invalid")
             if dynamic_slo_runtime is not None:
                 await dynamic_slo_runtime.start()
+            if poll_signals:
+                signal_task = asyncio.create_task(poll_signals(), name="external-latency-ml")
             yield
         finally:
             try:
+                if signal_task:
+                    signal_task.cancel()
+                    await asyncio.gather(signal_task, return_exceptions=True)
                 if dynamic_slo_runtime is not None:
                     await dynamic_slo_runtime.stop()
             finally:
@@ -251,6 +265,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['endpoints_enabled'] = True
             if dynamic_slo_runtime is not None:
                 payload['external_incidents_enabled'] = True
+            if signals_enabled:
+                payload['latency_signals_enabled'] = True
             return payload
         if settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
             payload = {'mode': 'manual'}
@@ -260,6 +276,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['endpoints_enabled'] = True
             if dynamic_slo_runtime is not None:
                 payload['external_incidents_enabled'] = True
+            if signals_enabled:
+                payload['latency_signals_enabled'] = True
             return payload
         return {'mode': 'unavailable'}
 
@@ -644,4 +662,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
 
         if getattr(resolved_admin_registry, "endpoints_enabled", False):
             install_investigation_route(app, dynamic_slo_runtime, authorize_operator, settings.admin_jaeger_url)
+    if signals_enabled:
+        from sentinelops.admin.latency_routes import install_latency_routes
+
+        poll_signals = install_latency_routes(app, settings, resolved_admin_registry, resolved_admin_provider, authorize_operator)
     return app
