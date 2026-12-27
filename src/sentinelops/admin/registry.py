@@ -14,7 +14,10 @@ from typing import Any
 
 from sentinelops.telemetry.core import BUSINESS_ROUTES, timestamp
 
+CORE_SERVICES = frozenset(BUSINESS_ROUTES)
 HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+EXCLUDED_ROUTES = frozenset({"__unmatched__", "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/internal"})
+EXCLUDED_ROUTE_PREFIXES = ("/internal/",)
 SERVICE_NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 ROUTE_RE = re.compile(r"/[A-Za-z0-9._~/{}:-]*")
 SERVICE_KEYS = frozenset({"name", "method", "route", "p95_ms", "error_rate_pct", "enabled", "revision"})
@@ -45,11 +48,15 @@ def _is_finite_number(value: Any) -> bool:
 def validate_endpoint(name: Any, method: Any, route: Any) -> tuple[str, str, str]:
     if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
         raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")
+    if name in CORE_SERVICES:
+        raise ServiceValidationError("core services cannot be managed via admin")
     if not isinstance(method, str) or method not in HTTP_METHODS:
         raise ServiceValidationError("method must be an uppercase HTTP method")
     if (not isinstance(route, str) or not 1 <= len(route) <= 256
             or not ROUTE_RE.fullmatch(route) or "//" in route or ".." in route.split("/")):
         raise ServiceValidationError("route must be a valid path starting with '/'")
+    if route in EXCLUDED_ROUTES or any(route.startswith(prefix) for prefix in EXCLUDED_ROUTE_PREFIXES):
+        raise ServiceValidationError("probe and internal routes cannot be managed via admin")
     return name, method, route
 
 
@@ -59,8 +66,6 @@ def validate_service_payload(payload: Any, *, expected_name: str | None = None) 
     name, method, route = validate_endpoint(payload["name"], payload["method"], payload["route"])
     if expected_name is not None and name != expected_name:
         raise ServiceValidationError("path and payload service names differ")
-    if name in BUSINESS_ROUTES and (method, route) != BUSINESS_ROUTES[name]:
-        raise ServiceValidationError("core service method and route must match BUSINESS_ROUTES")
     p95_ms = payload["p95_ms"]
     if not _is_finite_number(p95_ms) or p95_ms <= 0:
         raise ServiceValidationError("p95_ms must be a finite number greater than 0")

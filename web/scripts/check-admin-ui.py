@@ -19,7 +19,6 @@ import base64
 import copy
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -294,10 +293,6 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
     if not (dist_dir / "index.html").is_file():
         raise FileNotFoundError(f"Missing dist index.html: {dist_dir / 'index.html'}")
-
-    browsers_dir = Path("/tmp/sentinelops-report-browser.eJsa7n/browsers")
-    if browsers_dir.is_dir() and "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = build_oidc_config()

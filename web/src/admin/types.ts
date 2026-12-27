@@ -79,7 +79,29 @@ export const HTTP_METHODS = [
   'OPTIONS',
 ] as const;
 
-export const SERVICE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+export const SERVICE_NAME_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const SERVICE_NAME_MAX_LENGTH = 63;
+export const ROUTE_MAX_LENGTH = 256;
+export const ROUTE_PATTERN = /^\/[A-Za-z0-9._~:/{}-]*$/;
+
+export const CORE_SERVICES = new Set([
+  'checkout-service',
+  'payment-service',
+  'inventory-service',
+]);
+
+export const EXCLUDED_ROUTES = new Set([
+  '__unmatched__',
+  '/health',
+  '/healthz',
+  '/ready',
+  '/readyz',
+  '/livez',
+  '/metrics',
+  '/internal',
+]);
+
+export const EXCLUDED_ROUTE_PREFIXES = ['/internal/'] as const;
 
 export interface ServiceDraft {
   name: string;
@@ -159,43 +181,97 @@ export function isValidVerifyResponse(raw: unknown): raw is VerifyResponse {
   return validStatus && validLastSeen && validRequests;
 }
 
+export function validateServiceName(
+  rawName: string,
+  options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
+): string | undefined {
+  const { isEditing, existingNames, isEn } = options;
+  const name = rawName.trim();
+  if (!name) {
+    return isEn ? 'Service name is required.' : 'Cần nhập tên service.';
+  }
+  if (name.length > SERVICE_NAME_MAX_LENGTH || !SERVICE_NAME_PATTERN.test(name)) {
+    return isEn
+      ? 'Use lowercase slug (a-z, 0-9, single "-"), 1–63 chars.'
+      : 'Chỉ dùng slug chữ thường (a-z, 0-9, dấu "-" đơn), dài 1–63 ký tự.';
+  }
+  if (CORE_SERVICES.has(name)) {
+    return isEn
+      ? `"${name}" is a reserved core service and cannot be registered here.`
+      : `"${name}" là service cốt lõi mặc định, không thể đăng ký tại đây.`;
+  }
+  if (!isEditing && existingNames.has(name)) {
+    return isEn
+      ? `Service "${name}" already exists.`
+      : `Service "${name}" đã tồn tại.`;
+  }
+  return undefined;
+}
+
+export function validateEndpointMethod(rawMethod: string, isEn: boolean): string | undefined {
+  const method = rawMethod.trim().toUpperCase();
+  if (!method || !(HTTP_METHODS as readonly string[]).includes(method)) {
+    return isEn ? 'Select a valid HTTP method.' : 'Chọn phương thức HTTP hợp lệ.';
+  }
+  return undefined;
+}
+
+export function validateEndpointRoute(rawRoute: string, isEn: boolean): string | undefined {
+  const route = rawRoute.trim();
+  if (!route) {
+    return isEn ? 'Endpoint route is required.' : 'Cần nhập đường dẫn route.';
+  }
+  if (route.length > ROUTE_MAX_LENGTH) {
+    return isEn
+      ? `Route must be at most ${ROUTE_MAX_LENGTH} characters.`
+      : `Route tối đa ${ROUTE_MAX_LENGTH} ký tự.`;
+  }
+  if (
+    EXCLUDED_ROUTES.has(route) ||
+    EXCLUDED_ROUTE_PREFIXES.some((prefix) => route.startsWith(prefix))
+  ) {
+    return isEn
+      ? 'Probe and internal routes cannot be registered.'
+      : 'Không thể đăng ký route kiểm tra (probe) hoặc nội bộ (/internal).';
+  }
+  if (!route.startsWith('/')) {
+    return isEn ? 'Route must start with "/".' : 'Route phải bắt đầu bằng "/".';
+  }
+  if (route.includes('//') || route.split('/').includes('..')) {
+    return isEn
+      ? 'Route must not contain "//" or ".." segments.'
+      : 'Route không được chứa "//" hoặc đoạn "..".';
+  }
+  if (!ROUTE_PATTERN.test(route)) {
+    return isEn
+      ? 'Route contains invalid characters (no spaces, query strings, or fragments).'
+      : 'Route chứa ký tự không hợp lệ (không dấu cách, query string hoặc fragment).';
+  }
+  return undefined;
+}
+
+export function validateEndpointDraft(
+  draft: Pick<ServiceDraft, 'name' | 'method' | 'route'>,
+  options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
+): Pick<ServiceFieldErrors, 'name' | 'method' | 'route'> {
+  const errors: Pick<ServiceFieldErrors, 'name' | 'method' | 'route'> = {};
+  const nameErr = validateServiceName(draft.name, options);
+  const methodErr = validateEndpointMethod(draft.method, options.isEn);
+  const routeErr = validateEndpointRoute(draft.route, options.isEn);
+  if (nameErr) errors.name = nameErr;
+  if (methodErr) errors.method = methodErr;
+  if (routeErr) errors.route = routeErr;
+  return errors;
+}
+
 export function validateServiceDraft(
   draft: ServiceDraft,
   options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
 ): ServiceFieldErrors {
-  const { isEditing, existingNames, isEn } = options;
-  const errors: ServiceFieldErrors = {};
-  const name = draft.name.trim();
-  const method = draft.method.trim().toUpperCase();
-  const route = draft.route.trim();
+  const { isEn } = options;
+  const errors: ServiceFieldErrors = validateEndpointDraft(draft, options);
   const p95 = Number(draft.p95_ms);
   const errorRate = Number(draft.error_rate_pct);
-
-  if (!isEditing) {
-    if (!name) {
-      errors.name = isEn ? 'Service name is required.' : 'Cần nhập tên service.';
-    } else if (!SERVICE_NAME_PATTERN.test(name)) {
-      errors.name = isEn
-        ? 'Use letters, digits, ".", "_" or "-" (start with letter/digit).'
-        : 'Chỉ dùng chữ, số, ".", "_" hoặc "-" (bắt đầu bằng chữ/số).';
-    } else if (existingNames.has(name)) {
-      errors.name = isEn
-        ? `Service "${name}" already exists.`
-        : `Service "${name}" đã tồn tại.`;
-    }
-  }
-
-  if (!method || !(HTTP_METHODS as readonly string[]).includes(method)) {
-    errors.method = isEn ? 'Select a valid HTTP method.' : 'Chọn phương thức HTTP hợp lệ.';
-  }
-
-  if (!route) {
-    errors.route = isEn ? 'Endpoint route is required.' : 'Cần nhập đường dẫn route.';
-  } else if (!route.startsWith('/')) {
-    errors.route = isEn ? 'Route must start with "/".' : 'Route phải bắt đầu bằng "/".';
-  } else if (/\s/.test(route)) {
-    errors.route = isEn ? 'Route must not contain spaces.' : 'Route không được chứa khoảng trắng.';
-  }
 
   if (draft.p95_ms.trim() === '' || !Number.isFinite(p95) || p95 <= 0) {
     errors.p95_ms = isEn

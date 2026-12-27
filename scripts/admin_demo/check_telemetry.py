@@ -58,11 +58,16 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _resolve_binary(value: str | None, fallback: str, name: str) -> Path:
-    for candidate in (value, fallback, shutil.which(name)):
-        if candidate and Path(candidate).is_file():
-            return Path(candidate)
-    raise SystemExit(f"missing {name} binary; pass --{name} PATH")
+def _resolve_binary(value: str | None, name: str) -> Path:
+    if value:
+        path = Path(value)
+        if path.is_file():
+            return path
+        raise SystemExit(f"{name} binary not found at --{name} {value}")
+    found = shutil.which(name)
+    if found:
+        return Path(found)
+    raise SystemExit(f"missing {name} binary; pass --{name} PATH or add {name} to PATH")
 
 
 def _wait_http(url: str, timeout_s: float = 15.0) -> None:
@@ -318,11 +323,11 @@ scrape_configs:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify admin telemetry against real OTel Collector + Prometheus")
-    parser.add_argument("--otelcol", help="Path to otelcol binary")
-    parser.add_argument("--prometheus", help="Path to prometheus binary")
+    parser.add_argument("--otelcol", help="Path to otelcol binary (defaults to PATH)")
+    parser.add_argument("--prometheus", help="Path to prometheus binary (defaults to PATH)")
     args = parser.parse_args()
-    otelcol_bin = _resolve_binary(args.otelcol, "/tmp/p1-obs/otelcol", "otelcol")
-    prometheus_bin = _resolve_binary(args.prometheus, "/tmp/p1-obs/prometheus", "prometheus")
+    otelcol_bin = _resolve_binary(args.otelcol, "otelcol")
+    prometheus_bin = _resolve_binary(args.prometheus, "prometheus")
     summary = asyncio.run(_run_check(otelcol_bin, prometheus_bin))
     print(json.dumps(summary, indent=2))
 
