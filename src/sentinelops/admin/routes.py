@@ -161,6 +161,8 @@ def install_routes(
         telemetry = require_provider()
         try:
             result = await telemetry.verify(name, method, route)
+        except ValueError as exc:
+            raise ApiError(422, "invalid_verify_request", str(exc)[:300]) from None
         except Exception:
             raise ApiError(503, "telemetry_provider_unavailable", "Telemetry verification failed") from None
         try:

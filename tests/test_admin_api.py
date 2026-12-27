@@ -337,3 +337,174 @@ def test_admin_discovery_and_verify_provider_missing_stub_and_errors(tmp_path):
     with TestClient(create_app(settings, admin_provider=bad)) as api:
         assert api.get("/v1/admin/discovery", headers=bearer(ADMIN)).json()["code"] == "invalid_telemetry_response"
         assert api.post("/v1/admin/verify", headers=bearer(ADMIN), json={"name": "orders-service", "method": "POST", "route": "/v1/orders"}).json()["code"] == "invalid_telemetry_response"
+
+
+def test_admin_package_init_does_not_import_fastapi():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "import sentinelops.admin; "
+        "import sentinelops.admin.registry; "
+        "import sentinelops.admin.telemetry; "
+        "assert 'fastapi' not in sys.modules and 'starlette' not in sys.modules, "
+        "[m for m in ('fastapi', 'starlette') if m in sys.modules]"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_ui_auth_config_includes_admin_scope_only_when_admin_enabled():
+    oidc = OidcConfig(
+        ISSUER,
+        AUDIENCE,
+        ISSUER + "/.well-known/jwks.json",
+        audience_claim="client_id",
+        login_domain="https://login.example",
+    )
+    with TestClient(create_app(Settings(environment="aws-dev", oidc=oidc, admin_enabled=False))) as api:
+        cfg = api.get("/ui/auth-config").json()
+        assert "admin_scope" not in cfg
+        assert oidc.admin_scope not in cfg["scopes"]
+
+    with TestClient(create_app(Settings(environment="aws-dev", oidc=oidc, admin_enabled=True))) as api:
+        cfg = api.get("/ui/auth-config").json()
+        assert cfg["admin_scope"] == oidc.admin_scope
+        assert cfg["scopes"] == ["openid", oidc.operator_scope, oidc.approval_scope, oidc.admin_scope]
+        assert cfg["read_scope"] == oidc.operator_scope
+        assert cfg["approval_scope"] == oidc.approval_scope
+        assert cfg["callback_path"] == "/ui/callback"
+
+
+def test_admin_prometheus_url_settings_validation(monkeypatch):
+    for bad in (
+        "",
+        "ftp://127.0.0.1:9090",
+        "http://user:pass@127.0.0.1:9090",
+        "http://127.0.0.1:9090?foo=bar",
+        "http://127.0.0.1:9090#frag",
+        "http://127.0.0.1:99999",
+    ):
+        with pytest.raises(ValueError):
+            Settings(admin_prometheus_url=bad)
+
+    monkeypatch.setenv("SENTINELOPS_ADMIN_PROMETHEUS_URL", "http://127.0.0.1:9090")
+    assert Settings.from_env().admin_prometheus_url == "http://127.0.0.1:9090"
+
+
+def test_real_prometheus_provider_wiring_lifecycle_and_validation(tmp_path):
+    from datetime import datetime, timezone
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
+    from sentinelops.admin.telemetry import DURATION_HISTOGRAM_BOUNDARIES_MS, PrometheusAdminTelemetry
+
+    state = {"fail": False, "seen_paths": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            parsed = urlsplit(self.path)
+            state["seen_paths"].append(parsed.path)
+            if state["fail"]:
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b"SECRET_PROMETHEUS_ERROR")
+                return
+            params = parse_qs(parsed.query)
+            expr = params.get("query", [""])[0]
+            at = float(params.get("time", [str(time.time())])[0])
+            now_ts = datetime.now(timezone.utc).timestamp()
+            result = []
+            if "max by (service, method, route)" in expr:
+                result = [{
+                    "metric": {"service": "orders-api", "method": "GET", "route": "/v1/orders"},
+                    "value": [at, str(now_ts - 5)],
+                }]
+            elif expr.startswith("max(timestamp("):
+                result = [{"metric": {}, "value": [at, str(now_ts - 5)]}]
+            elif "sum by (le)" in expr:
+                result = [
+                    {"metric": {"le": str(bound)}, "value": [at, str(50 if bound == "+Inf" or bound >= 250 else 10)]}
+                    for bound in (*DURATION_HISTOGRAM_BOUNDARIES_MS, "+Inf")
+                ]
+            elif "min_over_time(up" in expr:
+                result = [{"metric": {}, "value": [at, "1"]}]
+            elif "count_over_time(" in expr:
+                result = [{"metric": {}, "value": [at, "12"]}]
+            elif "status_code=~" in expr:
+                result = [{"metric": {}, "value": [at, "1"]}]
+            elif expr.startswith("sum(increase("):
+                result = [{"metric": {}, "value": [at, "50"]}]
+            body = json.dumps({"status": "success", "data": {"resultType": "vector", "result": result}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        prom_url = f"http://127.0.0.1:{server.server_address[1]}"
+        db = str(tmp_path / "admin.db")
+
+        # Flag off: no provider allocated.
+        off_app = create_app(Settings(admin_enabled=False, admin_token=ADMIN, admin_prometheus_url=prom_url))
+        assert off_app.state.admin_provider is None
+
+        # Explicit stub injection wins over admin_prometheus_url.
+        stub = StubProvider(discover_result=[])
+        injected_app = create_app(
+            Settings(admin_enabled=True, admin_token=ADMIN, admin_prometheus_url=prom_url),
+            admin_provider=stub,
+        )
+        assert injected_app.state.admin_provider is stub
+
+        # Real provider wired from server config, ignoring browser URL inputs and closing cleanly on shutdown.
+        app = create_app(Settings(admin_enabled=True, admin_token=ADMIN, admin_database_path=db, admin_prometheus_url=prom_url))
+        assert isinstance(app.state.admin_provider, PrometheusAdminTelemetry)
+        with TestClient(app) as api:
+            disc = api.get("/v1/admin/discovery?prometheus_url=http://127.0.0.1:1", headers=bearer(ADMIN))
+            assert disc.status_code == 200
+            assert len(disc.json()["items"]) == 1
+            assert disc.json()["items"][0]["name"] == "orders-api"
+            assert disc.json()["items"][0]["last_seen"].endswith("Z")
+
+            ver = api.post(
+                "/v1/admin/verify",
+                headers=bearer(ADMIN),
+                json={"name": "orders-api", "method": "GET", "route": "/v1/orders"},
+            )
+            assert ver.status_code == 200 and ver.json()["status"] == "ready" and ver.json()["requests"] == 50
+
+            # Browser cannot inject a Prometheus URL into verify body.
+            bad_body = api.post(
+                "/v1/admin/verify",
+                headers=bearer(ADMIN),
+                json={"name": "orders-api", "method": "GET", "route": "/v1/orders", "prometheus_url": "http://127.0.0.1:1"},
+            )
+            assert bad_body.status_code == 422
+
+            # Core service rejected by PrometheusAdminTelemetry returns 422, not 503.
+            core = api.post(
+                "/v1/admin/verify",
+                headers=bearer(ADMIN),
+                json={"name": "payment-service", "method": "POST", "route": "/v1/payments/charge"},
+            )
+            assert core.status_code == 422 and core.json()["code"] == "invalid_verify_request"
+
+            # Upstream failure returns sanitized 503.
+            state["fail"] = True
+            fail = api.get("/v1/admin/discovery", headers=bearer(ADMIN))
+            assert fail.status_code == 503 and "SECRET" not in fail.text
+        assert app.state.admin_provider._client.is_closed is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
