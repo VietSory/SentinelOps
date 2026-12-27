@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any
 
-from sentinelops.telemetry.core import BUSINESS_ROUTES, timestamp
+from sentinelops.telemetry.core import BUSINESS_ROUTES, stable_id, timestamp
 
 CORE_SERVICES = frozenset(BUSINESS_ROUTES)
 HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -31,6 +31,10 @@ class ServiceValidationError(ValueError):
 
 class ServiceConflict(Exception):
     """Service expected revision does not match stored state."""
+
+
+class AmbiguousService(ServiceConflict):
+    """A legacy write cannot select an endpoint safely."""
 
 
 class ServiceNotFound(Exception):
@@ -124,21 +128,42 @@ def _ensure_wal(conn: sqlite3.Connection) -> None:
             delay = min(delay * 2, 0.05)
 
 
+def endpoint_id(name: str, method: str, route: str) -> str:
+    return "ep-" + stable_id({"name": name, "method": method, "route": route})[:32]
+
+
+def _endpoint_config(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        config = validate_service_payload(json.loads(row["config_json"]))
+        if (endpoint_id(config["name"], config["method"], config["route"]) != row["endpoint_id"]
+                or config["revision"] != row["revision"]):
+            raise ValueError("inconsistent endpoint history")
+    except (ValueError, TypeError) as exc:
+        raise RegistryIntegrityError("invalid endpoint configuration") from exc
+    return {**config, "endpoint_id": row["endpoint_id"]}
+
+
 class AdminServiceRegistry:
     """Thread-safe and process-safe local SQLite store for admin service configs."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, endpoints_enabled: bool = False):
         raw = str(path)
         if not raw.strip() or raw == ":memory:" or "://" in raw or "\x00" in raw:
             raise ValueError("admin registry requires a local SQLite file path")
         self.path = Path(raw)
         self._lock = threading.Lock()
         self._initialized = False
+        self.endpoints_enabled = endpoints_enabled
+        if endpoints_enabled:
+            from sentinelops.admin.migration import verify_pair
+
+            self.pair_id = verify_pair(self.path)
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(
-            str(self.path),
+            self.path.resolve().as_uri() + "?mode=rw" if self.endpoints_enabled else str(self.path),
+            uri=self.endpoints_enabled,
             timeout=BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
             check_same_thread=False,
@@ -151,8 +176,15 @@ class AdminServiceRegistry:
         return conn
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        if self.endpoints_enabled:
+            row = conn.execute("SELECT pair_id FROM admin_pair").fetchone()
+            if not row or row[0] != self.pair_id:
+                raise RegistryIntegrityError("mismatched endpoint database")
+            return
         if self._initialized:
             return
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='admin_pair'").fetchone():
+            raise RegistryIntegrityError("endpoint database requires endpoints_enabled")
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute(
@@ -191,9 +223,30 @@ class AdminServiceRegistry:
     def check_ready(self) -> None:
         with self._lock, closing(self._connect()) as conn:
             self._ensure_schema(conn)
-            conn.execute("SELECT 1 FROM admin_services LIMIT 1").fetchall()
+            if self.endpoints_enabled:
+                conn.execute("SELECT 1 FROM admin_endpoints LIMIT 1")
+            else:
+                conn.execute("SELECT 1 FROM admin_services LIMIT 1")
+
+    def list_endpoints(self, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ServiceValidationError("invalid page")
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN")
+            total = conn.execute("SELECT COUNT(*) FROM admin_endpoints").fetchone()[0]
+            rows = conn.execute(
+                "SELECT h.* FROM admin_endpoints e JOIN admin_endpoint_history h USING(endpoint_id,revision) "
+                "ORDER BY e.name,e.method,e.route LIMIT ? OFFSET ?", (limit, offset)
+            )
+            return {"items": [_endpoint_config(row) for row in rows], "total": total}
 
     def list_services(self) -> list[dict[str, Any]]:
+        if self.endpoints_enabled:
+            page = self.list_endpoints()
+            if page["total"] > len(page["items"]) or len({x["name"] for x in page["items"]}) != page["total"]:
+                raise AmbiguousService("Use /v1/admin/endpoints")
+            return [{k: v for k, v in item.items() if k != "endpoint_id"} for item in page["items"]]
         with self._lock, closing(self._connect()) as conn:
             self._ensure_schema(conn)
             rows = conn.execute(
@@ -206,6 +259,10 @@ class AdminServiceRegistry:
         if not isinstance(actor, str) or not 1 <= len(actor.strip()) <= 256:
             raise ValueError("actor must be a bounded non-empty string")
         normalized = validate_service_payload(payload, expected_name=name)
+        if self.endpoints_enabled:
+            result = self.save_endpoint(normalized, actor=actor, at=at, legacy=True)
+            result.pop("endpoint_id")
+            return result
         expected_revision = normalized["revision"]
         new_revision = expected_revision + 1
         saved = {**normalized, "revision": new_revision}
@@ -253,10 +310,79 @@ class AdminServiceRegistry:
                 raise
         return saved
 
+    def save_endpoint(self, payload: Any, *, actor: str, at: str | None = None,
+                      legacy: bool = False) -> dict[str, Any]:
+        config = validate_service_payload(payload)
+        name, method, route = config["name"], config["method"], config["route"]
+        key = endpoint_id(name, method, route)
+        expected = config["revision"]
+        if not actor.strip() or len(actor) > 256:
+            raise ServiceValidationError("invalid actor")
+        saved = {**config, "revision": expected + 1}
+        recorded_at = at if at is not None else timestamp(datetime.now(timezone.utc))
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            if legacy:
+                matches = conn.execute(
+                    "SELECT endpoint_id FROM admin_endpoints WHERE name=? LIMIT 2", (name,)
+                ).fetchall()
+                if len(matches) > 1 or (matches and matches[0][0] != key):
+                    raise AmbiguousService("Use /v1/admin/endpoints")
+            if expected == 0:
+                try:
+                    conn.execute("INSERT INTO admin_endpoints VALUES (?,?,?,?,1)", (key, name, method, route))
+                except sqlite3.IntegrityError:
+                    raise ServiceConflict("endpoint already exists") from None
+            else:
+                cursor = conn.execute(
+                    "UPDATE admin_endpoints SET revision=revision+1 WHERE endpoint_id=? AND revision=? "
+                    "AND name=? AND method=? AND route=?", (key, expected, name, method, route)
+                )
+                if cursor.rowcount != 1:
+                    raise ServiceConflict("stale endpoint revision")
+            conn.execute(
+                "INSERT INTO admin_endpoint_history VALUES (?,?,?,?,?)",
+                (key, expected + 1, json.dumps(saved, sort_keys=True), actor.strip(), recorded_at),
+            )
+            conn.commit()
+        return {**saved, "endpoint_id": key}
+
+    def endpoint_history(self, key: str, *, limit: int = 50, after_revision: int = 0,
+                         legacy: bool = False) -> dict[str, Any]:
+        if not 1 <= limit <= 100 or after_revision < 0:
+            raise ServiceValidationError("invalid page")
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN")
+            if legacy:
+                rows = conn.execute("SELECT endpoint_id FROM admin_endpoints WHERE name=? LIMIT 2", (key,)).fetchall()
+                if len(rows) > 1:
+                    raise AmbiguousService("Use /v1/admin/endpoints")
+                if not rows:
+                    raise ServiceNotFound(key)
+                key = rows[0][0]
+            if not conn.execute("SELECT 1 FROM admin_endpoints WHERE endpoint_id=?", (key,)).fetchone():
+                raise ServiceNotFound(key)
+            rows = conn.execute(
+                "SELECT * FROM admin_endpoint_history WHERE endpoint_id=? AND revision<=? "
+                "ORDER BY revision DESC LIMIT ?",
+                (key, after_revision - 1 if after_revision else MAX_REVISION + 1, limit + 1),
+            ).fetchall()
+            items = [{"revision": r["revision"], "actor": r["actor"], "at": r["at"], "config": _endpoint_config(r)}
+                     for r in rows[:limit]]
+            return {"items": items, "next_after_revision": items[-1]["revision"] if len(rows) > limit else None}
+
     def current_revision_at(self, name: str, revision: int) -> str | None:
         """Return the activation time only while this revision is still current."""
         with self._lock, closing(self._connect()) as conn:
             self._ensure_schema(conn)
+            if self.endpoints_enabled:
+                row = conn.execute(
+                    "SELECT h.at FROM admin_endpoints JOIN admin_endpoint_history h USING(endpoint_id,revision) "
+                    "WHERE endpoint_id=? AND revision=?", (name, revision)
+                ).fetchone()
+                return row["at"] if row else None
             row = conn.execute(
                 "SELECT h.at FROM admin_services s JOIN admin_service_history h "
                 "ON h.service_name = s.name AND h.revision = s.revision "
@@ -265,6 +391,12 @@ class AdminServiceRegistry:
             return row["at"] if row else None
 
     def history(self, name: str) -> list[dict[str, Any]]:
+        if self.endpoints_enabled:
+            items = self.endpoint_history(name, limit=100, legacy=True)["items"]
+            for item in items:
+                item.pop("revision")
+                item["config"].pop("endpoint_id")
+            return items
         if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
             raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")
         with self._lock, closing(self._connect()) as conn:
