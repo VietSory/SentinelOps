@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any
 
 from sentinelops.telemetry.core import BUSINESS_ROUTES, timestamp
@@ -95,6 +96,29 @@ def _row_to_service(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _ensure_wal(conn: sqlite3.Connection) -> None:
+    """Enable WAL mode with bounded retry for SQLite's init-time lock race."""
+    deadline = time.monotonic() + (BUSY_TIMEOUT_MS / 1000.0)
+    delay = 0.005
+    while True:
+        try:
+            current = conn.execute("PRAGMA journal_mode").fetchone()
+            if current and str(current[0]).lower() == "wal":
+                return
+            updated = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+            if updated and str(updated[0]).lower() == "wal":
+                return
+            raise sqlite3.OperationalError(
+                f"failed to enable WAL journal mode (got {updated[0] if updated else None!r})"
+            )
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" not in msg and "busy" not in msg) or time.monotonic() >= deadline:
+                raise
+            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(delay * 2, 0.05)
+
+
 class AdminServiceRegistry:
     """Thread-safe and process-safe local SQLite store for admin service configs."""
 
@@ -117,7 +141,7 @@ class AdminServiceRegistry:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
+        _ensure_wal(conn)
         conn.execute("PRAGMA synchronous = FULL")
         return conn
 
