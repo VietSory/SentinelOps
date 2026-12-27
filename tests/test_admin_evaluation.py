@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import multiprocessing
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -519,3 +520,70 @@ def test_recovery_count_tracks_only_consecutive_healthy_windows():
         assert evaluator.get_incident(incident)["recovery_buckets"] == 1
         evaluator.evaluate_buckets(cfg, [make_bucket(7)])
         assert evaluator.get_incident(incident)["recovery_buckets"] == 2
+
+
+def _eval_wal_init_worker(db_path: str, idx: int, barrier: object, out_queue: object) -> None:
+    barrier.wait(timeout=5.0)
+    try:
+        with DynamicSloEvaluator(db_path) as evaluator:
+            evaluator.evaluate_buckets(make_service(f"svc-{idx}", route=f"/v1/s{idx}", revision=1), [make_bucket(0)])
+        out_queue.put("ok")
+    except Exception as exc:
+        out_queue.put(f"{type(exc).__name__}: {exc}")
+
+
+def test_concurrent_multiprocess_wal_initialization_and_integrity(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    for iteration in range(15):
+        db_path = tmp_path / f"eval_wal_{iteration}.db"
+        barrier = ctx.Barrier(6)
+        out_queue = ctx.Queue()
+        procs = [
+            ctx.Process(target=_eval_wal_init_worker, args=(str(db_path), idx, barrier, out_queue))
+            for idx in range(6)
+        ]
+        for proc in procs:
+            proc.start()
+        for proc in procs:
+            proc.join(timeout=15.0)
+            assert proc.exitcode == 0, f"worker exited with {proc.exitcode}"
+        results = [out_queue.get(timeout=5.0) for _ in procs]
+        assert results == ["ok"] * 6, f"iteration {iteration} failed: {results}"
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+            assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert conn.execute("SELECT COUNT(*) FROM service_states").fetchone()[0] == 6
+
+
+def test_endpoint_switch_back_disabled_records_revision_and_disable_evidence(tmp_path):
+    db_path = tmp_path / "switch_back_disabled.db"
+    a_v1 = make_service("ep-svc", method="POST", route="/v1/a", enabled=True, revision=1)
+    b_v2 = make_service("ep-svc", method="GET", route="/v2/b", enabled=True, revision=2)
+    a_v3_off = make_service("ep-svc", method="POST", route="/v1/a", enabled=False, revision=3)
+    a_v4_on = make_service("ep-svc", method="POST", route="/v1/a", enabled=True, revision=4)
+
+    with DynamicSloEvaluator(db_path) as evaluator:
+        inc_a, = evaluator.evaluate_buckets(a_v1, [bad_bucket(0), bad_bucket(1)])["opened_incidents"]
+        evaluator.evaluate_buckets(b_v2, [])
+        res_off = evaluator.evaluate_buckets(a_v3_off, [])
+        assert res_off["health_status"] == "disabled"
+        assert res_off["active_incident_id"] == inc_a
+
+        detail = evaluator.get_incident(inc_a)
+        assert detail["status"] == "open"
+        assert detail["last_revision"] == 3
+        rev_events = [ev for ev in detail["evidence"] if ev["kind"] == "revision_changed"]
+        assert [ev["config_revision"] for ev in rev_events] == [2, 3]
+        assert [ev["bucket_end"] for ev in rev_events] == [
+            timestamp(BASE + timedelta(minutes=1)),
+            timestamp(BASE + timedelta(minutes=1)),
+        ]
+        disabled_events = [ev for ev in detail["evidence"] if ev["kind"] == "service_disabled"]
+        assert [ev["config_revision"] for ev in disabled_events] == [3]
+
+        evaluator.evaluate_buckets(a_v4_on, [make_bucket(2)])
+        detail_on = evaluator.get_incident(inc_a)
+        assert detail_on["status"] == "open"
+        assert detail_on["last_revision"] == 4
+        assert [ev["config_revision"] for ev in detail_on["evidence"] if ev["kind"] == "service_enabled"] == [4]
