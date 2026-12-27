@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -467,5 +469,19 @@ def test_module_isolation_and_custom_policy():
         )
         assert len(res["opened_incidents"]) == 1
 
-    forbidden = {"sentinelops.api", "sentinelops.incidents.repository", "asyncpg", "fastapi"}
-    assert not (forbidden & set(sys.modules))
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    check = (
+        "import sys; "
+        f"sys.path.insert(0, {src_dir!r}); "
+        "import sentinelops.admin.evaluation; "
+        "forbidden = {'sentinelops.api', 'sentinelops.incidents.repository', 'asyncpg', 'fastapi'}; "
+        "leaked = sorted(forbidden & set(sys.modules)); "
+        "assert not leaked, f'unexpected imports: {leaked}'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", check],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
