@@ -265,6 +265,31 @@ export function parseExternalIncidentList(body: unknown): ExternalIncidentListRe
   };
 }
 
+export async function loadExternalIncidents(request: ExternalRequestFn, signal: AbortSignal, isEn: boolean) {
+  const items: ExternalIncidentSummary[] = [];
+  const ids = new Set<string>();
+  let total: number | undefined;
+  do {
+    signal.throwIfAborted();
+    const path = EXTERNAL_INCIDENTS_PATHS.list;
+    const response = await request(items.length ? `${path}?offset=${items.length}&limit=500` : path, {
+      method: 'GET', signal,
+    });
+    if (!response.ok) throw new Error(await readErrorMessage(response, isEn));
+    const page = parseExternalIncidentList(await response.json());
+    total ??= page.total;
+    for (const item of page.items) ids.add(item.incident_id);
+    // A new incident can shift offset pagination. Never publish partial counts.
+    if (!Number.isSafeInteger(total) || page.total !== total || page.offset !== items.length ||
+        ids.size !== items.length + page.items.length || ids.size > total ||
+        (page.items.length === 0 && ids.size < total)) {
+      throw new Error(isEn ? 'Incident list changed or incomplete. Retry.' : 'Danh sách sự cố đã thay đổi hoặc chưa đầy đủ. Hãy thử lại.');
+    }
+    items.push(...page.items);
+  } while (items.length < total);
+  return items;
+}
+
 export function parseExternalIncidentDetail(body: unknown): ExternalIncidentDetail {
   if (!isValidExternalIncidentSummary(body) || !isRecord(body)) {
     throw new Error('Invalid external incident detail payload.');
@@ -461,7 +486,6 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
   const { locale, isEn } = useLocale();
   const [panelOpen, setPanelOpen] = React.useState(true);
   const [items, setItems] = React.useState<ExternalIncidentSummary[]>([]);
-  const [total, setTotal] = React.useState<number>(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -487,21 +511,9 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
     setLoading(true);
     setError(null);
     try {
-      const response = await request(EXTERNAL_INCIDENTS_PATHS.list, {
-        method: 'GET',
-        signal: controller.signal,
-      });
+      const loaded = await loadExternalIncidents(request, controller.signal, isEn);
       if (seq !== listSeqRef.current) return;
-      if (!response.ok) {
-        const message = await readErrorMessage(response, isEn);
-        if (seq !== listSeqRef.current) return;
-        setError(message);
-        return;
-      }
-      const parsed = parseExternalIncidentList(await response.json());
-      if (seq !== listSeqRef.current) return;
-      setItems(parsed.items);
-      setTotal(parsed.total);
+      setItems(loaded);
     } catch (err) {
       if (isAbortError(err) || seq !== listSeqRef.current) return;
       setError(
@@ -651,7 +663,7 @@ export default function ExternalIncidents({ request }: ExternalIncidentsProps) {
             ) : (
               <>
                 <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                {isEn ? `Expand (${total})` : `Mở rộng (${total})`}
+                {isEn ? `Expand (${items.length})` : `Mở rộng (${items.length})`}
               </>
             )}
           </Button>

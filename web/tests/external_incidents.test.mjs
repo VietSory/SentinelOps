@@ -23,6 +23,7 @@ const {
   default: ExternalIncidents,
   EXTERNAL_INCIDENTS_PATHS,
   createExternalIncidentsRequester,
+loadExternalIncidents,
   parseExternalIncidentList,
   parseExternalIncidentDetail,
   validateExternalIncidentsPath,
@@ -91,6 +92,24 @@ test('EXTERNAL_INCIDENTS_PATHS encodes incident IDs safely', () => {
     EXTERNAL_INCIDENTS_PATHS.detail('dslo/with space'),
     '/v1/operations/external-incidents/dslo%2Fwith%20space',
   );
+});
+
+test('open incidents beyond the default page remain visible and partial counts are rejected', async () => {
+  const first = Array.from({ length: 100 }, (_, i) => ({
+    ...SAMPLE_SUMMARY, incident_id: `old-${i}`, status: 'recovered',
+  }));
+  const load = (last) => loadExternalIncidents(async (path) => {
+    if (path === EXTERNAL_INCIDENTS_PATHS.list) {
+      return Response.json({ items: first, offset: 0, limit: 100, total: 101 });
+    }
+    assert.equal(path, EXTERNAL_INCIDENTS_PATHS.list + '?offset=100&limit=500');
+    return Response.json({ items: last, offset: 100, limit: 500, total: 101 });
+  }, new AbortController().signal, true);
+  const items = await load([SAMPLE_SUMMARY]);
+  assert.equal(items.length, 101);
+  assert.deepEqual(items.filter(item => item.status === 'open'), [SAMPLE_SUMMARY]);
+  await assert.rejects(load([]), /incomplete/);
+  await assert.rejects(load([first[0]]), /incomplete/);
 });
 
 test('parseExternalIncidentList validates list_incidents contract strictly', () => {
