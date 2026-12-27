@@ -170,14 +170,17 @@ export default function LiveApp() {
   const {locale,setLocale,isEn}=useLocale();
   const [route,setRoute]=React.useState<AppRoute>(()=>routeFromPathname(window.location.pathname));
   const [authConfig,setAuthConfig]=React.useState<Row|null>(null);
+  const [adminSessionActive,setAdminSessionActive]=React.useState(false);
   const [tokenHasAdmin,setTokenHasAdmin]=React.useState<boolean|null>(null);
   const [adminForbidden,setAdminForbidden]=React.useState(false);
   const [adminRetryKey,setAdminRetryKey]=React.useState(0);
   const accessTokenRef=React.useRef<string|null>(null);
+  const pendingOpsSessionRef=React.useRef<{token:string;canApprove:boolean}|null>(null);
   const adminHeadingRef=React.useRef<HTMLHeadingElement|null>(null);
   const isAdmin=route==='admin';
   const adminScope=getAdminScope(authConfig);
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
+  const hasSession=Boolean(state.session||adminSessionActive);
   const [error,setError]=React.useState('');
   const [linkedIncidentId,setLinkedIncidentId]=React.useState<string|null>(null);
   const [loadedRows,setLoadedRows]=React.useState<Row[]>([]);
@@ -218,7 +221,9 @@ export default function LiveApp() {
     contextsRef.current={};
     lastDrainedRowsRef.current=null;
     accessTokenRef.current=null;
+    pendingOpsSessionRef.current=null;
     clearPendingReturnPath();
+    setAdminSessionActive(false);
     setTokenHasAdmin(null);
     setAdminForbidden(false);
     client.current=null; login.current?.clear();engine.current?.disconnect();
@@ -228,27 +233,40 @@ export default function LiveApp() {
     actionFeedRef.current={};setProposalActions([]);
     exportAbortRef.current?.abort();exportAbortRef.current=null;
   },[]);
+  const startDeferredOpsSession=React.useCallback(()=>{
+    const pending=pendingOpsSessionRef.current;
+    if(!pending||!engine.current)return;
+    pendingOpsSessionRef.current=null;
+    setAdminSessionActive(false);
+    void engine.current.connect(pending.token,{canApprove:pending.canApprove,incidentId:null});
+  },[]);
   const navigateRoute=React.useCallback((next:AppRoute)=>{
     const target=next==='admin'?ADMIN_PATH:OPERATIONS_PATH;
     if(window.location.pathname!==target) window.history.pushState(null,'',target);
-    if(next==='operations') setAdminForbidden(false);
+    if(next==='operations'){
+      setAdminForbidden(false);
+      startDeferredOpsSession();
+    }
     setRoute(next);
     window.scrollTo({top:0,behavior:'smooth'});
-  },[]);
+  },[startDeferredOpsSession]);
   const openAdmin=React.useCallback(()=>navigateRoute('admin'),[navigateRoute]);
   const exitAdmin=React.useCallback(()=>navigateRoute('operations'),[navigateRoute]);
   React.useEffect(()=>{
     const onPopState=()=>{
       const next=routeFromPathname(window.location.pathname);
-      if(next==='operations') setAdminForbidden(false);
+      if(next==='operations'){
+        setAdminForbidden(false);
+        startDeferredOpsSession();
+      }
       setRoute(next);
     };
     window.addEventListener('popstate',onPopState);
     return()=>window.removeEventListener('popstate',onPopState);
-  },[]);
+  },[startDeferredOpsSession]);
   React.useEffect(()=>{
-    if(isAdmin&&state.session) adminHeadingRef.current?.focus();
-  },[isAdmin,state.session,adminForbidden,tokenHasAdmin]);
+    if(isAdmin&&hasSession) adminHeadingRef.current?.focus();
+  },[isAdmin,hasSession,adminForbidden,tokenHasAdmin]);
   const adminRequest=React.useMemo(()=>createAdminRequester({
     getToken:()=>accessTokenRef.current,
     onUnauthorized:disconnect,
@@ -285,8 +303,17 @@ export default function LiveApp() {
             accessTokenRef.current=session.accessToken;
             setTokenHasAdmin(hasJwtScope(session.accessToken,configuredAdminScope));
             setAdminForbidden(false);
-            setLinkedIncidentId(isAdminRoute(window.location.pathname)?null:(session.incidentId??null));
-            await engine.current.connect(session.accessToken,{canApprove:session.canApprove,incidentId:isAdminRoute(window.location.pathname)?null:session.incidentId});
+            if(isAdminRoute(window.location.pathname)){
+              // Keep Admin strictly free of /v1/incidents calls until the user enters Operations.
+              pendingOpsSessionRef.current={token:session.accessToken,canApprove:session.canApprove};
+              setAdminSessionActive(true);
+              setLinkedIncidentId(null);
+            }else{
+              pendingOpsSessionRef.current=null;
+              setAdminSessionActive(false);
+              setLinkedIncidentId(session.incidentId??null);
+              await engine.current.connect(session.accessToken,{canApprove:session.canApprove,incidentId:session.incidentId});
+            }
             login.current.expireAt(session.expiresAt,disconnect);
           }
         }else if(callback)throw new Error('Invalid sign-in callback');
@@ -294,7 +321,7 @@ export default function LiveApp() {
     }
     // A redirect to Cognito must retain the one-use PKCE transaction. Only the
     // explicit Disconnect/expiry path removes it; pagehide clears private data.
-    const hide=()=>{accessTokenRef.current=null;client.current=null;login.current?.suspend();engine.current?.disconnect();setAllProposals(null);};
+    const hide=()=>{accessTokenRef.current=null;pendingOpsSessionRef.current=null;client.current=null;login.current?.suspend();engine.current?.disconnect();setAdminSessionActive(false);setAllProposals(null);};
     void boot();window.addEventListener('pagehide',hide);
     return()=>{disposed=true;window.removeEventListener('pagehide',hide);disconnect();};
   },[disconnect]);
@@ -742,6 +769,15 @@ export default function LiveApp() {
     accessTokenRef.current=value;
     setTokenHasAdmin(hasJwtScope(value,adminScope));
     setAdminForbidden(false);
+    if(isAdmin){
+      // Defer Operations workspace calls until user explicitly switches to Operations.
+      pendingOpsSessionRef.current={token:value,canApprove:true};
+      setAdminSessionActive(true);
+      setLinkedIncidentId(null);
+      return;
+    }
+    pendingOpsSessionRef.current=null;
+    setAdminSessionActive(false);
     setLinkedIncidentId(incidentId);
     await engine.current.connect(value,{incidentId});
   };
@@ -818,8 +854,17 @@ export default function LiveApp() {
     }
   },[state.session,detail,isEn,overview?.environment,lead,onsetRecord?.service,disconnect]);
   if (isAdmin) {
-    const forbidden = Boolean(state.session && adminScope && (tokenHasAdmin === false || adminForbidden));
-    const unconfigured = Boolean(state.session && !adminScope);
+    const forbidden = Boolean(hasSession && adminScope && (tokenHasAdmin === false || adminForbidden));
+    const unconfigured = Boolean(hasSession && !adminScope);
+    if (hasSession && adminScope && !forbidden) {
+      return (
+        <AdminErrorBoundary onExit={exitAdmin} isEn={isEn}>
+          <React.Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
+            <AdminApp key={adminRetryKey} request={adminRequest} onExit={exitAdmin}/>
+          </React.Suspense>
+        </AdminErrorBoundary>
+      );
+    }
     return (
       <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex flex-col">
         <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/92 backdrop-blur-md">
@@ -834,7 +879,7 @@ export default function LiveApp() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <Button size="sm" variant="secondary" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/><span className="hidden sm:inline">{tr('Quay lại Operations','Back to Operations')}</span><span className="sm:hidden">Ops</span></Button>
-              {state.session && <Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/><span className="hidden sm:inline">{tr('Ngắt kết nối','Disconnect')}</span></Button>}
+              {hasSession && <Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/><span className="hidden sm:inline">{tr('Ngắt kết nối','Disconnect')}</span></Button>}
               <div role="group" aria-label={tr('Chuyển ngôn ngữ','Language switcher')} className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                 {(['vi','en'] as const).map((code)=>{
                   const active=locale===code;
@@ -846,7 +891,7 @@ export default function LiveApp() {
         </header>
         <main className="flex-1 mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-8 py-6 md:py-7">
           {error && <div className="mb-4"><Notice error>{error}</Notice></div>}
-          {!state.session ? gate : unconfigured ? (
+          {!hasSession ? gate : unconfigured ? (
             <Card className="p-6 sm:p-8 max-w-2xl mx-auto mt-6 space-y-4">
               <div className="flex items-start gap-3">
                 <ShieldAlert className="h-5 w-5 text-orange-700 shrink-0 mt-0.5" aria-hidden="true"/>
@@ -857,7 +902,7 @@ export default function LiveApp() {
               </div>
               <Button variant="secondary" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>
             </Card>
-          ) : forbidden ? (
+          ) : (
             <Card className="p-6 sm:p-8 max-w-2xl mx-auto mt-6 space-y-4 border-red-200 bg-red-50/70">
               <div role="alert" className="flex items-start gap-3">
                 <ShieldAlert className="h-5 w-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true"/>
@@ -875,12 +920,6 @@ export default function LiveApp() {
                 <Button variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Đổi tài khoản','Switch account')}</Button>
               </div>
             </Card>
-          ) : (
-            <AdminErrorBoundary onExit={exitAdmin} isEn={isEn}>
-              <React.Suspense fallback={<p role="status" className="text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
-                <AdminApp key={adminRetryKey} request={adminRequest} onExit={exitAdmin}/>
-              </React.Suspense>
-            </AdminErrorBoundary>
           )}
         </main>
       </div>
