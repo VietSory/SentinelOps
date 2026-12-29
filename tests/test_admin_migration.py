@@ -143,3 +143,116 @@ def test_migration_accepts_cross_route_evidence_revision_and_zero_write_rollback
     with DynamicSloEvaluator(slo_path(target), pair_id=pair):
         pass
     assert can_rollback(target)
+
+
+def test_migration_records_migration_pause_reason_when_worker_behind(tmp_path):
+    source, target = tmp_path / "p1.db", tmp_path / "p2.db"
+    legacy = AdminServiceRegistry(source)
+    legacy.put_service(SERVICE, {**CONFIG, "revision": 0}, actor="a", at=at(0))
+    grades = legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "revision": 1}, actor="a", at=at(1))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        incident, = evaluator.evaluate_buckets(grades, [bucket(2, fail=True), bucket(3, fail=True)])["opened_incidents"]
+    # A-B-A switch while worker is still on /grades rev 2.
+    legacy.put_service(SERVICE, {**CONFIG, "revision": 2}, actor="a", at=at(4))
+
+    pair = prepare_pair(target, source)
+    reg = AdminServiceRegistry(target, endpoints_enabled=True)
+    grades_ep = next(item for item in reg.list_endpoints()["items"] if item["route"] == "/grades")
+    assert not grades_ep["enabled"] and grades_ep["revision"] == 4
+    assert reg.endpoint_history(grades_ep["endpoint_id"])["items"][0]["actor"] == "migration_pause"
+
+    with DynamicSloEvaluator(slo_path(target), pair_id=pair) as evaluator:
+        detail = evaluator.get_incident(incident)
+        assert detail["status"] == "open" and detail["last_revision"] == 4
+        disabled = [ev for ev in detail["evidence"] if ev["kind"] == "service_disabled"]
+        assert [(ev["config_revision"], ev["payload"]) for ev in disabled] == [
+            (4, {"reason": "migration_pause", "incident_remains_open": True})
+        ]
+        assert any(ev["kind"] == "revision_changed" and ev["config_revision"] == 4 for ev in detail["evidence"])
+    assert can_rollback(target)
+
+
+def test_migration_records_migration_pause_reason_when_worker_moved_away(tmp_path):
+    source, target = tmp_path / "p1.db", tmp_path / "p2.db"
+    legacy = AdminServiceRegistry(source)
+    legacy.put_service(SERVICE, {**CONFIG, "revision": 0}, actor="a", at=at(0))
+    grades = legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "revision": 1}, actor="a", at=at(1))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        incident, = evaluator.evaluate_buckets(grades, [bucket(2, fail=True), bucket(3, fail=True)])["opened_incidents"]
+    courses = legacy.put_service(SERVICE, {**CONFIG, "revision": 2}, actor="a", at=at(4))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        evaluator.evaluate_buckets(courses, [bucket(4)])
+
+    pair = prepare_pair(target, source)
+    reg = AdminServiceRegistry(target, endpoints_enabled=True)
+    grades_ep = next(item for item in reg.list_endpoints()["items"] if item["route"] == "/grades")
+    assert not grades_ep["enabled"] and grades_ep["revision"] == 4
+    assert reg.endpoint_history(grades_ep["endpoint_id"])["items"][0]["actor"] == "migration_pause"
+
+    with DynamicSloEvaluator(slo_path(target), pair_id=pair) as evaluator:
+        detail = evaluator.get_incident(incident)
+        assert detail["status"] == "open" and detail["last_revision"] == 4
+        disabled = [ev for ev in detail["evidence"] if ev["kind"] == "service_disabled"]
+        assert [(ev["config_revision"], ev["payload"]) for ev in disabled] == [
+            (4, {"reason": "migration_pause", "incident_remains_open": True})
+        ]
+    assert can_rollback(target)
+
+
+def test_migration_preserves_service_disabled_reason_when_already_disabled_before_switch(tmp_path):
+    source, target = tmp_path / "p1.db", tmp_path / "p2.db"
+    legacy = AdminServiceRegistry(source)
+    grades = legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "revision": 0}, actor="a", at=at(0))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        incident, = evaluator.evaluate_buckets(grades, [bucket(1, fail=True), bucket(2, fail=True)])["opened_incidents"]
+    # Operator disables /grades (rev 2), then switches to /courses (rev 3) before worker polls rev 2.
+    legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "enabled": False, "revision": 1}, actor="operator", at=at(3))
+    courses = legacy.put_service(SERVICE, {**CONFIG, "route": "/courses", "enabled": True, "revision": 2}, actor="operator", at=at(4))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        evaluator.evaluate_buckets(courses, [bucket(4)])
+
+    pair = prepare_pair(target, source)
+    reg = AdminServiceRegistry(target, endpoints_enabled=True)
+    grades_ep = next(item for item in reg.list_endpoints()["items"] if item["route"] == "/grades")
+    assert not grades_ep["enabled"] and grades_ep["revision"] == 2
+    assert reg.endpoint_history(grades_ep["endpoint_id"])["items"][0]["actor"] == "operator"
+
+    with DynamicSloEvaluator(slo_path(target), pair_id=pair) as evaluator:
+        detail = evaluator.get_incident(incident)
+        assert detail["status"] == "open" and detail["last_revision"] == 3
+        disabled = [ev for ev in detail["evidence"] if ev["kind"] == "service_disabled"]
+        assert [(ev["config_revision"], ev["payload"]) for ev in disabled] == [
+            (2, {"reason": "service_disabled", "incident_remains_open": True})
+        ]
+        assert any(ev["kind"] == "revision_changed" and ev["config_revision"] == 3 for ev in detail["evidence"])
+    assert can_rollback(target)
+
+
+def test_migration_keeps_existing_service_disabled_and_distinct_later_migration_pause(tmp_path):
+    source, target = tmp_path / "p1.db", tmp_path / "p2.db"
+    legacy = AdminServiceRegistry(source)
+    grades = legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "revision": 0}, actor="a", at=at(0))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        incident, = evaluator.evaluate_buckets(grades, [bucket(1, fail=True), bucket(2, fail=True)])["opened_incidents"]
+    grades_off = legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "enabled": False, "revision": 1}, actor="operator", at=at(3))
+    with DynamicSloEvaluator(slo_path(source)) as evaluator:
+        evaluator.evaluate_buckets(grades_off, [])
+    # Re-enable /grades (rev 3) and switch to /courses (rev 4) while worker is still at rev 2.
+    legacy.put_service(SERVICE, {**CONFIG, "route": "/grades", "enabled": True, "revision": 2}, actor="operator", at=at(4))
+    legacy.put_service(SERVICE, {**CONFIG, "route": "/courses", "enabled": True, "revision": 3}, actor="operator", at=at(5))
+
+    pair = prepare_pair(target, source)
+    reg = AdminServiceRegistry(target, endpoints_enabled=True)
+    grades_ep = next(item for item in reg.list_endpoints()["items"] if item["route"] == "/grades")
+    assert not grades_ep["enabled"] and grades_ep["revision"] == 5
+    assert reg.endpoint_history(grades_ep["endpoint_id"])["items"][0]["actor"] == "migration_pause"
+
+    with DynamicSloEvaluator(slo_path(target), pair_id=pair) as evaluator:
+        detail = evaluator.get_incident(incident)
+        assert detail["status"] == "open" and detail["last_revision"] == 5
+        disabled = [ev for ev in detail["evidence"] if ev["kind"] == "service_disabled"]
+        assert [(ev["config_revision"], ev["payload"]["reason"]) for ev in disabled] == [
+            (2, "service_disabled"),
+            (5, "migration_pause"),
+        ]
+    assert can_rollback(target)
