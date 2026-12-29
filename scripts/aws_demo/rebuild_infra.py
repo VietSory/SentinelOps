@@ -71,7 +71,13 @@ def check_eks_preflight(inputs: dict, env: dict, aws: list[str], *, now: datetim
         raise ValueError(f"EKS version {k8s_version} is not in STANDARD_SUPPORT (got {sorted(statuses) or ['missing']})")
     end_std = match.get("endOfStandardSupportDate")
     if end_std is not None:
-        end_dt = datetime.fromisoformat(end_std)
+        # AWS CLI v2 normally emits ISO 8601. A profile can request wire timestamps.
+        if type(end_std) in (int, float):
+            end_dt = datetime.fromtimestamp(end_std, tz=timezone.utc)
+        elif isinstance(end_std, str):
+            end_dt = datetime.fromisoformat(end_std)
+        else:
+            raise ValueError(f"EKS version {k8s_version} returned invalid endOfStandardSupportDate")
         if end_dt.tzinfo is None:
             raise ValueError(f"EKS version {k8s_version} returned naive endOfStandardSupportDate")
         if end_dt <= current:
@@ -85,10 +91,18 @@ def check_eks_preflight(inputs: dict, env: dict, aws: list[str], *, now: datetim
             text=True,
         )
         addons = json.loads(raw_addon).get("addons", [])
-        addon_entry = next((item for item in addons if item.get("addonName") == addon_name), None)
-        versions = addon_entry.get("addonVersions", []) if addon_entry else []
+        # CLI pagination can return multiple records for the same add-on.
+        versions = [
+            v for entry in addons if entry.get("addonName") == addon_name
+            for v in entry.get("addonVersions", [])
+        ]
 
         def matches_k8s(item: dict) -> list[dict]:
+            # This demo uses x86 managed EC2 nodes. Older responses omit computeTypes.
+            if "architecture" in item and "amd64" not in item["architecture"]:
+                return []
+            if "computeTypes" in item and "ec2" not in item["computeTypes"]:
+                return []
             return [c for c in item.get("compatibilities", []) if c.get("clusterVersion") == k8s_version]
 
         if pinned is not None:

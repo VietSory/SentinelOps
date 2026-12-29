@@ -29,6 +29,10 @@ bước qua 1.35 rồi 1.36 và kiểm tra add-on, node và workload ở mỗi b
 
 Dùng profile đã đăng nhập để kiểm tra tài khoản, thời hạn hỗ trợ và phiên bản
 EBS CSI, Pod Identity, CoreDNS, kube-proxy cùng VPC CNI khi bật workspace.
+Dùng AWS CLI v2 có lệnh `eks describe-cluster-versions` (đã thử với 2.37.12).
+Profile phải gọi được STS GetCallerIdentity và có quyền
+`eks:DescribeClusterVersions` cùng `eks:DescribeAddonVersions`. Bộ kiểm tra
+đối chiếu add-on cho node EC2 x86-64 của demo khi AWS trả thông tin nền tảng.
 Lệnh sau chỉ đọc AWS, không tạo thư mục, state hay chạy Terraform.
 
 ```bash

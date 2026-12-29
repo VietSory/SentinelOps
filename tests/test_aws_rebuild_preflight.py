@@ -68,7 +68,10 @@ def _fake_aws(
                 "addonVersion": ADDON_DEFAULTS[name],
                 "compatibilities": [{"clusterVersion": k8s, "defaultVersion": True}],
             }]
-            return json.dumps({"addons": [{"addonName": name, "addonVersions": versions}]})
+            return json.dumps({"addons": [
+                {"addonName": name, "addonVersions": []},
+                {"addonName": name, "addonVersions": versions},
+            ]})
         raise AssertionError(f"unexpected AWS command: {cmd}")
 
     return check_output
@@ -113,6 +116,21 @@ def test_preflight_skips_vpc_cni_when_workspaces_disabled_and_reads_tf_defaults(
     assert all(item["pinned"] == (item["addon"] in {"aws-ebs-csi-driver", "eks-pod-identity-agent"}) for item in report["addons"])
 
 
+def test_wire_timestamp_and_paginated_ec2_addons():
+    entry = {"clusterVersion": "1.36", "versionStatus": "STANDARD_SUPPORT",
+             "endOfStandardSupportDate": NOW.timestamp() + 1}
+    versions = [{"addonVersion": ADDON_DEFAULTS["coredns"], "architecture": ["amd64", "arm64"],
+                 "computeTypes": ["ec2"], "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]
+    fake = _fake_aws([], cluster_entry=entry, addon_overrides={"coredns": versions})
+    env = {"AWS_PROFILE": PROFILE, "AWS_REGION": REGION}
+    aws = ["aws", "--profile", PROFILE, "--region", REGION, "--output", "json"]
+    with patch.object(rebuild_infra.subprocess, "check_output", side_effect=fake):
+        assert len(rebuild_infra.check_eks_preflight(_inputs(), env, aws, now=NOW)["addons"]) == 5
+        entry["endOfStandardSupportDate"] = int(NOW.timestamp())
+        with pytest.raises(ValueError, match="passed standard support"):
+            rebuild_infra.check_eks_preflight(_inputs(), env, aws, now=NOW)
+
+
 @pytest.mark.parametrize("cluster_entry,match", [
     ({}, "not available"),
     ({"clusterVersion": "1.36", "clusterType": "eks", "versionStatus": "EXTENDED_SUPPORT"}, "STANDARD_SUPPORT"),
@@ -139,6 +157,10 @@ def test_preflight_rejects_non_standard_or_expired_cluster_version(cluster_entry
     ({"coredns": [{"addonVersion": "   ", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]}, "missing addonVersion"),
     ({"kube-proxy": [{"addonVersion": "v1.36.0-eksbuild.2", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": False}]}]}, "kube-proxy has no default"),
     ({"coredns": []}, "coredns has no default"),
+    ({"coredns": [{"architecture": ["arm64"], "addonVersion": ADDON_DEFAULTS["coredns"],
+                   "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]}, "coredns has no default"),
+    ({"aws-ebs-csi-driver": [{"computeTypes": ["auto"], "addonVersion": ADDON_DEFAULTS["aws-ebs-csi-driver"],
+                               "compatibilities": [{"clusterVersion": "1.36"}]}]}, "aws-ebs-csi-driver.*not supported"),
 ])
 def test_preflight_rejects_unsupported_pin_or_missing_default(addon_overrides, match):
     aws = ["aws", "--profile", PROFILE, "--region", REGION, "--output", "json"]
