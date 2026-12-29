@@ -11,7 +11,7 @@ import shutil
 import pytest
 
 from scripts.check_aws_iac import (
-    ROOT, assert_bounded_retention, assert_grants_no_authority, assert_no_overbroad_identity,
+    ROOT, assert_bounded_retention, assert_edge, assert_grants_no_authority, assert_no_overbroad_identity,
     assert_ebs_csi_scoped, assert_no_static_credentials, assert_operator_identity, assert_private_by_default,
     _assignments, _direct_assignments, normalize, policy_documents, resources)
 
@@ -322,8 +322,8 @@ def test_operator_identity_rejects_producer_clients_and_enrolled_users(key):
     ('generate_secret = false', 'generate_secret = true'),
     ('generate_secret = false', 'generate_secret = true # generate_secret = false'),
     ('allowed_oauth_flows = ["code"]', 'allowed_oauth_flows = ["client_credentials"]'),
-    ('allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"]',
-     'allowed_oauth_scopes = ["openid", "sentinelops/ingest"]'),
+    ('allowed_oauth_scopes = concat(',
+     'allowed_oauth_scopes = ["openid", "sentinelops/ingest"] #'),
 ])
 def test_operator_identity_rejects_secrets_and_producer_flows(old, new):
     with pytest.raises(ValueError, match='no client secret or producer flow'):
@@ -341,8 +341,8 @@ def test_operator_client_requires_exact_read_and_approval_scopes(scopes):
     with pytest.raises(ValueError, match='exactly openid/read/proposal-approval scopes'):
         assert_operator_identity(mutate(
             'aws_cognito_user_pool_client.operator',
-            'allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"]',
-            'allowed_oauth_scopes = '+scopes))
+            'concat(\n ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"],\n var.workspaces_enabled ? ["sentinelops/admin.write"] : [],\n )',
+            scopes))
 
 
 @pytest.mark.parametrize(('old', 'new'), [
@@ -373,6 +373,81 @@ def test_operator_resource_server_rejects_missing_or_extra_scopes(change):
     assert altered != body
     with pytest.raises(ValueError, match='exactly incidents.read and remediation.approve'):
         assert_operator_identity({**BLOCKS, key: {**BLOCKS[key], 'body': altered}})
+
+
+@pytest.mark.parametrize(('old', 'new'), [
+    ('generate_secret = false', 'generate_secret = true'),
+    ('allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]',
+     'allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve", "sentinelops/admin.write"]'),
+    ('callback_urls = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]',
+     'callback_urls = ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]'),
+])
+def test_education_client_rejects_secret_approval_scope_or_wrong_callback(old, new):
+    with pytest.raises(ValueError, match='Education client'):
+        assert_operator_identity(mutate('aws_cognito_user_pool_client.education', old, new))
+
+
+def test_workspace_groups_reject_extra_group_and_membership():
+    with pytest.raises(ValueError, match='four fixed names'):
+        assert_operator_identity(mutate('aws_cognito_user_group.workspace', '"education-admins",', '"education-admins",\n "extra-admin",'))
+    with pytest.raises(ValueError, match='no producer client or enrolled user'):
+        assert_operator_identity({**BLOCKS, 'aws_cognito_user_in_group.bad': {'body': 'username = "x"'}})
+
+
+def test_workspaces_edge_guards_fail_closed(copied, monkeypatch):
+    import scripts.check_aws_iac as iac
+    monkeypatch.setattr(iac, 'ROOT', copied)
+
+    # workspaces_enabled must stay default false and require edge + operator_identity.
+    vars_path = copied / 'variables.tf'
+    orig_vars = vars_path.read_text()
+    vars_path.write_text(orig_vars.replace(
+        'condition     = !var.workspaces_enabled || (var.edge_enabled && var.operator_identity_enabled)',
+        'condition     = true',
+    ))
+    with pytest.raises(ValueError, match='workspaces_enabled must require'):
+        assert_edge(iac.resources())
+    vars_path.write_text(orig_vars.replace('default     = 30083', 'default     = 30080'))
+    with pytest.raises(ValueError, match='edge_education_node_port'):
+        assert_edge(iac.resources())
+    vars_path.write_text(orig_vars)
+
+    # Education ALB rules must keep host_header and fallback 403 ahead of shared rules.
+    edge_path = copied / 'edge.tf'
+    orig_edge = edge_path.read_text()
+    edge_path.write_text(orig_edge.replace(
+        'values = [aws_cloudfront_distribution.education[0].domain_name]\n    }\n  }\n  condition {\n    path_pattern {\n      values = local.education_paths',
+        'values = ["*"]\n    }\n  }\n  condition {\n    path_pattern {\n      values = local.education_paths',
+    ))
+    with pytest.raises(ValueError, match='Education CloudFront Host'):
+        assert_edge(iac.resources())
+    edge_path.write_text(orig_edge.replace(
+        'target_group_arn = aws_lb_target_group.edge["education"].arn',
+        'target_group_arn = aws_lb_target_group.edge["api"].arn',
+    ))
+    with pytest.raises(ValueError, match='target_group_arn'):
+        assert_edge(iac.resources())
+    edge_path.write_text(orig_edge.replace(
+        'function_arn = aws_cloudfront_function.education_paths[0].arn',
+        'function_arn = aws_cloudfront_function.edge_paths[0].arn',
+    ))
+    with pytest.raises(ValueError, match='HTTPS-only'):
+        assert_edge(iac.resources())
+    edge_path.write_text(orig_edge.replace(
+        'if (/[%\\\\]/.test(uri)',
+        'return event.request; if (/[%\\\\]/.test(uri)',
+    ))
+    with pytest.raises(ValueError, match='edge path function'):
+        assert_edge(iac.resources())
+    edge_path.write_text(orig_edge)
+
+    # workspace_binding output cannot leak secrets or change null fallback.
+    out_path = copied / 'outputs.tf'
+    orig_out = out_path.read_text()
+    out_path.write_text(orig_out.replace('} : null', '} : {}'))
+    with pytest.raises(ValueError, match='only public identifiers'):
+        assert_operator_identity(iac.resources())
+    out_path.write_text(orig_out)
 
 
 @pytest.mark.parametrize('scope', ['sentinelops/incidents.read', 'sentinelops/remediation.approve'])
