@@ -30,8 +30,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import { useLocale } from '@/i18n/LocaleContext';
 import { cn, formatVietnamStamp } from '@/lib/utils';
+import { buildWorkspaceUrl, parseWorkspaceConfig, workspaceKindLabel, type WorkspaceInfo } from './workspace';
 
 // The server serves the existing, tested PKCE and revision-aware API clients.
 // Tokens stay in their private instances; React receives only incident state.
@@ -183,6 +185,7 @@ export default function LiveApp() {
   const isAdmin=route==='admin';
   const adminScope=getAdminScope(authConfig);
   const externalIncidentsEnabled=isExternalIncidentsEnabled(authConfig);
+  const {workspace,workspaces}=React.useMemo(()=>parseWorkspaceConfig(authConfig),[authConfig]);
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
   const externalOnly=mode==='manual'&&externalIncidentsEnabled&&authConfig?.external_only===true;
   const [externalSessionActive,setExternalSessionActive]=React.useState(false);
@@ -293,6 +296,47 @@ export default function LiveApp() {
   },[transitionRoute]);
   const openAdmin=React.useCallback(()=>navigateRoute('admin'),[navigateRoute]);
   const exitAdmin=React.useCallback(()=>navigateRoute('operations'),[navigateRoute]);
+  const reloadWorkspace=React.useCallback(async():Promise<WorkspaceInfo|null>=>{
+    const response=await fetch('/ui/auth-config',{cache:'no-store',credentials:'omit'});
+    if(!response.ok)throw new Error(isEn?'Sign-in configuration unavailable':'Không đọc được cấu hình đăng nhập');
+    const config=await response.json();
+    setAuthConfig(config);
+    return parseWorkspaceConfig(config).workspace;
+  },[isEn]);
+  const handleWorkspaceUpdated=React.useCallback((updated:WorkspaceInfo)=>{
+    setAuthConfig(prev=>{
+      if(!prev)return prev;
+      const list=Array.isArray(prev.workspaces)
+        ? prev.workspaces.map((item:Row)=>item?.id===updated.id?updated:item)
+        : [updated];
+      return {...prev,workspace:updated,workspaces:list};
+    });
+  },[]);
+  const switchWorkspace=React.useCallback((target:WorkspaceInfo)=>{
+    if(!workspace||(target.id===workspace.id&&target.port===workspace.port))return;
+    const url=buildWorkspaceUrl(target,workspaces,routeRef.current,locale);
+    if(!url){
+      setError(isEn
+        ? 'Invalid workspace destination. Switch blocked.'
+        : 'Đích workspace không hợp lệ. Đã chặn chuyển trang.');
+      return;
+    }
+    if(tokenInput.current)tokenInput.current.value='';
+    explanationSession.current?.controller.abort();
+    explanationSession.current=null;
+    traceRun.current++;
+    disconnect();
+    window.location.assign(url);
+  },[workspace,workspaces,locale,isEn,disconnect]);
+  const workspaceSelector=workspace
+    ? <WorkspaceSelector
+        id={isAdmin?'admin-gate-workspace-selector':'ops-workspace-selector'}
+        workspace={workspace}
+        workspaces={workspaces}
+        hasSession={hasSession}
+        onSelect={switchWorkspace}
+      />
+    : null;
   React.useEffect(()=>{
     const onPopState=()=>{
       transitionRoute(routeFromPathname(window.location.pathname));
@@ -840,7 +884,7 @@ export default function LiveApp() {
     setLinkedIncidentId(incidentId);
     await engine.current.connect(value,{incidentId});
   };
-  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):externalOnly?tr('Đăng nhập để xem sự cố dịch vụ ngoài.','Sign in to view external incidents.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
+  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{workspace&&<div className="flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="gate-workspace-info"><Badge tone="orange">{workspaceKindLabel(workspace.kind,isEn)}</Badge><span className="font-semibold text-slate-900">{workspace.name}</span><span className="font-mono text-slate-500">127.0.0.1:{workspace.port}</span></div>}{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):externalOnly?tr('Đăng nhập để xem sự cố dịch vụ ngoài.','Sign in to view external incidents.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;
@@ -926,7 +970,17 @@ export default function LiveApp() {
       return (
         <AdminErrorBoundary onExit={exitAdmin} isEn={isEn}>
           <React.Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
-            <AdminApp endpointsEnabled={authConfig?.endpoints_enabled===true} key={adminRetryKey} request={adminRequest} onExit={exitAdmin}/>
+            <AdminApp
+              endpointsEnabled={authConfig?.endpoints_enabled===true}
+              workspace={workspace}
+              workspaces={workspaces}
+              onSwitchWorkspace={switchWorkspace}
+              onWorkspaceUpdated={handleWorkspaceUpdated}
+              onReloadWorkspace={reloadWorkspace}
+              key={adminRetryKey}
+              request={adminRequest}
+              onExit={exitAdmin}
+            />
           </React.Suspense>
         </AdminErrorBoundary>
       );
@@ -943,7 +997,8 @@ export default function LiveApp() {
               <span className="text-slate-300" aria-hidden="true">/</span>
               <span className="text-sm font-semibold text-orange-700 truncate">{tr('Cấu hình Admin','Admin Settings')}</span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 min-w-0">
+              {workspaceSelector}
               <Button size="sm" variant="secondary" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/><span className="hidden sm:inline">{tr('Quay lại Operations','Back to Operations')}</span><span className="sm:hidden">Ops</span></Button>
               {hasSession && <Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/><span className="hidden sm:inline">{tr('Ngắt kết nối','Disconnect')}</span></Button>}
               <div role="group" aria-label={tr('Chuyển ngôn ngữ','Language switcher')} className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
@@ -997,6 +1052,7 @@ export default function LiveApp() {
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
+    workspaceSelector,
     externalIncidentsPanel:connected&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents latencySignalsEnabled={authConfig?.latency_signals_enabled===true} investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,

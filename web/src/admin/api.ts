@@ -1,3 +1,4 @@
+import { isValidWorkspace, type WorkspaceInfo } from '@/live/workspace';
 import {
   AdminApiError,
   isValidDiscoveredService,
@@ -17,6 +18,7 @@ export const ADMIN_PATHS = {
   services: '/v1/admin/services',
   discovery: '/v1/admin/discovery',
   verify: '/v1/admin/verify',
+  workspace: '/v1/admin/workspace',
   service: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}`,
   history: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}/history`,
 } as const;
@@ -295,6 +297,30 @@ export async function verifyServiceEndpoint(
     (body) => {
       if (!isValidVerifyResponse(body)) {
         throw new AdminApiError('validation', 'Invalid verify response');
+      }
+      return body;
+    },
+  );
+}
+
+export async function updateWorkspace(
+  request: AdminRequestFn,
+  payload: { name: string; revision: number },
+  signal?: AbortSignal,
+): Promise<WorkspaceInfo> {
+  const name = payload.name.trim();
+  return requestJson(
+    request,
+    ADMIN_PATHS.workspace,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, revision: payload.revision }),
+      signal,
+    },
+    (body) => {
+      if (!isValidWorkspace(body)) {
+        throw new AdminApiError('validation', 'Invalid workspace response');
       }
       return body;
     },

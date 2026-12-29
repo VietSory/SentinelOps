@@ -1,3 +1,5 @@
+import type { WorkspaceInfo } from '@/live/workspace';
+
 export interface Service {
   endpoint_id?: string;
   name: string;
@@ -40,6 +42,11 @@ export type AdminRequestFn = (path: string, init?: RequestInit) => Promise<Respo
 
 export interface AdminAppProps {
   endpointsEnabled?: boolean;
+  workspace?: WorkspaceInfo | null;
+  workspaces?: readonly WorkspaceInfo[];
+  onSwitchWorkspace?: (target: WorkspaceInfo) => void;
+  onWorkspaceUpdated?: (workspace: WorkspaceInfo) => void;
+  onReloadWorkspace?: () => Promise<WorkspaceInfo | null>;
   request: AdminRequestFn;
   onExit: () => void;
 }

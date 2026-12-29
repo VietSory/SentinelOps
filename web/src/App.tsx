@@ -117,6 +117,7 @@ export interface LiveVisualBinding {
   onRefresh:()=>void; onRecentTraces:()=>void;
   adminHref?: string | null;
   onOpenAdmin?: () => void;
+  workspaceSelector?: React.ReactNode;
   externalIncidentsPanel?: React.ReactNode;
   externalOnly?: boolean;
   feedPending?: boolean;
@@ -539,8 +540,9 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700">
+              <div className="flex items-center gap-2 shrink-0 min-w-0">
+                {live?.workspaceSelector}
+                <span className={cn('rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700', live?.workspaceSelector && 'hidden md:inline-flex')}>
                   {live ? (live.connected ? (isEn?'Live data':'Dữ liệu trực tiếp') : (isEn?'Not connected':'Chưa kết nối')) : (isEn ? 'Demo data' : 'Dữ liệu mô phỏng')}
                 </span>
                 {pendingRemediationsCount > 0 && section !== 'remediation' && (
