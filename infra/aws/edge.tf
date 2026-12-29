@@ -148,7 +148,7 @@ resource "aws_lb_listener" "edge" {
 resource "aws_lb_listener_rule" "education_deny" {
   count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
   listener_arn = aws_lb_listener.edge[0].arn
-  priority     = 1
+  priority     = 3
   action {
     type = "fixed-response"
     fixed_response {
@@ -172,7 +172,7 @@ resource "aws_lb_listener_rule" "education_deny" {
 resource "aws_lb_listener_rule" "education_allow" {
   count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
   listener_arn = aws_lb_listener.edge[0].arn
-  priority     = 2
+  priority     = 4
   action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.edge["education"].arn
@@ -193,7 +193,7 @@ resource "aws_lb_listener_rule" "education_allow" {
 resource "aws_lb_listener_rule" "education_fallback_deny" {
   count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
   listener_arn = aws_lb_listener.edge[0].arn
-  priority     = 3
+  priority     = 5
   action {
     type = "fixed-response"
     fixed_response {
@@ -212,7 +212,7 @@ resource "aws_lb_listener_rule" "education_fallback_deny" {
 resource "aws_lb_listener_rule" "edge_deny" {
   count        = var.edge_enabled ? 1 : 0
   listener_arn = aws_lb_listener.edge[0].arn
-  priority     = var.workspaces_enabled ? 5 : 2
+  priority     = 2
   action {
     type = "fixed-response"
     fixed_response {
@@ -233,7 +233,7 @@ resource "aws_lb_listener_rule" "edge_deny" {
 resource "aws_lb_listener_rule" "edge_allow_grafana_jaeger_module" {
   count        = var.edge_enabled ? 1 : 0
   listener_arn = aws_lb_listener.edge[0].arn
-  priority     = var.workspaces_enabled ? 4 : 1
+  priority     = 1
   action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.edge["grafana"].arn
@@ -246,6 +246,14 @@ resource "aws_lb_listener_rule" "edge_allow_grafana_jaeger_module" {
   condition {
     http_request_method {
       values = ["GET", "HEAD"]
+    }
+  }
+  dynamic "condition" {
+    for_each = var.workspaces_enabled ? [1] : []
+    content {
+      host_header {
+        values = [aws_cloudfront_distribution.edge[0].domain_name]
+      }
     }
   }
 }

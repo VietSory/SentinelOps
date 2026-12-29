@@ -377,10 +377,12 @@ variable "edge_education_node_port" {
       floor(var.edge_education_node_port) == var.edge_education_node_port &&
       var.edge_education_node_port >= 30000 &&
       var.edge_education_node_port <= 32767 &&
-      var.edge_education_node_port != var.edge_api_node_port &&
-      var.edge_education_node_port != var.edge_grafana_node_port
+      (!var.workspaces_enabled || (
+        var.edge_education_node_port != var.edge_api_node_port &&
+        var.edge_education_node_port != var.edge_grafana_node_port
+      ))
     )
-    error_message = "Education NodePort must be an integer in 30000-32767, different from the API and Grafana NodePorts."
+    error_message = "Education NodePort must be an integer in 30000-32767 and, when workspaces_enabled is true, differ from the API and Grafana NodePorts."
   }
 }
 

@@ -643,11 +643,12 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
     edu_port_validation = _assignments(variables['edge_education_node_port']['body'])
     edu_port_compact = re.sub(r'\s+', '', variables['edge_education_node_port']['body'])
     if (edu_port_validation.get('default') != ['30083']
+            or '!var.workspaces_enabled||' not in edu_port_compact
             or 'var.edge_education_node_port!=var.edge_api_node_port' not in edu_port_compact
             or 'var.edge_education_node_port!=var.edge_grafana_node_port' not in edu_port_compact
             or 'var.edge_education_node_port>=30000' not in edu_port_compact
             or 'var.edge_education_node_port<=32767' not in edu_port_compact):
-        raise ValueError('edge_education_node_port must default to 30083 in 30000-32767 and differ from API/Grafana NodePorts')
+        raise ValueError('edge_education_node_port must default to 30083 in 30000-32767 and differ from API/Grafana NodePorts when workspaces_enabled')
     require('aws_lb.edge', 'internal', 'true')
     require('aws_lb.edge', 'subnets', 'aws_subnet.private[*].id')
     require('aws_lb.edge', 'security_groups', '[aws_security_group.edge_alb[0].id]')
@@ -714,9 +715,9 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
     require('aws_lb_listener.edge', 'type', '"fixed-response"')
     require('aws_lb_listener.edge', 'status_code', '"403"')
     for key, priority in (
-        ('aws_lb_listener_rule.education_deny', '1'),
-        ('aws_lb_listener_rule.education_allow', '2'),
-        ('aws_lb_listener_rule.education_fallback_deny', '3'),
+        ('aws_lb_listener_rule.education_deny', '3'),
+        ('aws_lb_listener_rule.education_allow', '4'),
+        ('aws_lb_listener_rule.education_fallback_deny', '5'),
     ):
         require(key, 'count', 'var.edge_enabled && var.workspaces_enabled ? 1 : 0')
         require(key, 'listener_arn', 'aws_lb_listener.edge[0].arn')
@@ -737,22 +738,29 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
         raise ValueError('edge invariant: aws_lb_listener_rule.education_allow requires values = local.education_paths')
     require('aws_lb_listener_rule.education_fallback_deny', 'type', '"fixed-response"')
     require('aws_lb_listener_rule.education_fallback_deny', 'status_code', '"403"')
-    require('aws_lb_listener_rule.edge_deny', 'priority', 'var.workspaces_enabled ? 5 : 2')
+    require('aws_lb_listener_rule.edge_deny', 'priority', '2')
     require('aws_lb_listener_rule.edge_deny', 'type', '"fixed-response"')
     require('aws_lb_listener_rule.edge_deny', 'status_code', '"403"')
     require('aws_lb_listener_rule.edge_deny', 'regex_values',
             '["^/(.*/)?(internal|docs|redoc|openapi[.]json|metrics|prometheus|jaeger)(/.*)?$"]')
-    require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'priority', 'var.workspaces_enabled ? 4 : 1')
+    require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'priority', '1')
     require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'count', 'var.edge_enabled ? 1 : 0')
     require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'type', '"forward"')
     require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'target_group_arn',
             'aws_lb_target_group.edge["grafana"].arn')
     require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'regex_values',
             '["^/grafana/public/plugins/jaeger/(module[.]js|plugin[.]json|img/[^/]+[.](svg|png))$"]')
-    jaeger_path = _child_blocks(blocks['aws_lb_listener_rule.edge_allow_grafana_jaeger_module']['body'], 'condition')
+    jaeger_body = blocks['aws_lb_listener_rule.edge_allow_grafana_jaeger_module']['body']
+    jaeger_path = _child_blocks(jaeger_body, 'condition')
     if not any(_assignments(condition).get('values') == ['["GET", "HEAD"]']
                for condition in jaeger_path if 'http_request_method' in condition):
         raise ValueError('only GET/HEAD may load Grafana Jaeger plugin assets')
+    jaeger_host = _child_blocks(jaeger_body, 'dynamic "condition"')
+    if (len(jaeger_host) != 1
+            or _assignments(jaeger_host[0]).get('for_each') != ['var.workspaces_enabled ? [1] : []']
+            or _assignments(jaeger_host[0]).get('values') != ['[aws_cloudfront_distribution.edge[0].domain_name]']
+            or 'host_header' not in jaeger_host[0]):
+        raise ValueError('Grafana Jaeger exception must bind to the Ecommerce CloudFront host when workspaces_enabled')
     require('aws_lb_listener_rule.edge_allow', 'for_each', 'var.edge_enabled ? local.edge_paths : {}')
     require('aws_lb_listener_rule.edge_allow', 'type', '"forward"')
     require('aws_lb_listener_rule.edge_allow', 'values', 'slice(each.value, 0, min(3, length(each.value)))')

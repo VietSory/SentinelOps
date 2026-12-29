@@ -59,7 +59,10 @@ mock_provider "aws" {
     defaults = { domain_name = "d123fixture.cloudfront.net" }
   }
   mock_resource "aws_cognito_user_pool" {
-    defaults = { endpoint = "cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_FIXTURE" }
+    defaults = {
+      id       = "ap-southeast-1_FIXTURE"
+      endpoint = "cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_FIXTURE"
+    }
   }
   mock_resource "aws_cognito_user_pool_client" {
     defaults = { id = "client-fixture-id" }
@@ -108,7 +111,7 @@ run "workspaces_requires_identity" {
     workspaces_enabled = true
     edge_enabled       = true
   }
-  expect_failures = [var.workspaces_enabled]
+  expect_failures = [var.workspaces_enabled, aws_lb.edge]
 }
 
 run "workspaces_requires_edge" {
@@ -116,14 +119,29 @@ run "workspaces_requires_edge" {
   variables {
     workspaces_enabled        = true
     operator_identity_enabled = true
+    operator_callback_urls    = ["https://ops.example/ui/callback"]
   }
   expect_failures = [var.workspaces_enabled]
+}
+
+run "education_nodeport_overlap_allowed_when_workspaces_disabled" {
+  command = plan
+  variables {
+    edge_education_node_port = 30080
+  }
+  assert {
+    condition     = output.workspace_binding == null
+    error_message = "Unused Education NodePort must not block existing API/Grafana ports while workspaces_enabled is false."
+  }
 }
 
 run "education_nodeport_must_differ_from_api" {
   command = plan
   variables {
-    edge_education_node_port = 30080
+    edge_enabled              = true
+    operator_identity_enabled = true
+    workspaces_enabled        = true
+    edge_education_node_port  = 30080
   }
   expect_failures = [var.edge_education_node_port]
 }
@@ -131,7 +149,10 @@ run "education_nodeport_must_differ_from_api" {
 run "education_nodeport_must_differ_from_grafana" {
   command = plan
   variables {
-    edge_education_node_port = 30300
+    edge_enabled              = true
+    operator_identity_enabled = true
+    workspaces_enabled        = true
+    edge_education_node_port  = 30300
   }
   expect_failures = [var.edge_education_node_port]
 }
@@ -178,18 +199,20 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
   }
   assert {
     condition = (
-      aws_lb_listener_rule.education_deny[0].priority < aws_lb_listener_rule.education_allow[0].priority &&
-      aws_lb_listener_rule.education_allow[0].priority < aws_lb_listener_rule.education_fallback_deny[0].priority &&
-      aws_lb_listener_rule.education_fallback_deny[0].priority < aws_lb_listener_rule.edge_allow_grafana_jaeger_module[0].priority &&
-      aws_lb_listener_rule.edge_allow_grafana_jaeger_module[0].priority < aws_lb_listener_rule.edge_deny[0].priority &&
-      aws_lb_listener_rule.edge_deny[0].priority < aws_lb_listener_rule.edge_allow["api"].priority &&
+      aws_lb_listener_rule.edge_allow_grafana_jaeger_module[0].priority == 1 &&
+      aws_lb_listener_rule.edge_deny[0].priority == 2 &&
+      aws_lb_listener_rule.education_deny[0].priority == 3 &&
+      aws_lb_listener_rule.education_allow[0].priority == 4 &&
+      aws_lb_listener_rule.education_fallback_deny[0].priority == 5 &&
+      aws_lb_listener_rule.education_fallback_deny[0].priority < aws_lb_listener_rule.edge_allow["api"].priority &&
+      one([for c in aws_lb_listener_rule.edge_allow_grafana_jaeger_module[0].condition : c.host_header[0].values if length(c.host_header) > 0]) == toset([aws_cloudfront_distribution.edge[0].domain_name]) &&
       aws_lb_listener_rule.education_fallback_deny[0].action[0].type == "fixed-response" &&
       aws_lb_listener_rule.education_fallback_deny[0].action[0].fixed_response[0].status_code == "403" &&
       one([for c in aws_lb_listener_rule.education_allow[0].condition : c.path_pattern[0].values if length(c.path_pattern) > 0]) == toset(["/ui", "/ui/*", "/v1/*"]) &&
       one([for c in aws_lb_listener_rule.education_allow[0].condition : c.host_header[0].values if length(c.host_header) > 0]) == toset([aws_cloudfront_distribution.education[0].domain_name]) &&
       one([for c in aws_lb_listener_rule.education_fallback_deny[0].condition : c.host_header[0].values if length(c.host_header) > 0]) == toset([aws_cloudfront_distribution.education[0].domain_name])
     )
-    error_message = "Education host rules must precede shared commerce/Grafana rules and deny unknown paths with 403."
+    error_message = "Education host rules must use priorities 3-5 ahead of shared rules, preserve priorities 1-2, and bind priority 1 to the Ecommerce host."
   }
   assert {
     condition = (
