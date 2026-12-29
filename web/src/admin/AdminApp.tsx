@@ -27,14 +27,7 @@ import { OpsTabs } from '@/components/ui/tabs';
 import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/lib/utils';
-import {
-  ECOMMERCE_CORE_SERVICES,
-  EDUCATION_SUGGESTED_SERVICES,
-  WORKSPACE_NAME_MAX_LENGTH,
-  validateWorkspaceName,
-  workspaceKindLabel,
-  type WorkspaceInfo,
-} from '@/live/workspace';
+import { ECOMMERCE_CORE_SERVICES, validateWorkspaceName } from '@/live/workspace';
 import {
   createRequestGuard,
   fetchDiscovery,
@@ -43,12 +36,18 @@ import {
   serviceKey,
   sameEndpoint,
   fetchServices,
+  fetchWorkspace,
   isAbortError,
   saveService,
   updateWorkspace,
   verifyEndpointKey,
   verifyServiceEndpoint,
 } from './api';
+import {
+  EcommerceCoreServicesCard,
+  EducationSuggestedCard,
+  WorkspaceSettingsCard,
+} from './WorkspacePanels';
 import {
   AdminApiError,
   HTTP_METHODS,
@@ -106,19 +105,6 @@ function draftFromDiscovery(item: Pick<DiscoveredService, 'name' | 'method' | 'r
     enabled: true,
   };
 }
-
-const ECOMMERCE_CORE_ROLES: Record<(typeof ECOMMERCE_CORE_SERVICES)[number], { vi: string; en: string }> = {
-  'checkout-service': { vi: 'Cổng thanh toán & điều phối đơn hàng cốt lõi', en: 'Core checkout and order orchestration' },
-  'payment-service': { vi: 'Xử lý giao dịch & rollback thanh toán cốt lõi', en: 'Core payment processing and rollback' },
-  'inventory-service': { vi: 'Quản lý tồn kho & giữ chỗ sản phẩm cốt lõi', en: 'Core stock allocation and inventory' },
-};
-
-const EDUCATION_SERVICE_ROLES: Record<(typeof EDUCATION_SUGGESTED_SERVICES)[number], { vi: string; en: string }> = {
-  'student-api': { vi: 'Cổng sinh viên, đăng ký học phần & xem điểm', en: 'Student portal, enrollment & grades API' },
-  'course-service': { vi: 'Danh mục môn học & kiểm tra sức chứa lớp', en: 'Course catalog & seat capacity checks' },
-  'grade-service': { vi: 'Tra cứu & cập nhật điểm học phần', en: 'Grade lookup & recording service' },
-  'tuition-service': { vi: 'Công nợ & thanh toán học phí', en: 'Tuition balance & payment service' },
-};
 
 function normalizeError(error: unknown, isEn: boolean): AdminApiError {
   if (error instanceof AdminApiError) return error;
@@ -383,6 +369,50 @@ export default function AdminApp({
   const [workspaceReloading, setWorkspaceReloading] = React.useState(false);
   const [workspaceFieldError, setWorkspaceFieldError] = React.useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = React.useState<AdminApiError | null>(null);
+  const workspaceId = workspace?.id ?? null;
+  const onWorkspaceUpdatedRef = React.useRef(onWorkspaceUpdated);
+  onWorkspaceUpdatedRef.current = onWorkspaceUpdated;
+  const isEnRef = React.useRef(isEn);
+  isEnRef.current = isEn;
+  const [ecommerceVerified, setEcommerceVerified] = React.useState(false);
+  const [ecommerceAuthLoading, setEcommerceAuthLoading] = React.useState(isEcommerce);
+  const [ecommerceAuthError, setEcommerceAuthError] = React.useState<AdminApiError | null>(null);
+
+  const verifyEcommerceWorkspace = React.useCallback(
+    async (signal?: AbortSignal) => {
+      if (!isEcommerce || !workspaceId) return;
+      setEcommerceAuthLoading(true);
+      setEcommerceAuthError(null);
+      try {
+        const fresh = await fetchWorkspace(request, signal);
+        if (signal?.aborted) return;
+        if (fresh.id !== workspaceId) {
+          throw new AdminApiError('validation', 'Workspace identity mismatch');
+        }
+        onWorkspaceUpdatedRef.current?.(fresh);
+        setEcommerceVerified(true);
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) return;
+        setEcommerceVerified(false);
+        setEcommerceAuthError(normalizeError(err, isEnRef.current));
+      } finally {
+        if (!signal?.aborted) setEcommerceAuthLoading(false);
+      }
+    },
+    [isEcommerce, workspaceId, request],
+  );
+
+  React.useEffect(() => {
+    if (!isEcommerce) {
+      setEcommerceVerified(false);
+      setEcommerceAuthError(null);
+      setEcommerceAuthLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    void verifyEcommerceWorkspace(controller.signal);
+    return () => controller.abort();
+  }, [isEcommerce, verifyEcommerceWorkspace]);
 
   React.useEffect(() => {
     setWorkspaceDraft(workspace?.name ?? '');
@@ -1012,8 +1042,6 @@ export default function AdminApp({
       ];
 
   const currentNav = navItems.find((item) => item.id === activeSection) ?? navItems[0];
-  const workspaceDraftError = workspaceFieldError ?? (workspaceDraft.trim() ? validateWorkspaceName(workspaceDraft, isEn) : undefined);
-  const workspaceUnchanged = !workspace || workspaceDraft.trim() === workspace.name;
 
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col">
@@ -1106,6 +1134,48 @@ export default function AdminApp({
       </div>
     </div>
   );
+
+  if (isEcommerce && !ecommerceVerified) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex flex-col">
+          <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/92 backdrop-blur-md">
+            <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 h-15 flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-orange-700 truncate">
+                {isEn ? 'Admin Settings' : 'Cấu hình Admin'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0 min-w-0">
+                {workspace && onSwitchWorkspace && (
+                  <WorkspaceSelector id="admin-workspace-selector" workspace={workspace} workspaces={workspaces} hasSession onSelect={onSwitchWorkspace} />
+                )}
+                <Button variant="secondary" size="sm" onClick={onExit}>
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{isEn ? 'Back to Operations' : 'Quay lại Operations'}</span>
+                </Button>
+              </div>
+            </div>
+          </header>
+          <main className="flex-1 mx-auto w-full max-w-2xl px-4 py-10 space-y-4">
+            {ecommerceAuthLoading ? (
+              <Card>
+                <CardContent className="p-6 text-sm text-slate-600" role="status">
+                  {isEn ? 'Verifying Admin session…' : 'Đang xác thực phiên Admin…'}
+                </CardContent>
+              </Card>
+            ) : ecommerceAuthError ? (
+              <ErrorBanner
+                error={ecommerceAuthError}
+                isEn={isEn}
+                onRetry={() => void verifyEcommerceWorkspace()}
+                onReload={() => void verifyEcommerceWorkspace()}
+                onExit={onExit}
+              />
+            ) : null}
+          </main>
+        </div>
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -1292,121 +1362,36 @@ export default function AdminApp({
             )}
 
             {workspace && (
-              <Card data-testid="workspace-settings-card">
-                <CardHeader className="border-b border-slate-100">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle>{isEn ? 'Workspace' : 'Workspace hiện tại'}</CardTitle>
-                      <Badge tone="orange">{workspaceKindLabel(workspace.kind, isEn)}</Badge>
-                      <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">
-                        r{workspace.revision}
-                      </Badge>
-                    </div>
-                    <CardDescription>
-                      {isEn
-                        ? `Isolated local origin 127.0.0.1:${workspace.port}. Rename this workspace without changing monitored endpoints.`
-                        : `Origin cục bộ tách biệt 127.0.0.1:${workspace.port}. Đổi tên không làm thay đổi các endpoint đang giám sát.`}
-                    </CardDescription>
-                  </div>
-                </CardHeader>
-                <CardContent className="pt-4 space-y-3">
-                  {workspaceError && (
-                    <ErrorBanner
-                      error={workspaceError}
-                      isEn={isEn}
-                      onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                      onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                      onExit={onExit}
-                      onDismiss={() => setWorkspaceError(null)}
-                    />
-                  )}
-                  <form onSubmit={handleWorkspaceSave} className="flex flex-col sm:flex-row sm:items-end gap-3" noValidate>
-                    <div className="flex-1 min-w-0">
-                      <label htmlFor="workspace-name-input" className="block text-sm font-medium text-slate-800">
-                        {isEn ? 'Workspace name' : 'Tên workspace'}
-                      </label>
-                      <input
-                        id="workspace-name-input"
-                        type="text"
-                        required
-                        maxLength={WORKSPACE_NAME_MAX_LENGTH}
-                        value={workspaceDraft}
-                        onChange={(e) => {
-                          setWorkspaceDraft(e.target.value);
-                          setWorkspaceFieldError(null);
-                        }}
-                        aria-invalid={Boolean(workspaceDraftError)}
-                        aria-describedby={workspaceDraftError ? 'workspace-name-error' : 'workspace-name-help'}
-                        className={cn(
-                          'mt-1.5 h-9 w-full rounded-lg border bg-white px-3 text-sm text-slate-900',
-                          workspaceDraftError ? 'border-red-400' : 'border-slate-300',
-                        )}
-                      />
-                      {workspaceDraftError ? (
-                        <p id="workspace-name-error" role="alert" className="mt-1 text-xs text-red-700">
-                          {workspaceDraftError}
-                        </p>
-                      ) : (
-                        <p id="workspace-name-help" className="mt-1 text-xs text-slate-500">
-                          {isEn
-                            ? `Expected revision r${workspace.revision}.`
-                            : `Phiên bản kỳ vọng r${workspace.revision}.`}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {onReloadWorkspace && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          disabled={workspaceSaving || workspaceReloading}
-                          onClick={() => void handleWorkspaceReload()}
-                        >
-                          <RefreshCw className={cn('h-4 w-4', workspaceReloading && 'animate-spin')} aria-hidden="true" />
-                          {isEn ? 'Reload' : 'Tải lại'}
-                        </Button>
-                      )}
-                      <Button
-                        type="submit"
-                        disabled={workspaceSaving || workspaceReloading || workspaceUnchanged || Boolean(validateWorkspaceName(workspaceDraft, isEn))}
-                      >
-                        {workspaceSaving
-                          ? isEn
-                            ? 'Saving…'
-                            : 'Đang lưu…'
-                          : isEn
-                            ? 'Save name'
-                            : 'Lưu tên'}
-                      </Button>
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
+              <WorkspaceSettingsCard
+                workspace={workspace}
+                draft={workspaceDraft}
+                saving={workspaceSaving}
+                reloading={workspaceReloading}
+                fieldError={workspaceFieldError}
+                apiError={workspaceError}
+                isEn={isEn}
+                hasReload={Boolean(onReloadWorkspace)}
+                onDraftChange={(value) => {
+                  setWorkspaceDraft(value);
+                  setWorkspaceFieldError(null);
+                }}
+                onSave={handleWorkspaceSave}
+                onReload={() => void handleWorkspaceReload()}
+                renderError={(err) => (
+                  <ErrorBanner
+                    error={err}
+                    isEn={isEn}
+                    onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                    onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                    onExit={onExit}
+                    onDismiss={() => setWorkspaceError(null)}
+                  />
+                )}
+              />
             )}
 
             {/* KPI Summary Cards (Config only — no incident/health) */}
-            {isEcommerce && workspace ? (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <KpiCard
-                  label={isEn ? 'Fixed core services' : 'Dịch vụ lõi cố định'}
-                  value={formatNumber(ECOMMERCE_CORE_SERVICES.length, 0, locale)}
-                  icon={ServerCog}
-                  iconClassName="bg-orange-50 text-orange-600"
-                />
-                <KpiCard
-                  label={isEn ? 'Configuration mode' : 'Chế độ cấu hình'}
-                  value={isEn ? 'Read-only' : 'Chỉ đọc'}
-                  icon={Lock}
-                  iconClassName="bg-slate-100 text-slate-600"
-                />
-                <KpiCard
-                  label={isEn ? 'Workspace revision' : 'Phiên bản workspace'}
-                  value={`r${formatNumber(workspace.revision, 0, locale)}`}
-                  icon={Activity}
-                  iconClassName="bg-emerald-50 text-emerald-600"
-                />
-              </div>
-            ) : (
+            {!isEcommerce && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <KpiCard
                   label={endpointsEnabled ? (isEn ? 'Configured endpoints' : 'Endpoint đã cấu hình') : (isEn ? 'Configured services' : 'Dịch vụ đã cấu hình')}
@@ -1433,133 +1418,17 @@ export default function AdminApp({
               </div>
             )}
 
-            {/* ECOMMERCE READ-ONLY CORE SERVICES */}
-            {isEcommerce && (
-              <Card data-testid="ecommerce-core-services">
-                <CardHeader className="border-b border-slate-100">
-                  <div className="min-w-0">
-                    <CardTitle>{isEn ? 'Fixed core services' : 'Ba dịch vụ lõi cố định'}</CardTitle>
-                    <CardDescription>
-                      {isEn
-                        ? 'This workspace monitors the three platform core services in read-only mode. Adding or editing endpoints is disabled here.'
-                        : 'Workspace này giám sát ba dịch vụ lõi mặc định ở chế độ chỉ đọc. Không hỗ trợ thêm hoặc sửa endpoint tại đây.'}
-                    </CardDescription>
-                  </div>
-                  <Badge tone="neutral" className="shrink-0">
-                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isEn ? 'Read-only' : 'Chỉ đọc'}
-                  </Badge>
-                </CardHeader>
-                <CardContent className="pt-4">
-                  <div className="table-wrapper" tabIndex={0}>
-                    <table className="ops-data-table responsive-stack text-sm">
-                      <thead>
-                        <tr className="text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-                          <th className="py-2.5 px-3 border-b border-slate-200">{isEn ? 'Service' : 'Dịch vụ'}</th>
-                          <th className="py-2.5 px-3 border-b border-slate-200">{isEn ? 'Role' : 'Vai trò'}</th>
-                          <th className="py-2.5 px-3 border-b border-slate-200 text-right">{isEn ? 'Access' : 'Quyền sửa'}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ECOMMERCE_CORE_SERVICES.map((name) => (
-                          <tr key={name} className="hover:bg-slate-50/70 transition-colors">
-                            <th scope="row" className="py-3 px-3 border-b border-slate-100 text-left">
-                              <code className="font-mono text-sm font-semibold text-slate-900">{name}</code>
-                            </th>
-                            <td data-label={isEn ? 'Role' : 'Vai trò'} className="py-3 px-3 border-b border-slate-100 text-slate-600">
-                              {isEn ? ECOMMERCE_CORE_ROLES[name].en : ECOMMERCE_CORE_ROLES[name].vi}
-                            </td>
-                            <td data-label={isEn ? 'Access' : 'Quyền sửa'} className="py-3 px-3 border-b border-slate-100 sm:text-right">
-                              <Badge tone="neutral">
-                                <Lock className="h-3 w-3" aria-hidden="true" />
-                                {isEn ? 'Fixed · Read-only' : 'Cố định · Chỉ đọc'}
-                              </Badge>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+            {isEcommerce && <EcommerceCoreServicesCard isEn={isEn} />}
 
-            {/* EDUCATION SUGGESTED SERVICES */}
             {isEducation && activeSection === 'services' && (
-              <Card data-testid="education-suggested-services">
-                <CardHeader className="border-b border-slate-100">
-                  <div className="min-w-0">
-                    <CardTitle>{isEn ? 'Education services overview' : 'Dịch vụ giáo dục (gợi ý & đã cấu hình)'}</CardTitle>
-                    <CardDescription>
-                      {isEn
-                        ? 'Suggested service names are distinct from configured endpoints saved in the table below.'
-                        : 'Danh sách gợi ý được tách biệt rõ với các endpoint đã cấu hình lưu trong bảng bên dưới.'}
-                    </CardDescription>
-                  </div>
-                </CardHeader>
-                <CardContent className="pt-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                    {EDUCATION_SUGGESTED_SERVICES.map((name) => {
-                      const matching = services.filter((s) => s.name === name);
-                      const count = matching.length;
-                      const isConfigured = count > 0;
-                      return (
-                        <div
-                          key={name}
-                          className={cn(
-                            'rounded-xl border p-3.5 flex flex-col justify-between gap-3',
-                            isConfigured
-                              ? 'border-emerald-200 bg-emerald-50/40'
-                              : 'border-dashed border-slate-300 bg-slate-50/60',
-                          )}
-                        >
-                          <div className="space-y-1.5 min-w-0">
-                            <div className="flex items-start justify-between gap-2">
-                              <code className="font-mono text-xs font-bold text-slate-900 break-all">{name}</code>
-                            </div>
-                            <p className="text-xs text-slate-600">
-                              {isEn ? EDUCATION_SERVICE_ROLES[name].en : EDUCATION_SERVICE_ROLES[name].vi}
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            {isConfigured ? (
-                              <Badge tone="success" dot>
-                                {isEn
-                                  ? `Configured (${count})`
-                                  : `Đã cấu hình (${count})`}
-                              </Badge>
-                            ) : (
-                              <Badge tone="neutral">
-                                {isEn ? 'Suggested · Not configured' : 'Gợi ý · Chưa cấu hình'}
-                              </Badge>
-                            )}
-                            {!endpointsEnabled && matching[0] ? (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => openEditEditor(matching[0])}
-                              >
-                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                                {isEn ? 'Edit' : 'Sửa'}
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant={isConfigured ? 'secondary' : 'subtle'}
-                                disabled={servicesError?.kind === 'forbidden'}
-                                onClick={() => openCreateEditor({ name, method: 'GET', route: '/' })}
-                              >
-                                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                                {isEn ? 'Add' : 'Thêm'}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </CardContent>
-              </Card>
+              <EducationSuggestedCard
+                services={services}
+                endpointsEnabled={endpointsEnabled}
+                disabled={servicesError?.kind === 'forbidden'}
+                isEn={isEn}
+                onAdd={(name) => openCreateEditor({ name, method: 'GET', route: '/' })}
+                onEdit={openEditEditor}
+              />
             )}
 
             {/* SERVICES SECTION */}

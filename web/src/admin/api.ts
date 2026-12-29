@@ -303,26 +303,34 @@ export async function verifyServiceEndpoint(
   );
 }
 
+function parseWorkspaceResponse(body: unknown): WorkspaceInfo {
+  if (!isValidWorkspace(body)) {
+    throw new AdminApiError('validation', 'Invalid workspace response');
+  }
+  return body;
+}
+
+export async function fetchWorkspace(
+  request: AdminRequestFn,
+  signal?: AbortSignal,
+): Promise<WorkspaceInfo> {
+  return requestJson(request, ADMIN_PATHS.workspace, { method: 'GET', signal }, parseWorkspaceResponse);
+}
+
 export async function updateWorkspace(
   request: AdminRequestFn,
   payload: { name: string; revision: number },
   signal?: AbortSignal,
 ): Promise<WorkspaceInfo> {
-  const name = payload.name.trim();
   return requestJson(
     request,
     ADMIN_PATHS.workspace,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, revision: payload.revision }),
+      body: JSON.stringify({ name: payload.name.trim(), revision: payload.revision }),
       signal,
     },
-    (body) => {
-      if (!isValidWorkspace(body)) {
-        throw new AdminApiError('validation', 'Invalid workspace response');
-      }
-      return body;
-    },
+    parseWorkspaceResponse,
   );
 }

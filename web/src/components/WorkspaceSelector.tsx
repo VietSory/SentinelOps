@@ -34,18 +34,14 @@ export function WorkspaceSelector({
     <div className={cn('inline-flex items-center gap-1.5 min-w-0', className)}>
       <Layers className="h-4 w-4 text-orange-600 shrink-0 hidden sm:block" aria-hidden="true" />
       <label htmlFor={id} className="sr-only">
-        {isEn ? 'Select workspace' : 'Chọn workspace'}
+        Workspace
       </label>
       <select
         id={id}
         data-testid="workspace-selector"
         value={workspace.id}
         title={switchHint}
-        aria-label={
-          isEn
-            ? `Workspace (${switchHint})`
-            : `Workspace (${switchHint})`
-        }
+        aria-label="Workspace"
         onChange={(event) => {
           const next = options.find((item) => item.id === event.target.value);
           if (!next || next.id === workspace.id) return;
