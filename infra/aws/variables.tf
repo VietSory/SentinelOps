@@ -357,6 +357,33 @@ variable "edge_grafana_node_port" {
   }
 }
 
+variable "workspaces_enabled" {
+  description = "Opt-in isolated Education workspace CloudFront distribution, NodePort, Cognito client, and workspace groups; requires edge_enabled and operator_identity_enabled."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.workspaces_enabled || (var.edge_enabled && var.operator_identity_enabled)
+    error_message = "workspaces_enabled requires both edge_enabled and operator_identity_enabled."
+  }
+}
+
+variable "edge_education_node_port" {
+  description = "Dedicated NodePort Service for the Education workspace API/UI when workspaces_enabled is true."
+  type        = number
+  default     = 30083
+  validation {
+    condition = (
+      floor(var.edge_education_node_port) == var.edge_education_node_port &&
+      var.edge_education_node_port >= 30000 &&
+      var.edge_education_node_port <= 32767 &&
+      var.edge_education_node_port != var.edge_api_node_port &&
+      var.edge_education_node_port != var.edge_grafana_node_port
+    )
+    error_message = "Education NodePort must be an integer in 30000-32767, different from the API and Grafana NodePorts."
+  }
+}
+
 variable "demo_alert_emails" {
   description = "Recipients of demo alert emails (SNS email subscriptions). Provide outside Git, e.g. TF_VAR_demo_alert_emails."
   type        = list(string)

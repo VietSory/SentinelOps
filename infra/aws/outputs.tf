@@ -123,3 +123,12 @@ output "demo_alerts_topic_arn" {
   description = "SNS topic for demo alert emails; pass to render_worker_manifests --alerts-topic-arn."
   value       = aws_sns_topic.demo_alerts.arn
 }
+
+output "workspace_binding" {
+  description = "Public Education workspace CloudFront domain, NodePort, and Cognito audience; null when disabled."
+  value = var.workspaces_enabled ? {
+    education_domain    = aws_cloudfront_distribution.education[0].domain_name
+    education_node_port = var.edge_education_node_port
+    education_audience  = aws_cognito_user_pool_client.education[0].id
+  } : null
+}
