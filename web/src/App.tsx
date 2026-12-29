@@ -117,6 +117,8 @@ export interface LiveVisualBinding {
   onRefresh:()=>void; onRecentTraces:()=>void;
   adminHref?: string | null;
   onOpenAdmin?: () => void;
+  workspaceSelector?: React.ReactNode;
+  showDemoLink?: boolean;
   externalIncidentsPanel?: React.ReactNode;
   externalOnly?: boolean;
   feedPending?: boolean;
@@ -539,8 +541,9 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700">
+              <div className="flex items-center gap-2 shrink-0 min-w-0">
+                {live?.workspaceSelector}
+                <span className={cn('rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700', live?.workspaceSelector && 'hidden md:inline-flex')}>
                   {live ? (live.connected ? (isEn?'Live data':'Dữ liệu trực tiếp') : (isEn?'Not connected':'Chưa kết nối')) : (isEn ? 'Demo data' : 'Dữ liệu mô phỏng')}
                 </span>
                 {pendingRemediationsCount > 0 && section !== 'remediation' && (
@@ -615,7 +618,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
             )}
 
             {live?.notice}
-            {live?.connected && !live.externalOnly && <div className="mb-4 flex flex-wrap gap-3"><Button variant="secondary" size="sm" onClick={live.onRefresh}>{isEn?'Refresh live data':'Làm mới dữ liệu'}</Button><a className="text-sm text-orange-700 underline self-center" href="/ui/demo/">{isEn?'Original simulation':'Bản mô phỏng gốc'}</a></div>}
+            {live?.connected && !live.externalOnly && <div className="mb-4 flex flex-wrap gap-3"><Button variant="secondary" size="sm" onClick={live.onRefresh}>{isEn?'Refresh live data':'Làm mới dữ liệu'}</Button>{live.showDemoLink!==false&&<a className="text-sm text-orange-700 underline self-center" href="/ui/demo/">{isEn?'Original simulation':'Bản mô phỏng gốc'}</a>}</div>}
             {!live?.connected && live ? live.gate : <>
             {live?.externalOnly || live?.feedPending ? null : incidentUnavailable ? (
               <div className="min-w-0 rounded-xl border bg-white p-8 text-slate-500 break-words [overflow-wrap:anywhere]" role="status">
