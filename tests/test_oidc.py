@@ -312,3 +312,23 @@ def test_api_answers_401_not_500_for_invalid_time_claims():
             assert answer.status_code == 401, claims
         assert api.get('/ready/incidents', headers={
             'Authorization': 'Bearer ' + token('sentinelops/incidents.read', nbf=int(time.time()) - 10)}).status_code == 200
+
+
+def test_eks_workspace_requires_signed_membership_in_addition_to_client_scopes():
+    edu = verifier(workspace_id='education', audience_claim='client_id', login_domain='https://login.example')
+    config = edu.config
+
+    def access(groups, client=AUDIENCE):
+        return token(config.operator_scope + ' ' + config.admin_scope, aud=None, token_use='access',
+                     client_id=client, **{'cognito:groups': groups})
+
+    for groups in (None, [], 'education-admins', ['ecommerce-admins'], ['education-admins', 1]):
+        with pytest.raises(ScopeMissing):
+            identify(edu, access(groups))
+    with pytest.raises(TokenRejected):
+        identify(edu, access(['education-admins'], 'other-client'))
+    operator = access(['education-operators'])
+    assert identify(edu, operator)[0] == 'operator'
+    with pytest.raises(ScopeMissing):
+        asyncio.run(edu.identify(operator, required_scope=config.admin_scope))
+    assert asyncio.run(edu.identify(access(['education-admins']), required_scope=config.admin_scope))[0] == 'admin'

@@ -27,27 +27,39 @@ class Workspace:
     id: str
     kind: str
     active: tuple[str, ...]
+    origins: dict[str, str] | None = None
+
+    def describe(self, item):
+        if self.origins:
+            return {**item, "origin": self.origins[item["id"]]}
+        return item
 
     def public_config(self):
         # Never link to a previously registered port that is no longer served.
         catalog = {item["id"]: item for item in self.directory.list()}
-        return {"workspace": catalog[self.id], "workspaces": [catalog[key] for key in self.active]}
+        # Hosted workspaces own independent catalogs. Peer links use stable
+        # deployment names and never query another workspace's database.
+        if self.origins:
+            for key in self.active:
+                catalog.setdefault(key, dict(id=key, kind=key, name=key.capitalize(), port=443, revision=1))
+        return {"workspace": self.describe(catalog[self.id]),
+                "workspaces": [self.describe(catalog[key]) for key in self.active]}
 
     def install(self, app, authorize_admin, authorize_operator):
         @app.get("/v1/operations/workspace")
         def operations_workspace(actor=Depends(authorize_operator)):
-            return self.directory.get(self.id)
+            return self.describe(self.directory.get(self.id))
 
         @app.get("/v1/admin/workspace")
         def current(actor=Depends(authorize_admin)):
-            return self.directory.get(self.id)
+            return self.describe(self.directory.get(self.id))
 
         @app.put("/v1/admin/workspace")
         def rename(body: dict, actor=Depends(authorize_admin)):
             if set(body) != {"name", "revision"}:
                 raise ApiError(422, "invalid_workspace", "Supply name and revision")
             try:
-                return self.directory.rename(self.id, body["name"], body["revision"], actor=actor)
+                return self.describe(self.directory.rename(self.id, body["name"], body["revision"], actor=actor))
             except ValueError:
                 raise ApiError(422, "invalid_workspace", "Invalid workspace name or revision") from None
             except WorkspaceConflict:

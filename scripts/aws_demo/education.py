@@ -317,3 +317,73 @@ def render(images: dict[str, str]) -> list[dict]:
             },
         ),
     ]
+
+
+def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list) -> list[dict]:
+    """Bind the two OIDC applications without sharing a Secret, PVC or service account."""
+    from sentinelops.eks_workspace import workspace_origins
+    from sentinelops.oidc import OidcConfig
+
+    binding = tf['workspace_binding']
+    if not isinstance(binding, dict):
+        raise ValueError('Invalid Terraform workspace binding')
+    shop, school = tf['edge_domain'], binding.get('education_domain')
+    workspace_origins(shop, school)
+    port = binding.get('education_node_port')
+    if type(port) is not int or not 30000 <= port <= 32767 or port == tf['edge_api_node_port']:
+        raise ValueError('Education requires a distinct NodePort')
+    config = api_docs[0]['data']
+    audience = binding.get('education_audience')
+    if audience == config['SENTINELOPS_OIDC_AUDIENCE']:
+        raise ValueError('Education requires its own Cognito client')
+    OidcConfig(issuer=config['SENTINELOPS_OIDC_ISSUER'], audience=audience,
+               jwks_url=config['SENTINELOPS_OIDC_JWKS_URL'], audience_claim=config['SENTINELOPS_OIDC_AUDIENCE_CLAIM'],
+               login_domain=config['SENTINELOPS_OIDC_LOGIN_DOMAIN'])
+
+    def workspace_env(key):
+        return [{'name': 'SENTINELOPS_WORKSPACE_ID', 'value': key},
+                {'name': 'SENTINELOPS_ECOMMERCE_DOMAIN', 'value': shop},
+                {'name': 'SENTINELOPS_EDUCATION_DOMAIN', 'value': school}]
+
+    def claim(key, namespace):
+        return {'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim',
+                'metadata': {'name': key + '-workspace', 'namespace': namespace},
+                'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': STORAGE_CLASS,
+                         'resources': {'requests': {'storage': '1Gi'}}}}
+
+    controller = next(d for d in worker_docs if d['kind'] == 'Deployment'
+                      and d['metadata']['name'] == 'remediation-controller')
+    pod = controller['spec']['template']['spec']
+    shop_ui = next(c for c in pod['containers'] if c['name'] == 'operator-ui')
+    shop_ui['env'].extend(workspace_env('ecommerce'))
+    shop_ui['volumeMounts'].append({'name': 'workspace', 'mountPath': '/workspace'})
+    pod['volumes'].append({'name': 'workspace', 'persistentVolumeClaim': {'claimName': 'ecommerce-workspace'}})
+
+    env = workspace_env('education')
+    for name in ('SENTINELOPS_ENV', 'SENTINELOPS_OIDC_ISSUER', 'SENTINELOPS_OIDC_JWKS_URL',
+                 'SENTINELOPS_OIDC_LOGIN_DOMAIN', 'SENTINELOPS_OIDC_AUDIENCE_CLAIM'):
+        env.append({'name': name, 'value': config[name]})
+    env.append({'name': 'SENTINELOPS_OIDC_AUDIENCE', 'value': audience})
+    name = 'education-ui'
+    health = {'httpGet': {'path': '/health', 'port': 8000}, 'periodSeconds': 10, 'timeoutSeconds': 3}
+    ui = {
+        'name': name, 'image': images['operator-ui'], 'imagePullPolicy': 'IfNotPresent',
+        'command': ['python', '-m', 'uvicorn', 'sentinelops.eks_workspace:create_eks_app', '--factory',
+                    '--host', '0.0.0.0', '--port', '8000', '--no-access-log', '--no-proxy-headers'],
+        'env': env, 'ports': [{'name': 'http', 'containerPort': 8000}],
+        'startupProbe': {**health, 'failureThreshold': 30}, 'readinessProbe': health, 'livenessProbe': health,
+        'securityContext': _hardening(), 'resources': _resources('100m', '256Mi', '1', '1Gi'),
+        'volumeMounts': [{'name': 'workspace', 'mountPath': '/workspace'}, {'name': 'tmp', 'mountPath': '/tmp'}],
+    }
+    service = _service(name, [('http', 8000)])
+    service['spec']['type'] = 'NodePort'
+    service['spec']['ports'][0]['nodePort'] = port
+    return [
+        claim('ecommerce', controller['metadata']['namespace']),
+        claim('education', NAMESPACE),
+        *render({key: images[key] for key in IMAGE_KEYS}),
+        _deployment(name, [ui], uid=10001, strategy='Recreate',
+                    volumes=[{'name': 'workspace', 'persistentVolumeClaim': {'claimName': 'education-workspace'}},
+                             {'name': 'tmp', 'emptyDir': {'sizeLimit': '64Mi'}}]),
+        service,
+    ]

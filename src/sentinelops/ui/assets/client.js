@@ -88,7 +88,9 @@ export class CognitoLogin {
         config.callback_path !== '/ui/callback' || !Array.isArray(config.scopes) || config.scopes.length > 16 ||
         config.scopes.some(s => typeof s !== 'string' || !s || /\s/.test(s)) ||
         new Set(config.scopes).size !== config.scopes.length || !config.scopes.includes('openid') ||
-        !config.scopes.includes(config.read_scope) || !config.scopes.includes(config.approval_scope) ||
+        !config.scopes.includes(config.read_scope) ||
+        (!config.scopes.includes(config.approval_scope) &&
+          !(config.external_only === true && config.workspace?.kind === 'education' && config.approval_scope === undefined)) ||
         (config.admin_scope !== undefined && (!config.scopes.includes(config.admin_scope) ||
           [config.read_scope, config.approval_scope, 'openid'].includes(config.admin_scope))) ||
         config.read_scope === config.approval_scope || new URL(origin).origin !== origin ||

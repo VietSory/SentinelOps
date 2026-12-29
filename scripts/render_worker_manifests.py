@@ -445,6 +445,8 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
             'settings=Settings.from_env()\n'
             'if settings.environment in LOCAL_ENVIRONMENTS or settings.oidc is None or not settings.oidc.login_domain: '
             'raise ValueError("exposed UI requires non-local OIDC hosted login")\n'
+            'if "SENTINELOPS_WORKSPACE_ID" in os.environ:\n'
+            '    from sentinelops.eks_workspace import create_eks_app as create_app\n'
             'uvicorn.run(create_app(settings),host="0.0.0.0",port=8000,access_log=False)'
         )
         ui_env = [{'name': 'SENTINELOPS_ENV', 'value': environment},
