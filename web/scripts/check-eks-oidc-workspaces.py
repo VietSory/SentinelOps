@@ -438,6 +438,11 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             panel = page.get_by_test_id("external-incidents-section")
             err_box = panel.get_by_test_id("external-incidents-error")
             err_box.wait_for()
+            assert "Hãy kiểm tra kết nối" in err_box.inner_text()
+            page.get_by_role("button", name=re.compile("^en$", re.I)).click()
+            err_box.get_by_text(re.compile("Check your connection")).wait_for()
+            page.get_by_role("button", name=re.compile("^vi$", re.I)).click()
+            err_box.get_by_text(re.compile("Hãy kiểm tra kết nối")).wait_for()
             assert panel.get_by_test_id("external-incidents-empty").count() == 0
             assert all(not re.search(r"\d", label) for label in panel.get_by_role("tab").all_inner_texts())
             _assert_no_token_leak(page, secrets, "edu_ops_disconnect")
