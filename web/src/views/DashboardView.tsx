@@ -30,7 +30,7 @@ export interface DashboardViewProps {
   incidents: Incident[];
   remediations: RemediationProposal[];
   services: ServiceHealthOverview[];
-  live?: {trend:{slot:string;incidents:number;latencyMs:number|null}[]};
+  live?: {proposalsReady?:boolean;trend:{slot:string;incidents:number;latencyMs:number|null}[]};
   onOpenIncident: (incidentId: string) => void;
   onNavigate: (section: NavSection, incidentId?: string) => void;
 }
@@ -336,32 +336,40 @@ export function DashboardView({
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
             Remediation Success
           </p>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span
-              className={cn(
-                'text-3xl font-bold',
-                Number.isFinite(remediationSuccessRate) ? 'text-emerald-700' : 'text-slate-500',
-              )}
-            >
-              {Number.isFinite(remediationSuccessRate) ? `${formatNumber(remediationSuccessRate, 0, locale)}%` : '—'}
-            </span>
-            <span className="text-xs font-medium text-slate-500">
-              ({executionSummary.successful}/{executionSummary.completed})
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            {pendingRemediations.length > 0 ? (
-              <span className="text-orange-700 font-semibold">
-                {isEn
-                  ? `${pendingRemediations.length} awaiting approval`
-                  : `${pendingRemediations.length} đề xuất chờ duyệt`}
-              </span>
-            ) : isEn ? (
-              'No pending approvals'
-            ) : (
-              'Không có đề xuất tồn đọng'
-            )}
-          </p>
+          {live?.proposalsReady === false ? (
+            <p className="mt-2 text-sm text-slate-500">
+              {isEn ? 'Proposal data unavailable' : 'Chưa có dữ liệu đề xuất'}
+            </p>
+          ) : (
+            <>
+              <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+                <span
+                  className={cn(
+                    'text-3xl font-bold',
+                    Number.isFinite(remediationSuccessRate) ? 'text-emerald-700' : 'text-slate-500',
+                  )}
+                >
+                  {Number.isFinite(remediationSuccessRate) ? `${formatNumber(remediationSuccessRate, 0, locale)}%` : '—'}
+                </span>
+                <span className="text-xs font-medium text-slate-500">
+                  ({executionSummary.successful}/{executionSummary.completed})
+                </span>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                {pendingRemediations.length > 0 ? (
+                  <span className="text-orange-700 font-semibold">
+                    {isEn
+                      ? `${pendingRemediations.length} awaiting approval`
+                      : `${pendingRemediations.length} đề xuất chờ duyệt`}
+                  </span>
+                ) : isEn ? (
+                  'No pending approvals'
+                ) : (
+                  'Không có đề xuất tồn đọng'
+                )}
+              </p>
+            </>
+          )}
         </Card>
       </section>
 

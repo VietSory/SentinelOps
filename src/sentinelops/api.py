@@ -278,6 +278,13 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['external_incidents_enabled'] = True
             if signals_enabled:
                 payload['latency_signals_enabled'] = True
+            # A standalone endpoint demo has no internal incident or observability feeds.
+            # A configured but unhealthy store must still surface its errors.
+            if (dynamic_slo_runtime is not None and payload.get('endpoints_enabled')
+                    and repository is None and not settings.control_database_url
+                    and not settings.runbook_proposal_store
+                    and not any(route.path.startswith('/v1/observability/') for route in app.routes)):
+                payload['external_only'] = True
             return payload
         return {'mode': 'unavailable'}
 

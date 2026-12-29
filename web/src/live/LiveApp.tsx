@@ -184,8 +184,10 @@ export default function LiveApp() {
   const adminScope=getAdminScope(authConfig);
   const externalIncidentsEnabled=isExternalIncidentsEnabled(authConfig);
   const [state,setState]=React.useState<Row>(initial), [mode,setMode]=React.useState('loading');
+  const externalOnly=mode==='manual'&&externalIncidentsEnabled&&authConfig?.external_only===true;
+  const [externalSessionActive,setExternalSessionActive]=React.useState(false);
   const [authSwitchNotice,setAuthSwitchNotice]=React.useState('');
-  const hasSession=Boolean(state.session||adminSessionActive);
+  const hasSession=Boolean(state.session||adminSessionActive||externalSessionActive);
   const routeRef=React.useRef<AppRoute>(route);
   const modeRef=React.useRef<string>(mode);
   const hasSessionRef=React.useRef<boolean>(hasSession);
@@ -210,12 +212,12 @@ export default function LiveApp() {
   const hydrationSessionRef=React.useRef<HydrationSession|null>(null);
   const [explanations,setExplanations]=React.useState<Record<string,ExplanationLoad>>({});
   const explanationSession=React.useRef<ExplanationSession|null>(null);
-  const [overview,setOverview]=React.useState<Row|null>(null),[telemetryError,setTelemetryError]=React.useState('');
+  const [overview,setOverview]=React.useState<Row|null>(null),[telemetryError,setTelemetryError]=React.useState(false);
   const [risk,setRisk]=React.useState<Row|null>(null),[episodes,setEpisodes]=React.useState<{key:string,values:string[]}|null>(null);
   const [riskError,setRiskError]=React.useState(false);
   const [traceData,setTraceData]=React.useState<Record<string,Row>>({}),[traceError,setTraceError]=React.useState('');
   const traceRun=React.useRef(0);
-  const [allProposals,setAllProposals]=React.useState<Row|null>(null), [watchError,setWatchError]=React.useState('');
+  const [allProposals,setAllProposals]=React.useState<Row|null>(null), [watchError,setWatchError]=React.useState(false);
   const actionFeedRef=React.useRef<Record<string,Row[]>>({});
   const [proposalActions,setProposalActions]=React.useState<Row[]>([]);
   const exportAbortRef=React.useRef<AbortController|null>(null);
@@ -235,6 +237,7 @@ export default function LiveApp() {
     pendingOpsSessionRef.current=null;
     clearPendingReturnPath();
     setAdminSessionActive(false);
+    setExternalSessionActive(false);
     setTokenHasAdmin(null);
     setAdminForbidden(false);
     setAuthSwitchNotice('');
@@ -310,7 +313,12 @@ export default function LiveApp() {
   }),[disconnect,isEn]);
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
-    onUnauthorized:disconnect,
+    onUnauthorized:()=>{
+      disconnect();
+      setError(document.documentElement.lang==='en'
+        ? 'Operations session expired or invalid. Sign in again.'
+        : 'Phiên Operations đã hết hạn hoặc không hợp lệ. Hãy đăng nhập lại.');
+    },
   }),[disconnect]);
   React.useEffect(()=>{
     let disposed=false;
@@ -362,7 +370,7 @@ export default function LiveApp() {
     }
     // A redirect to Cognito must retain the one-use PKCE transaction. Only the
     // explicit Disconnect/expiry path removes it; pagehide clears private data.
-    const hide=()=>{accessTokenRef.current=null;pendingOpsSessionRef.current=null;client.current=null;login.current?.suspend();engine.current?.disconnect();setAdminSessionActive(false);setAllProposals(null);};
+    const hide=()=>{accessTokenRef.current=null;pendingOpsSessionRef.current=null;client.current=null;login.current?.suspend();engine.current?.disconnect();setAdminSessionActive(false);setExternalSessionActive(false);setAllProposals(null);};
     void boot();window.addEventListener('pagehide',hide);
     return()=>{disposed=true;window.removeEventListener('pagehide',hide);disconnect();};
   },[disconnect]);
@@ -375,15 +383,15 @@ export default function LiveApp() {
       const body=await activeClient.get('/v1/runbook-proposals?limit=100',signal);
       if(signal?.aborted || activeClient!==client.current)return;
       if(!Array.isArray(body.items)||typeof body.has_more!=='boolean'||body.items.some((row:Row)=>!validProposal.current(row)))throw new Error('Invalid proposal feed');
-      setAllProposals(body);setWatchError('');
+      setAllProposals(body);setWatchError(false);
     }catch(e:any){
       if(signal?.aborted || e?.name==='AbortError' || activeClient!==client.current)return;
-      if(e.status===401||e.status===403)disconnect();else setWatchError(e.message);
+      if(e.status===401||e.status===403)disconnect();else setWatchError(true);
     }
   },[disconnect]);
 
   React.useEffect(()=>{
-    if(!state.session){client.current=null;setAllProposals(null);setWatchError('');return;}
+    if(!state.session){client.current=null;setAllProposals(null);setWatchError(false);return;}
     if(isAdmin)return;
     const controller=new AbortController();
     void readProposals(controller.signal);
@@ -696,12 +704,12 @@ export default function LiveApp() {
   },[loadedRows,feedReady,pagesLoading,state.listLoading,state.listError,feedUpdatedAt,loadExplanation]);
 
   React.useEffect(()=>{
-    if(!state.session){setContexts({});setOverview(null);setTelemetryError('');setTraceData({});setTraceError('');traceRun.current++;return;}
+    if(!state.session){setContexts({});setOverview(null);setTelemetryError(false);setTraceData({});setTraceError('');traceRun.current++;return;}
     if(isAdmin)return;
     let cancelled=false;const abort=new AbortController();const activeClient=client.current;
     const read=async()=>{
-      try{const value=await activeClient.get('/v1/observability/overview',abort.signal,{timeoutMs:30000});if(value.schema_version!=='live-observability/v1'||!Array.isArray(value.services))throw new Error('Invalid telemetry response');if(!cancelled){setOverview(value);setTelemetryError(value.unavailable?.length?'Some telemetry sources are unavailable':'');}}
-      catch(e:any){if(cancelled)return;if(e.status===401||e.status===403)disconnect();else{setOverview(null);setTelemetryError(e.message);}}
+      try{const value=await activeClient.get('/v1/observability/overview',abort.signal,{timeoutMs:30000});if(value.schema_version!=='live-observability/v1'||!Array.isArray(value.services))throw new Error('Invalid telemetry response');if(!cancelled){setOverview(value);setTelemetryError(Boolean(value.unavailable?.length));}}
+      catch(e:any){if(cancelled)return;if(e.status===401||e.status===403)disconnect();else{setOverview(null);setTelemetryError(true);}}
     };
     void read();const timer=setInterval(()=>void read(),30000);
     return()=>{cancelled=true;abort.abort();clearInterval(timer);};
@@ -810,6 +818,7 @@ export default function LiveApp() {
     }
   };
   const connectManual=async(value:string,incidentId:string|null)=>{
+    setError('');
     accessTokenRef.current=value;
     setTokenHasAdmin(hasJwtScope(value,adminScope));
     setAdminForbidden(false);
@@ -823,10 +832,15 @@ export default function LiveApp() {
     }
     pendingOpsSessionRef.current=null;
     setAdminSessionActive(false);
+    if(externalOnly){
+      // The external panel authenticates its own requests. Do not start internal polling.
+      setExternalSessionActive(true);
+      return;
+    }
     setLinkedIncidentId(incidentId);
     await engine.current.connect(value,{incidentId});
   };
-  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
+  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{isAdmin?tr('Dùng chung phiên Cognito với Operations. Quyền cấu hình yêu cầu admin scope được cấu hình.','Shares your Cognito session with Operations. Configuration access requires the configured admin scope.'):externalOnly?tr('Đăng nhập để xem sự cố dịch vụ ngoài.','Sign in to view external incidents.'):tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.')}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;
@@ -834,7 +848,14 @@ export default function LiveApp() {
   const approvedAt=(state.proposals??[]).map((r:Row)=>r.approval?.decision==='approve'?r.approval.approved_at:null).find(Boolean)??null;
   const steps=state.detail&&lead!==null&&onsetRecord?incidentTimeline({warning:new Date(Date.parse(onsetRecord.observedAt)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:onsetRecord.observedAt,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
-  const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{state.listError&&<Notice error>{state.listError.message}</Notice>}{pagesError&&<Notice error>{pagesError}</Notice>}{watchError&&<Notice error>{watchError}</Notice>}{telemetryError&&<Notice error>{telemetryError}</Notice>}{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
+  const notices=<div className="space-y-3 mb-5">{state.session&&<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{
+    state.listError ? <Notice error>{tr('Không đọc được danh sách sự cố nội bộ. Dữ liệu đã tải có thể đã cũ.','Internal incident feed unavailable. Previously loaded data may be stale.')}</Notice>
+      : state.session&&!feedReady&&<p role="status">{tr('Đang tải sự cố nội bộ…','Loading internal incidents…')}</p>
+  }{pagesError&&<Notice error>{pagesError}</Notice>}{
+    watchError&&<Notice error>{tr('Không đọc được đề xuất khắc phục. Dữ liệu đã tải có thể đã cũ.','Remediation proposals unavailable. Previously loaded data may be stale.')}</Notice>
+  }{
+    telemetryError&&<Notice error>{tr('Không đọc được một số nguồn dữ liệu giám sát.','Some telemetry sources are unavailable.')}</Notice>
+  }{traceError&&state.session&&<Notice>{tr('Trace: ','Trace: ')}{traceError}</Notice>}{state.session&&<p className="text-xs text-slate-500">{tr('Telemetry từ Prometheus; incident trong feed đã tải. Cạnh trace theo span đã ghi nhận.','Telemetry from Prometheus; incidents from loaded feed. Trace edges follow recorded spans.')} {overview?.as_of&&`${tr('Đo lúc','Observed')} ${stamp(overview.as_of,locale)}`}{pagesLoading&&` · ${tr('Đang tải toàn bộ incident…','Loading all incidents…')}`}{remainingCursor&&!pagesLoading&&<Button size="sm" variant="ghost" onClick={()=>void loadMorePages()}>{tr('Tải thêm incident','Load more incidents')}</Button>}</p>}</div>;
   const verificationCompleteness:VerificationCompleteness=React.useMemo(()=>{
     const detailStatus:VerificationCompletenessState=state.detailLoading?'loading':selectedId&&revision?'complete':'unavailable';
     return {
@@ -970,12 +991,13 @@ export default function LiveApp() {
       </div>
     );
   }
-  return <App live={{...data,connected:state.session,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
-    header:state.session?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
+  const connected=Boolean(state.session||externalSessionActive);
+  return <App live={{...data,connected,externalOnly,feedPending:!feedReady,proposalsReady:Boolean(allProposals)&&!watchError,selectedId:state.selected||'',linkedIncidentId,onSelect:select,gate,
+    header:connected?<Button size="sm" variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Ngắt kết nối','Disconnect')}</Button>:null,
     notice:notices,reviewPanel:review,journal,trend:data.trend,
     adminHref:adminScope?ADMIN_PATH:null,
     onOpenAdmin:adminScope?openAdmin:undefined,
-    externalIncidentsPanel:state.session&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents latencySignalsEnabled={authConfig?.latency_signals_enabled===true} investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
+    externalIncidentsPanel:connected&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents latencySignalsEnabled={authConfig?.latency_signals_enabled===true} investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,
     buildVerificationRecord}}/>;

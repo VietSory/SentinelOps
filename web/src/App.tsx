@@ -118,6 +118,9 @@ export interface LiveVisualBinding {
   adminHref?: string | null;
   onOpenAdmin?: () => void;
   externalIncidentsPanel?: React.ReactNode;
+  externalOnly?: boolean;
+  feedPending?: boolean;
+  proposalsReady?: boolean;
   buildVerificationRecord?: (
     incident: Incident,
     remediation?: RemediationProposal,
@@ -127,7 +130,8 @@ export interface LiveVisualBinding {
 }
 export default function App({live}: {live?:LiveVisualBinding}) {
   const { locale, setLocale, isEn } = useLocale();
-  const [section, setSection] = React.useState<NavSection>('dashboard');
+  const [selectedSection, setSection] = React.useState<NavSection>('dashboard');
+  const section = live?.externalOnly ? 'incidents' : selectedSection;
   const linkedIncidentId = live?.linkedIncidentId;
   React.useEffect(() => {
     if (linkedIncidentId) setSection('incident-detail');
@@ -384,6 +388,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
         className="flex-1 px-3 py-4 space-y-1"
       >
         {NAV_ITEMS.map((item) => {
+          if (live?.externalOnly && item.id !== 'incidents') return null;
           const Icon = item.icon;
           const active = activeNavId === item.id;
           const badgeCount =
@@ -598,16 +603,21 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                     {isEn ? currentMeta.pageTitleEn : currentMeta.pageTitleVi}
                   </h1>
                   <p className="mt-1 text-sm text-slate-500">
-                    {isEn ? currentMeta.pageSubtitleEn : currentMeta.pageSubtitleVi}
+                    {
+                      live?.externalOnly
+                        ? (isEn ? 'Only external services are configured. Filter by service or route to investigate an incident.'
+                                : 'Chỉ có dịch vụ ngoài được cấu hình. Lọc theo dịch vụ hoặc đường dẫn để điều tra sự cố.')
+                        : (isEn ? currentMeta.pageSubtitleEn : currentMeta.pageSubtitleVi)
+                    }
                   </p>
                 </div>
               </div>
             )}
 
             {live?.notice}
-            {live?.connected && <div className="mb-4 flex flex-wrap gap-3"><Button variant="secondary" size="sm" onClick={live.onRefresh}>{isEn?'Refresh live data':'Làm mới dữ liệu'}</Button><a className="text-sm text-orange-700 underline self-center" href="/ui/demo/">{isEn?'Original simulation':'Bản mô phỏng gốc'}</a></div>}
+            {live?.connected && !live.externalOnly && <div className="mb-4 flex flex-wrap gap-3"><Button variant="secondary" size="sm" onClick={live.onRefresh}>{isEn?'Refresh live data':'Làm mới dữ liệu'}</Button><a className="text-sm text-orange-700 underline self-center" href="/ui/demo/">{isEn?'Original simulation':'Bản mô phỏng gốc'}</a></div>}
             {!live?.connected && live ? live.gate : <>
-            {incidentUnavailable ? (
+            {live?.externalOnly || live?.feedPending ? null : incidentUnavailable ? (
               <div className="min-w-0 rounded-xl border bg-white p-8 text-slate-500 break-words [overflow-wrap:anywhere]" role="status">
                 {isEn ? `Incident ${selectedIncidentId} is missing from the loaded feed.` : `Sự cố ${selectedIncidentId} chưa có trong danh sách đã tải.`}
               </div>
@@ -628,7 +638,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                     services={services}
                     onOpenIncident={openIncident}
                     onNavigate={navigate}
-                    live={live ? {trend:live.trend} : undefined}
+                    live={live ? {trend:live.trend,proposalsReady:live.proposalsReady} : undefined}
                   />
                 )}
 

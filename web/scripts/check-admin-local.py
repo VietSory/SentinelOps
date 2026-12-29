@@ -47,6 +47,9 @@ class _StubTelemetryProvider:
     def __init__(self) -> None:
         self._seen_at = _utc_now()
 
+    async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]:
+        return []
+
     async def discover(self) -> list[dict[str, Any]]:
         return [
             {
@@ -321,6 +324,19 @@ def run_check(dist_dir: Path, endpoints: bool) -> None:
                 assert op_add_btn.count() == 0 or op_add_btn.first.is_disabled(), (
                     "Operator must not be allowed to add services"
                 )
+                if endpoints:
+                    # Standalone Operations reads the real external feed, never unconfigured internal APIs.
+                    internal = []
+                    op_page.on("request", lambda req: internal.append(req.url) if any(
+                        path in req.url for path in ("/ready/incidents", "/v1/runbook-proposals", "/v1/observability/")
+                    ) else None)
+                    op_page.goto(f"{base_url}/ui/?lang=vi", wait_until="networkidle")
+                    with op_page.expect_response("**/v1/operations/external-incidents*") as feed:
+                        _manual_login(op_page, operator_token)
+                    assert feed.value.status == 200
+                    op_page.get_by_test_id("external-incidents-section").wait_for()
+                    assert "Chỉ có dịch vụ ngoài" in op_page.locator("body").inner_text()
+                    assert not internal, internal
                 op_ctx.close()
 
                 browser.close()
