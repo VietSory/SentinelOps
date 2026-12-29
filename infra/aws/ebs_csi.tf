@@ -1,4 +1,4 @@
-# EBS CSI driver so worker PersistentVolumeClaims (gp2/gp3) can bind. EKS 1.34 has no in-tree EBS
+# EBS CSI driver so worker PersistentVolumeClaims (gp2/gp3) can bind. EKS has no in-tree EBS
 # provisioner; without this addon every PVC stays Pending. The driver's controller authenticates through
 # EKS Pod Identity (the pod_identity addon). AmazonEBSCSIDriverPolicyV2 limits volume/snapshot changes to
 # resources the driver tags; the inline policy lets the driver use only the environment KMS key, through EC2,

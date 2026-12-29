@@ -11,9 +11,10 @@ import shutil
 import pytest
 
 from scripts.check_aws_iac import (
-    ROOT, assert_bounded_retention, assert_edge, assert_grants_no_authority, assert_no_overbroad_identity,
-    assert_ebs_csi_scoped, assert_no_static_credentials, assert_operator_identity, assert_private_by_default,
-    _assignments, _direct_assignments, normalize, policy_documents, resources)
+    ROOT, assert_bounded_retention, assert_edge, assert_eks_lifecycle, assert_grants_no_authority,
+    assert_no_overbroad_identity, assert_ebs_csi_scoped, assert_no_static_credentials,
+    assert_operator_identity, assert_private_by_default,
+    _assignments, _blocks, _direct_assignments, normalize, policy_documents, resources)
 
 BLOCKS = resources()
 DOCUMENTS = policy_documents()
@@ -643,3 +644,37 @@ def test_ebs_csi_policy_documents_reject_dynamic_blocks(name):
     documents[name] = {**document, 'body': document['body']+'\ndynamic "statement" {}'}
     with pytest.raises(ValueError, match='dynamic'):
         assert_ebs_csi_scoped(BLOCKS, documents)
+
+
+def test_eks_lifecycle_guard_and_demo_example():
+    import json
+    import re
+
+    assert assert_eks_lifecycle(BLOCKS)
+    variables = _blocks(re.compile(r'^variable\s+"([^"]+)"\s*\{', re.MULTILINE))
+    with pytest.raises(ValueError, match='1.36'):
+        assert_eks_lifecycle(BLOCKS, mutate('kubernetes_version', 'default = "1.36"', 'default = "1.34"', variables))
+    with pytest.raises(ValueError, match='var.kubernetes_version'):
+        assert_eks_lifecycle(mutate('aws_eks_cluster.main', 'version = var.kubernetes_version', 'version = "1.36"'), variables)
+    with pytest.raises(ValueError, match='default to null'):
+        assert_eks_lifecycle(BLOCKS, mutate('cluster_support_type', 'default = null', 'default = "STANDARD"', variables))
+    with pytest.raises(ValueError, match='validation'):
+        assert_eks_lifecycle(BLOCKS, mutate(
+            'cluster_support_type', 'contains(["STANDARD", "EXTENDED"], var.cluster_support_type)',
+            'contains(["STANDARD", "EXTENDED", "AUTO"], var.cluster_support_type)', variables))
+    with pytest.raises(ValueError, match='dynamic'):
+        assert_eks_lifecycle(mutate(
+            'aws_eks_cluster.main', 'dynamic "upgrade_policy"', 'upgrade_policy'), variables)
+    with pytest.raises(ValueError, match='omit the block'):
+        assert_eks_lifecycle(mutate(
+            'aws_eks_cluster.main', 'var.cluster_support_type =  = null ? [] : [var.cluster_support_type]',
+            '["STANDARD"]'), variables)
+    with pytest.raises(ValueError, match='support_type'):
+        assert_eks_lifecycle(mutate(
+            'aws_eks_cluster.main', 'support_type = upgrade_policy.value', 'support_type = "EXTENDED"'), variables)
+
+    demo = json.loads((ROOT.parents[1]/'scripts/aws_demo/demo.tfvars.example.json').read_text())
+    assert demo['kubernetes_version'] == '1.36'
+    assert demo['cluster_support_type'] == 'STANDARD'
+    assert demo['availability_zone_count'] == 2
+    assert demo['node_desired_size'] == 2 and demo['node_max_size'] == 2

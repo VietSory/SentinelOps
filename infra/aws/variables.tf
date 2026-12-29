@@ -65,11 +65,22 @@ variable "availability_zone_count" {
 variable "kubernetes_version" {
   description = "EKS control plane version."
   type        = string
-  default     = "1.34"
+  default     = "1.36"
 
   validation {
     condition     = can(regex("^1\\.(3[0-9]|[4-9][0-9])$", var.kubernetes_version))
     error_message = "kubernetes_version must be an explicit supported 1.x minor version."
+  }
+}
+
+variable "cluster_support_type" {
+  description = "Optional EKS upgrade_policy support type (STANDARD or EXTENDED). Leave null to avoid implicitly changing existing clusters; set STANDARD on new demo clusters to avoid extended support charges."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.cluster_support_type == null || contains(["STANDARD", "EXTENDED"], var.cluster_support_type)
+    error_message = "cluster_support_type must be null, STANDARD, or EXTENDED."
   }
 }
 
