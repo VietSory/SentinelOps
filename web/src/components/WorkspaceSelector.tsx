@@ -1,7 +1,7 @@
 import { Layers } from 'lucide-react';
 import { useLocale } from '@/i18n/LocaleContext';
 import { cn } from '@/lib/utils';
-import type { WorkspaceInfo } from '@/live/workspace';
+import { formatWorkspaceOrigin, type WorkspaceInfo } from '@/live/workspace';
 
 export interface WorkspaceSelectorProps {
   id?: string;
@@ -22,14 +22,19 @@ export function WorkspaceSelector({
 }: WorkspaceSelectorProps) {
   const { isEn } = useLocale();
   const options = workspaces.length > 0 ? workspaces : [workspace];
+  const isCloud = workspace.origin !== undefined;
   const switchHint = hasSession
     ? isEn
       ? 'Switching workspace signs out the current session.'
       : 'Đổi workspace sẽ hủy phiên đăng nhập hiện tại.'
-    : isEn
-      ? 'Each workspace runs on its own local origin.'
-      : 'Mỗi workspace chạy trên origin cục bộ riêng biệt.';
-  const title = `${workspace.name} · 127.0.0.1:${workspace.port} — ${switchHint}`;
+    : isCloud
+      ? isEn
+        ? 'Each workspace runs on its own origin.'
+        : 'Mỗi workspace chạy trên origin riêng biệt.'
+      : isEn
+        ? 'Each workspace runs on its own local origin.'
+        : 'Mỗi workspace chạy trên origin cục bộ riêng biệt.';
+  const title = `${workspace.name} · ${formatWorkspaceOrigin(workspace)} — ${switchHint}`;
 
   return (
     <div className={cn('inline-flex items-center gap-1.5 min-w-0', className)}>
@@ -51,7 +56,7 @@ export function WorkspaceSelector({
         className="h-8 max-w-[128px] sm:max-w-[200px] min-w-0 truncate rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-slate-300 cursor-pointer"
       >
         {options.map((item) => (
-          <option key={item.id} value={item.id} title={`127.0.0.1:${item.port}`}>
+          <option key={item.id} value={item.id} title={formatWorkspaceOrigin(item)}>
             {item.name}
           </option>
         ))}

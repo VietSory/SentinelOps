@@ -370,6 +370,7 @@ export default function AdminApp({
   const [workspaceFieldError, setWorkspaceFieldError] = React.useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = React.useState<AdminApiError | null>(null);
   const workspaceId = workspace?.id ?? null;
+  const workspaceOrigin = workspace?.origin;
   const onWorkspaceUpdatedRef = React.useRef(onWorkspaceUpdated);
   onWorkspaceUpdatedRef.current = onWorkspaceUpdated;
   const isEnRef = React.useRef(isEn);
@@ -386,7 +387,7 @@ export default function AdminApp({
       try {
         const fresh = await fetchWorkspace(request, signal);
         if (signal?.aborted) return;
-        if (fresh.id !== workspaceId) {
+        if (fresh.id !== workspaceId || fresh.origin !== workspaceOrigin) {
           throw new AdminApiError('validation', 'Workspace identity mismatch');
         }
         onWorkspaceUpdatedRef.current?.(fresh);
@@ -399,7 +400,7 @@ export default function AdminApp({
         if (!signal?.aborted) setEcommerceAuthLoading(false);
       }
     },
-    [isEcommerce, workspaceId, request],
+    [isEcommerce, workspaceId, workspaceOrigin, request],
   );
 
   React.useEffect(() => {
