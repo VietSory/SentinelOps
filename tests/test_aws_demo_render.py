@@ -170,6 +170,7 @@ def workspace_inputs():
 @pytest.mark.parametrize('change', [
     {'education_domain': 'd111aaa.cloudfront.net'}, {'education_domain': 'example.invalid'},
     {'education_node_port': 30081}, {'education_audience': 'operator-client'},
+    {'education_node_port': 30300, 'grafana_node_port': 30300},
 ])
 def test_eks_rejects_shared_workspace_bindings(change):
     images, tf, runtime = workspace_inputs()
@@ -190,6 +191,10 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
     ui = next(c for c in pod['containers'] if c['name'] == 'operator-ui')
     assert any(i.get('value') == 'ecommerce' for i in ui['env'])
     assert 'create_eks_app' in ui['command'][2]
+    from scripts.aws_demo.education import _sha256
+    assert shop['spec']['template']['metadata']['annotations']['sentinelops.io/workspace-config-sha256'] == (
+        _sha256(groups['30-api.yaml'][0]['data'])
+    )
     assert any(v.get('persistentVolumeClaim', {}).get('claimName') == 'ecommerce-workspace' for v in pod['volumes'])
     school = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'education-ui')
     assert school['spec']['strategy']['type'] == 'Recreate' and school['spec']['replicas'] == 1
@@ -201,6 +206,16 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
             monkeypatch.delenv(name)
     for item in school['spec']['template']['spec']['containers'][0]['env']:
         monkeypatch.setenv(item['name'], item['value'])
+    # Interrupt first boot before SQLite can publish the pair. Retry should
+    # bootstrap normally, while loss after activation must still fail closed.
+    with monkeypatch.context() as patch:
+        def interrupted(path):
+            raise OSError("interrupted bootstrap")
+
+        patch.setattr("sentinelops.eks_workspace.prepare_pair", interrupted)
+        with pytest.raises(OSError, match="interrupted bootstrap"):
+            create_eks_app(root=tmp_path)
+    assert not (tmp_path / 'directory.db').exists()
     app = create_eks_app(root=tmp_path)
     with TestClient(app, base_url='https://d222bbb.cloudfront.net') as client:
         assert client.get('/health').status_code == 200
@@ -223,6 +238,10 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
     with TestClient(again):
         rows = again.state.admin_registry.list_endpoints()['items']
         assert len(rows) == 4 and not next(r for r in rows if r['name'] == 'tuition-service')['enabled']
+    (tmp_path / 'admin.db').rename(tmp_path / 'offline.db')
+    with pytest.raises(ValueError, match='missing'):
+        create_eks_app(root=tmp_path)
+    assert not (tmp_path / 'admin.db').exists()
     monkeypatch.setenv('CONTROL_DATABASE_URL', 'postgresql://unwanted')
     with pytest.raises(ValueError, match='commerce adapters'):
         create_eks_app(root=tmp_path)

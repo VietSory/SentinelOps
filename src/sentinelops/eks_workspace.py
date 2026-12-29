@@ -34,10 +34,12 @@ def workspace_origins(shop: str, school: str) -> dict[str, str]:
 def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
     for file in (path, slo_path(path), path.with_name(path.name + ".pair.json")):
         _check_store(file)
-    if first_start and not path.exists():
+    if path.exists():
+        verify_pair(path)
+    elif first_start:
         prepare_pair(path)
     else:
-        verify_pair(path)
+        raise ValueError("Education workspace store missing. Restore the original database pair.")
     registry = AdminServiceRegistry(path, endpoints_enabled=True)
     # Reconcile only missing rows so an interrupted bootstrap can resume.
     # A disabled endpoint is intentional and must never be re-enabled here.
@@ -67,16 +69,18 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
 
     catalog = root / "directory.db"
     _check_store(catalog)
-    directory = WorkspaceDirectory(catalog, [dict(id=key, kind=key, name=key.capitalize(), port=443)])
-    workspace = Workspace(directory, key, key, tuple(origins), origins)
     settings = replace(settings, oidc=replace(settings.oidc, workspace_id=key),
                        admin_enabled=True, admin_ui_dist=str(ASSETS))
     registry = None
     if key == "education":
         path = root / "admin.db"
-        registry = _education_registry(path, first_start=key in directory.created_ids)
+        registry = _education_registry(path, first_start=not catalog.exists())
         settings = replace(settings, admin_endpoints_enabled=True, admin_database_path=str(path),
                            admin_prometheus_url="http://prometheus:9090", admin_jaeger_url="http://jaeger:16686")
+    # Publish the catalog only after bootstrap. If startup stops before that,
+    # a retry may create a new pair or verify one already published.
+    directory = WorkspaceDirectory(catalog, [dict(id=key, kind=key, name=key.capitalize(), port=443)])
+    workspace = Workspace(directory, key, key, tuple(origins), origins)
     app = create_app(settings, workspace=workspace, admin_registry=registry)
 
     @app.middleware("http")

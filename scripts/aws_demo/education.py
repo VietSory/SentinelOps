@@ -330,7 +330,8 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
     shop, school = tf['edge_domain'], binding.get('education_domain')
     workspace_origins(shop, school)
     port = binding.get('education_node_port')
-    if type(port) is not int or not 30000 <= port <= 32767 or port == tf['edge_api_node_port']:
+    if (type(port) is not int or not 30000 <= port <= 32767
+            or port in (tf['edge_api_node_port'], binding.get('grafana_node_port'))):
         raise ValueError('Education requires a distinct NodePort')
     config = api_docs[0]['data']
     audience = binding.get('education_audience')
@@ -347,7 +348,8 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
 
     def claim(key, namespace):
         return {'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim',
-                'metadata': {'name': key + '-workspace', 'namespace': namespace},
+                'metadata': {'name': key + '-workspace', 'namespace': namespace,
+                             'labels': {'app.kubernetes.io/part-of': 'sentinelops', 'sentinelops.dev/workspace': key}},
                 'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': STORAGE_CLASS,
                          'resources': {'requests': {'storage': '1Gi'}}}}
 
@@ -355,6 +357,9 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
                       and d['metadata']['name'] == 'remediation-controller')
     pod = controller['spec']['template']['spec']
     shop_ui = next(c for c in pod['containers'] if c['name'] == 'operator-ui')
+    # envFrom alone does not roll the controller when its OAuth client changes.
+    annotations = controller['spec']['template']['metadata']['annotations']
+    annotations['sentinelops.io/workspace-config-sha256'] = _sha256(config)
     shop_ui['env'].extend(workspace_env('ecommerce'))
     shop_ui['volumeMounts'].append({'name': 'workspace', 'mountPath': '/workspace'})
     pod['volumes'].append({'name': 'workspace', 'persistentVolumeClaim': {'claimName': 'ecommerce-workspace'}})

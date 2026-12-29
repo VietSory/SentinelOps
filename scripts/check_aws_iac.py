@@ -611,6 +611,7 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
         'workspace_binding': '''var.workspaces_enabled ? {
           education_domain = aws_cloudfront_distribution.education[0].domain_name
           education_node_port = var.edge_education_node_port
+          grafana_node_port = var.edge_grafana_node_port
           education_audience = aws_cognito_user_pool_client.education[0].id
         } : null''',
     }
