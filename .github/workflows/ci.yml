@@ -757,6 +757,15 @@ jobs:
       - run: terraform -chdir=infra/aws test -no-color
       - name: Validate AWS collector configuration offline with the pinned real binary
         run: python -m scripts.check_collector_config --pull
+      # Resolve schemas once so validation never fetches individual files from master.
+      - name: Fetch pinned Kubernetes 1.34 strict schemas
+        uses: actions/checkout@v4
+        with:
+          repository: yannh/kubernetes-json-schema
+          ref: d1c4696e4196b30341bd6831f1eaead0585ce936
+          path: artifacts/kubernetes-schemas
+          sparse-checkout: v1.34.0-standalone-strict
+          persist-credentials: false
       - name: Validate collector and log-enabled business resources against Kubernetes 1.34 schemas
         run: |
           python - <<'PY'
@@ -777,7 +786,9 @@ jobs:
           with target.with_name('business-logs.yaml').open('x') as stream:
               yaml.safe_dump_all(business, stream, sort_keys=False)
           PY
-          go run github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0 -strict -summary -kubernetes-version 1.34.0 artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml
+          go run github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0 \
+            -strict -summary -kubernetes-version 1.34.0 -schema-location artifacts/kubernetes-schemas \
+            artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml
       - name: Confirm no AWS credentials were available
         if: always()
         run: |
