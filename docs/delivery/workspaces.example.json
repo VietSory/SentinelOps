@@ -1,0 +1,5 @@
+[
+  {"id": "ecommerce", "kind": "ecommerce", "name": "Ecommerce", "port": 8011},
+  {"id": "education", "kind": "education", "name": "Education", "port": 8012,
+   "prometheus_port": 9090, "jaeger_port": 16686}
+]

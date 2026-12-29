@@ -1,5 +1,7 @@
 # Phase 2 — Giám sát từng endpoint và điều tra sự cố
 
+Xem [cách chạy hai workspace Ecommerce và Education](WORKSPACES.md).
+
 Xem [kịch bản demo đăng ký học phần và bàn giao ca](PHASE2_DEMO.md).
 
 Xem [cách bật phát hiện bất thường bằng model trong Operations](EXTERNAL_LATENCY_ML.md#bật-trong-operations).
