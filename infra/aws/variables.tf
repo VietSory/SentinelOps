@@ -160,7 +160,7 @@ variable "ebs_csi_addon_version" {
 variable "pod_identity_addon_version" {
   description = "Explicit eks-pod-identity-agent addon version; unpinned addons drift between applies."
   type        = string
-  default     = "v1.3.8-eksbuild.2"
+  default     = "v1.4.1-eksbuild.3"
 
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+-eksbuild\\.[0-9]+$", var.pod_identity_addon_version))

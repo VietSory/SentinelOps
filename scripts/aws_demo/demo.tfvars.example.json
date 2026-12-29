@@ -33,7 +33,7 @@
   "edge_vpc_origin_bootstrap": true,
   "edge_waf_enabled": false,
   "ebs_csi_addon_version": "v1.68.0-eksbuild.1",
-  "pod_identity_addon_version": "v1.3.8-eksbuild.2",
+  "pod_identity_addon_version": "v1.4.1-eksbuild.3",
   "edge_api_node_port": 30080,
   "edge_grafana_node_port": 30300
 }

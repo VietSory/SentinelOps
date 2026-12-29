@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sys
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ PROFILE = "demo-profile"
 NOW = datetime(2026, 12, 29, 16, 0, tzinfo=timezone.utc)
 ADDON_DEFAULTS = {
     "aws-ebs-csi-driver": "v1.68.0-eksbuild.1",
-    "eks-pod-identity-agent": "v1.3.8-eksbuild.2",
+    "eks-pod-identity-agent": "v1.4.1-eksbuild.3",
     "vpc-cni": "v1.21.0-eksbuild.1",
     "kube-proxy": "v1.36.0-eksbuild.2",
     "coredns": "v1.13.1-eksbuild.1",
@@ -31,7 +32,7 @@ def _inputs(**overrides) -> dict:
         "name_prefix": "sentinelops",
         "kubernetes_version": "1.36",
         "ebs_csi_addon_version": "v1.68.0-eksbuild.1",
-        "pod_identity_addon_version": "v1.3.8-eksbuild.2",
+        "pod_identity_addon_version": ADDON_DEFAULTS["eks-pod-identity-agent"],
         "workspaces_enabled": True,
     }
     base.update(overrides)
@@ -79,7 +80,10 @@ def _fake_aws(
 
 def test_preflight_only_allows_standard_support_and_never_touches_workdir(tmp_path, capsys):
     inputs_file = tmp_path / "inputs.json"
-    inputs_file.write_text(json.dumps(_inputs()), encoding="utf-8")
+    example = Path(rebuild_infra.__file__).with_name("demo.tfvars.example.json")
+    inputs = json.loads(example.read_text(encoding="utf-8"))
+    inputs["allowed_account_ids"] = [ACCOUNT]
+    inputs_file.write_text(json.dumps(inputs), encoding="utf-8")
     work_dir = tmp_path / "should-not-exist"
     calls: list[tuple[list[str], dict]] = []
 
