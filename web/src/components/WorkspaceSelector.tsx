@@ -1,7 +1,7 @@
 import { Layers } from 'lucide-react';
 import { useLocale } from '@/i18n/LocaleContext';
 import { cn } from '@/lib/utils';
-import { workspaceKindLabel, type WorkspaceInfo } from '@/live/workspace';
+import type { WorkspaceInfo } from '@/live/workspace';
 
 export interface WorkspaceSelectorProps {
   id?: string;
@@ -29,6 +29,7 @@ export function WorkspaceSelector({
     : isEn
       ? 'Each workspace runs on its own local origin.'
       : 'Mỗi workspace chạy trên origin cục bộ riêng biệt.';
+  const title = `${workspace.name} · 127.0.0.1:${workspace.port} — ${switchHint}`;
 
   return (
     <div className={cn('inline-flex items-center gap-1.5 min-w-0', className)}>
@@ -40,18 +41,18 @@ export function WorkspaceSelector({
         id={id}
         data-testid="workspace-selector"
         value={workspace.id}
-        title={switchHint}
+        title={title}
         aria-label="Workspace"
         onChange={(event) => {
           const next = options.find((item) => item.id === event.target.value);
           if (!next || next.id === workspace.id) return;
           onSelect(next);
         }}
-        className="h-8 max-w-[168px] sm:max-w-[240px] min-w-0 truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-slate-300 cursor-pointer"
+        className="h-8 max-w-[128px] sm:max-w-[200px] min-w-0 truncate rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:border-slate-300 cursor-pointer"
       >
         {options.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name} · {workspaceKindLabel(item.kind, isEn)} (:{item.port})
+          <option key={item.id} value={item.id} title={`127.0.0.1:${item.port}`}>
+            {item.name}
           </option>
         ))}
       </select>
