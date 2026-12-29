@@ -144,6 +144,9 @@ def render(images, tf, runtime):
     worker_options = {key: runtime[key] for key in ('remediation_store_claim', 'known_good_store_claim',
         'deployment_change_store_claim', 'model_claim', 'model_release_ref', 'policy_enabled',
         'lane_b_detector', 'lane_b_fit_sha256') if key in runtime}
+    # EBS ReadWriteOnce volumes can be mounted by several pods on one node.
+    # Existing RWX installations can explicitly opt out of this placement.
+    worker_options['colocate_rwo'] = runtime.get('colocate_rwo', tf.get('workspace_binding') is not None)
     if early_warning:
         if images['operator-ui'] == images['control-plane']:
             raise ValueError('operator-ui must be the distinct live overlay digest')

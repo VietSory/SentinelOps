@@ -187,6 +187,12 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
     docs = groups['25-workspaces.yaml']
     shop = next(d for d in groups['40-workers.yaml'] if d['kind'] == 'Deployment'
                 and d['metadata']['name'] == 'remediation-controller')
+    for worker in groups['40-workers.yaml']:
+        if worker['kind'] == 'Deployment':
+            template = worker['spec']['template']
+            terms = template['spec']['affinity']['podAffinity']['requiredDuringSchedulingIgnoredDuringExecution']
+            assert terms[0]['topologyKey'] == 'kubernetes.io/hostname'
+            assert terms[0]['labelSelector']['matchLabels'].items() <= template['metadata']['labels'].items()
     pod = shop['spec']['template']['spec']
     ui = next(c for c in pod['containers'] if c['name'] == 'operator-ui')
     assert any(i.get('value') == 'ecommerce' for i in ui['env'])

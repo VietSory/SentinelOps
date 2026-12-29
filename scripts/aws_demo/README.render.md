@@ -55,7 +55,13 @@ Không chạy các bước dưới đây trong tác vụ render này.
    Renderer worker hiện cũng xuất remediation-controller (policy tắt mặc định):
    controller còn cần Secret `remediation-runtime` với `action-database-url`,
    `known-good-ledger-ref`, `approved-by` được cấp riêng. Pipeline không bật policy.
-   PVC health phải truy cập được bởi cả hai worker (RWO cùng node hoặc RWX phù hợp).
+   Health worker, incident worker và controller cùng dùng PVC health. Khi có
+   `workspace_binding`, renderer mặc định đặt cả ba trên cùng một node cho EBS
+   ReadWriteOnce. Cần kiểm tra các volume cũ cùng AZ và node còn đủ tài nguyên.
+   Nếu tất cả volume dùng chung đều hỗ trợ RWX, có thể đặt `colocate_rwo: false`
+   trong runtime. Với bản không dùng workspace và có EBS chung, đặt `colocate_rwo: true`.
+   Đối chiếu sáu tên claim với PVC đã cấp. Mẫu `artifact-pvcs-kms.yaml` có hậu tố
+   `-kms` và không bao gồm PVC model. Không tạo PVC trống thay dữ liệu hiện có.
    Worker đã đặt `SSL_CERT_FILE`; API cần runtime TLS DSN/CA hợp lệ riêng.
 3. `10-testbed.yaml`, chờ PostgreSQL và ba service, Prometheus/Jaeger sẵn sàng;
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
