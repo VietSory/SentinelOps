@@ -703,6 +703,7 @@ _ROUTES = {
         ("GET", "/v1/courses"): ("course-service", "/v1/courses"),
         ("POST", "/v1/courses/enroll"): ("course-service", "/v1/courses/enroll"),
     },
+    "tuition-service": {("GET", "/v1/tuition/estimate"): ("course-service", "/v1/courses")},
     "grade-service": {("GET", "/v1/grades"): ("grade-service", "/v1/grades")},
 }
 
@@ -765,7 +766,15 @@ def make_handler(
                 }
             peer, path = _ROUTES[service][self.command, route]
             if peer in ports:
-                return _forward(ports[peer], peer, self.command, path, payload, trace)
+                status, result = _forward(ports[peer], peer, self.command, path, payload, trace)
+                if service != "tuition-service":
+                    return status, result
+                if status != 200:
+                    return status, {"service": service, "error": "courses_unavailable"}
+                credits = result.get("enrolled_credits") if isinstance(result, dict) else None
+                if type(credits) is not int or credits < 0:
+                    return 502, {"service": service, "error": "invalid_course_data"}
+                return 200, {"service": service, "credits": credits, "amount_vnd": credits * 450_000}
             if path == "/v1/grades":
                 return 200, store.get_grades()
 
@@ -843,10 +852,14 @@ def create_server(
     grade_port: int | None = None,
     database: str | None = None,
 ) -> tuple[ThreadingHTTPServer, OTelHttpEmitter, FaultController]:
-    if (course_port is None) != (grade_port is None):
-        raise ValueError("Specify both downstream ports or neither")
     ports = {}
-    if course_port is not None and grade_port is not None:
+    if service == "tuition-service":
+        if not course_port or not 1 <= course_port <= 65535 or grade_port is not None:
+            raise ValueError("Tuition Service requires only --course-port")
+        ports = {"course-service": course_port}
+    elif (course_port is None) != (grade_port is None):
+        raise ValueError("Specify both downstream ports or neither")
+    elif course_port is not None and grade_port is not None:
         if service != SERVICE_NAME or not all(1 <= number <= 65535 for number in (course_port, grade_port)):
             raise ValueError("Invalid downstream configuration")
         ports = {"course-service": course_port, "grade-service": grade_port}
