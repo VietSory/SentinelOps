@@ -125,19 +125,69 @@ def test_existing_driver_hits_all_business_routes_at_60_per_minute_without_netwo
 
 
 def test_schema_failure_does_not_publish_output(tmp_path, monkeypatch):
+    from scripts.aws_demo import validate_k8s
+
     folder = pipeline.ROOT / 'scripts/aws_demo'
     output = tmp_path / 'artifacts' / 'k8s'
+    schema = tmp_path / 'swagger.json'
     monkeypatch.setattr(sys, 'argv', ['render_all',
         str(folder / 'k8s-images.example.json'), str(folder / 'k8s-terraform.example.json'),
-        str(folder / 'k8s-runtime.example.json'), '--output', str(output)])
-    def reject(command, **kwargs):
-        assert command[:5] == ['kubeconform', '-strict', '-summary', '-kubernetes-version', '1.34.0']
-        raise subprocess.CalledProcessError(1, command)
-    monkeypatch.setattr(pipeline.subprocess, 'run', reject)
-    with pytest.raises(subprocess.CalledProcessError):
+        str(folder / 'k8s-runtime.example.json'), '--output', str(output), '--k8s-schema', str(schema)])
+    def reject(files, *, spec_path=None):
+        assert spec_path == schema
+        assert files and all(path.suffix == '.yaml' for path in files)
+        raise ValueError('schema validation failed')
+    monkeypatch.setattr(validate_k8s, 'validate_files', reject)
+    with pytest.raises(ValueError, match='schema validation failed'):
         pipeline.main()
     assert not output.exists()
     assert not list(output.parent.iterdir())
+
+
+def test_validate_k8s_strict_136_fail_closed(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import yaml
+    from scripts.aws_demo import validate_k8s
+
+    spec = {
+        'definitions': {
+            'io.k8s.api.core.v1.Namespace': {
+                'type': 'object',
+                'x-kubernetes-group-version-kind': [{'group': '', 'version': 'v1', 'kind': 'Namespace'}],
+                'properties': {
+                    'apiVersion': {'type': 'string'},
+                    'kind': {'type': 'string'},
+                    'metadata': {
+                        'type': 'object',
+                        'properties': {'name': {'type': 'string'}},
+                    },
+                },
+            }
+        }
+    }
+    raw = json.dumps(spec).encode('utf-8')
+    spec_path = tmp_path / 'swagger.json'
+    spec_path.write_bytes(raw)
+    manifest = tmp_path / 'ns.yaml'
+    manifest.write_text(yaml.safe_dump({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'demo'}}))
+
+    monkeypatch.delenv(validate_k8s.SPEC_ENV, raising=False)
+    with pytest.raises(ValueError, match='OpenAPI spec required'):
+        validate_k8s.validate_files([manifest])
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
+        validate_k8s.validate_files([manifest], spec_path=spec_path)
+
+    monkeypatch.setattr(validate_k8s, 'SPEC_SHA256', hashlib.sha256(raw).hexdigest())
+    assert validate_k8s.validate_files([manifest], spec_path=spec_path) == 1
+
+    manifest.write_text(yaml.safe_dump({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'demo'}, 'bogus': 1}))
+    with pytest.raises(ValueError, match='Additional properties are not allowed'):
+        validate_k8s.validate_files([manifest], spec_path=spec_path)
+
+    manifest.write_text(yaml.safe_dump({'apiVersion': 'v1', 'kind': 'Widget', 'metadata': {'name': 'demo'}}))
+    with pytest.raises(ValueError, match='unknown Kubernetes 1.36.0 schema'):
+        validate_k8s.validate_files([manifest], spec_path=spec_path)
 
 
 def test_render_includes_trace_facade_the_api_reads():

@@ -6,7 +6,6 @@ import ast
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 from urllib.parse import urlsplit, urlunsplit
 
@@ -195,11 +194,15 @@ def render(images, tf, runtime):
 
 
 def main():
+    from scripts.aws_demo.validate_k8s import SPEC_ENV, validate_files
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('images', type=Path)
     parser.add_argument('terraform_outputs', type=Path)
     parser.add_argument('runtime', type=Path, help='Public OIDC, real UID/health-stream and resource references')
     parser.add_argument('--output', type=Path, default=Path('artifacts/aws-demo/k8s'))
+    parser.add_argument('--k8s-schema', type=Path,
+                        help=f'Path to pinned Kubernetes 1.36.0 swagger.json (or set {SPEC_ENV})')
     args = parser.parse_args()
     output = args.output.absolute()
     if output.exists() or output.is_symlink():
@@ -212,8 +215,7 @@ def main():
         stage.mkdir()
         for name, documents in groups.items():
             (stage / name).write_text(yaml.safe_dump_all(documents, sort_keys=False))
-        subprocess.run(['kubeconform', '-strict', '-summary', '-kubernetes-version', '1.34.0',
-                        *map(str, sorted(stage.glob('*.yaml')))], check=True)
+        validate_files(sorted(stage.glob('*.yaml')), spec_path=args.k8s_schema)
         os.rename(stage, output)
     print(f'Rendered and validated {sum(map(len, groups.values()))} resources: {output}')
     print('Apply order and external prerequisites: scripts/aws_demo/README.render.md')
