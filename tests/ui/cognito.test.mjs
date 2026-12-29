@@ -145,3 +145,34 @@ test('expiry disconnects and clear removes transient verifier',async () => {
   f.login.clear(); assert.equal(f.values.size,0);
 });
 
+test('education external-only OIDC uses its own client without approval scope and keeps tokens out of storage',async () => {
+  const eduConfig = {
+    mode:'oidc', issuer:config.issuer, client_id:'education-client', domain:config.domain,
+    jwks_url:config.jwks_url, callback_path:'/ui/callback',
+    scopes:['openid',config.read_scope,'sentinelops/admin.write'],
+    read_scope:config.read_scope, admin_scope:'sentinelops/admin.write',
+    external_only:true, external_incidents_enabled:true,
+    workspace:{id:'education',kind:'education',name:'Education Prod',port:443,origin:'https://edu.cloudfront.example',revision:1},
+  };
+  const values = new Map(), storage = {setItem:(k,v) => values.set(k,v), getItem:k => values.get(k) ?? null, removeItem:k => values.delete(k)};
+  let transaction;
+  const fetcher = async (url) => {
+    if (url === eduConfig.jwks_url) return Response.json({keys:[publicKey]});
+    assert.equal(url,eduConfig.domain+'/oauth2/token');
+    const id = {iss:eduConfig.issuer,aud:eduConfig.client_id,sub:'edu-operator',token_use:'id',
+      iat:Math.floor(now/1000),exp:Math.floor(now/1000)+300,nonce:transaction.nonce};
+    const access = {iss:eduConfig.issuer,client_id:eduConfig.client_id,sub:'edu-operator',token_use:'access',
+      exp:Math.floor(now/1000)+250,scope:eduConfig.read_scope+' '+eduConfig.admin_scope};
+    return Response.json({token_type:'Bearer',expires_in:300,id_token:await signed(id),
+      access_token:b64({alg:'RS256',kid:'access-key'})+'.'+b64(access)+'.software-fixture'});
+  };
+  const login = new CognitoLogin(eduConfig,{storage,crypto:webcrypto,fetcher,origin:eduConfig.workspace.origin,now:() => now});
+  const url = new URL(await login.begin());
+  transaction = JSON.parse([...values.values()][0]);
+  assert.equal(url.searchParams.get('client_id'),'education-client');
+  assert.equal(url.searchParams.get('scope').includes('remediation.approve'),false);
+  const session = await login.complete(eduConfig.workspace.origin+'/ui/callback?code=EDU-CODE&state='+transaction.state);
+  assert.equal(session.canApprove,false);
+  assert.equal(values.size,0);
+});
+
