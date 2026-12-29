@@ -649,6 +649,18 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
             or 'var.edge_education_node_port>=30000' not in edu_port_compact
             or 'var.edge_education_node_port<=32767' not in edu_port_compact):
         raise ValueError('edge_education_node_port must default to 30083 in 30000-32767 and differ from API/Grafana NodePorts when workspaces_enabled')
+    if _assignments(variables['vpc_cni_addon_version']['body']).get('default') != ['null']:
+        raise ValueError('vpc_cni_addon_version must default to null to avoid forcing unverified CNI upgrades')
+    require('aws_eks_addon.vpc_cni', 'count', 'var.workspaces_enabled ? 1 : 0')
+    require('aws_eks_addon.vpc_cni', 'cluster_name', 'aws_eks_cluster.main.name')
+    require('aws_eks_addon.vpc_cni', 'addon_name', '"vpc-cni"')
+    require('aws_eks_addon.vpc_cni', 'addon_version', 'var.vpc_cni_addon_version')
+    require('aws_eks_addon.vpc_cni', 'resolve_conflicts_on_create', '"NONE"')
+    require('aws_eks_addon.vpc_cni', 'resolve_conflicts_on_update', '"PRESERVE"')
+    require('aws_eks_addon.vpc_cni', 'preserve', 'true')
+    cni_cfg = re.search(r'configuration_values\s*=\s*(jsonencode\(\{[^}]+\}\))', blocks['aws_eks_addon.vpc_cni']['body'], re.DOTALL)
+    if cni_cfg is None or re.sub(r'\s+', '', cni_cfg.group(1)) != 'jsonencode({enableNetworkPolicy="true"})':
+        raise ValueError('vpc-cni addon must enable NetworkPolicy with string "true" when workspaces_enabled')
     require('aws_lb.edge', 'internal', 'true')
     require('aws_lb.edge', 'subnets', 'aws_subnet.private[*].id')
     require('aws_lb.edge', 'security_groups', '[aws_security_group.edge_alb[0].id]')

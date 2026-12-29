@@ -91,6 +91,7 @@ run "workspaces_off_by_default" {
       length(aws_lb_listener_rule.education_fallback_deny) == 0 &&
       length(aws_cognito_user_pool_client.education) == 0 &&
       length(aws_cognito_user_group.workspace) == 0 &&
+      length(aws_eks_addon.vpc_cni) == 0 &&
       output.workspace_binding == null
     )
     error_message = "Workspace resources and output must remain absent when workspaces_enabled is false."
@@ -227,5 +228,16 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
       output.workspace_binding.education_audience == aws_cognito_user_pool_client.education[0].id
     )
     error_message = "Cognito scopes, Education client, fixed workspace groups, and workspace_binding output must match contract."
+  }
+  assert {
+    condition = (
+      aws_eks_addon.vpc_cni[0].addon_name == "vpc-cni" &&
+      aws_eks_addon.vpc_cni[0].cluster_name == aws_eks_cluster.main.name &&
+      aws_eks_addon.vpc_cni[0].resolve_conflicts_on_create == "NONE" &&
+      aws_eks_addon.vpc_cni[0].resolve_conflicts_on_update == "PRESERVE" &&
+      aws_eks_addon.vpc_cni[0].preserve &&
+      jsondecode(aws_eks_addon.vpc_cni[0].configuration_values).enableNetworkPolicy == "true"
+    )
+    error_message = "Enabling workspaces must enable VPC CNI NetworkPolicy enforcement without overwriting custom config or tearing down CNI."
   }
 }
