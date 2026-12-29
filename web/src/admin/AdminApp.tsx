@@ -1426,7 +1426,7 @@ export default function AdminApp({
                 endpointsEnabled={endpointsEnabled}
                 disabled={servicesError?.kind === 'forbidden'}
                 isEn={isEn}
-                onAdd={(name) => openCreateEditor({ name, method: 'GET', route: '/' })}
+                onAdd={openCreateEditor}
                 onEdit={openEditEditor}
               />
             )}

@@ -27,6 +27,13 @@ const EDUCATION_SERVICE_ROLES: Record<(typeof EDUCATION_SUGGESTED_SERVICES)[numb
   'tuition-service': { vi: 'Chỉ ước tính học phí GET /v1/tuition/estimate theo số tín chỉ', en: 'Estimates tuition via GET /v1/tuition/estimate by credit count' },
 };
 
+const EDUCATION_SUGGESTED_ENDPOINTS: Record<(typeof EDUCATION_SUGGESTED_SERVICES)[number], { method: string; route: string }> = {
+  'student-api': { method: 'POST', route: '/v1/student/enroll' },
+  'course-service': { method: 'GET', route: '/v1/courses' },
+  'grade-service': { method: 'GET', route: '/v1/grades' },
+  'tuition-service': { method: 'GET', route: '/v1/tuition/estimate' },
+};
+
 export function WorkspaceSettingsCard({
   workspace,
   draft,
@@ -163,7 +170,7 @@ export function EducationSuggestedCard({
   endpointsEnabled: boolean;
   disabled: boolean;
   isEn: boolean;
-  onAdd: (name: string) => void;
+  onAdd: (preset: { name: string; method: string; route: string }) => void;
   onEdit: (service: Service) => void;
 }) {
   return (
@@ -181,7 +188,12 @@ export function EducationSuggestedCard({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
           {EDUCATION_SUGGESTED_SERVICES.map((name) => {
+            const preset = EDUCATION_SUGGESTED_ENDPOINTS[name];
             const matching = services.filter((s) => s.name === name);
+            const exact = matching.find(
+              (s) => s.method.toUpperCase() === preset.method && s.route === preset.route,
+            );
+            const editTarget = exact ?? (!endpointsEnabled ? matching[0] : undefined);
             const configured = matching.length > 0;
             return (
               <div
@@ -193,6 +205,9 @@ export function EducationSuggestedCard({
               >
                 <div className="min-w-0">
                   <code className="font-mono text-xs font-bold text-slate-900 break-all">{name}</code>
+                  <p className="font-mono text-[11px] text-slate-500 mt-0.5 break-all">
+                    {preset.method} {preset.route}
+                  </p>
                   <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
                     {isEn ? EDUCATION_SERVICE_ROLES[name].en : EDUCATION_SERVICE_ROLES[name].vi}
                   </p>
@@ -203,13 +218,19 @@ export function EducationSuggestedCard({
                       ? isEn ? `Configured (${matching.length})` : `Đã cấu hình (${matching.length})`
                       : isEn ? 'Suggested' : 'Gợi ý'}
                   </Badge>
-                  {!endpointsEnabled && matching[0] ? (
-                    <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" onClick={() => onEdit(matching[0])}>
+                  {editTarget ? (
+                    <Button size="sm" variant="secondary" className="h-7 px-2 text-xs" onClick={() => onEdit(editTarget)}>
                       <Pencil className="h-3 w-3" aria-hidden="true" />
                       {isEn ? 'Edit' : 'Sửa'}
                     </Button>
                   ) : (
-                    <Button size="sm" variant={configured ? 'secondary' : 'subtle'} className="h-7 px-2 text-xs" disabled={disabled} onClick={() => onAdd(name)}>
+                    <Button
+                      size="sm"
+                      variant={configured ? 'secondary' : 'subtle'}
+                      className="h-7 px-2 text-xs"
+                      disabled={disabled}
+                      onClick={() => onAdd({ name, method: preset.method, route: preset.route })}
+                    >
                       <Plus className="h-3 w-3" aria-hidden="true" />
                       {isEn ? 'Add' : 'Thêm'}
                     </Button>
