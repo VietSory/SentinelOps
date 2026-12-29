@@ -110,7 +110,8 @@ def _reject_direct_inference(registry):
 
 def create_app(settings: Settings | None = None,*,repository=None,model_registry=None,action_reader=None,
                explanation_provider: ExplanationProvider | None = None, identity_verifier=None,
-               admin_registry: AdminServiceRegistry | None = None, admin_provider=None) -> FastAPI:
+               admin_registry: AdminServiceRegistry | None = None, admin_provider=None,
+               workspace=None) -> FastAPI:
     settings = settings or Settings.from_env()
     if explanation_provider is not None and not isinstance(explanation_provider, ExplanationProvider):
         raise ValueError("explanation provider must use the bounded backend adapter")
@@ -278,6 +279,10 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['external_incidents_enabled'] = True
             if signals_enabled:
                 payload['latency_signals_enabled'] = True
+            if workspace is not None:
+                payload.update(await run_in_threadpool(workspace.public_config))
+                if workspace.kind != "ecommerce":
+                    payload['external_only'] = True
             # A standalone endpoint demo has no internal incident or observability feeds.
             # A configured but unhealthy store must still surface its errors.
             if (dynamic_slo_runtime is not None and payload.get('endpoints_enabled')
@@ -659,8 +664,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.admin_registry = resolved_admin_registry
     app.state.admin_provider = resolved_admin_provider
     app.state.dynamic_slo_runtime = dynamic_slo_runtime
-    install_admin_routes(app, settings, authorize_admin=authorize_admin,
-                         registry=resolved_admin_registry, provider=resolved_admin_provider)
+    if workspace is not None:
+        workspace.install(app, authorize_admin)
+    if workspace is None or workspace.kind != "ecommerce":
+        install_admin_routes(app, settings, authorize_admin=authorize_admin,
+                             registry=resolved_admin_registry, provider=resolved_admin_provider)
     if dynamic_slo_runtime is not None:
         from sentinelops.admin.runtime import install_operations_routes
 
