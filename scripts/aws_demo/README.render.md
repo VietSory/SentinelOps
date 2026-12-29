@@ -3,11 +3,19 @@
 Payment image evidence Job `review`: see [README.review.md](README.review.md).
 
 Chạy trong bản sao repo đã `chown`, bằng `python:3.11-slim-bookworm`; cài package
-repo và kubeconform v0.7.0 trước. Không cần AWS CLI, Terraform, kubectl hoặc Docker
-socket trong container. Script không gọi các công cụ đó, không đọc credential.
-Kubeconform tải schema Kubernetes công khai nếu cache chưa có.
+repo trước. Không cần AWS CLI, Terraform, kubectl hoặc Docker socket trong
+container. Chuẩn bị OpenAPI Kubernetes 1.36.0 trên máy có mạng một lần rồi
+chuyển tệp vào môi trường render. Bộ kiểm tra xác minh SHA-256 mỗi lần chạy.
 
 ```bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/kubernetes/kubernetes/v1.36.0/api/openapi-spec/swagger.json -o swagger-1.36.0.json
+echo 'dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450  swagger-1.36.0.json' | sha256sum --check -
+```
+
+Trong môi trường offline, đặt đường dẫn tới bản sao hoặc truyền `--k8s-schema`.
+
+```bash
+export SENTINELOPS_K8S_136_SPEC="$PWD/swagger-1.36.0.json"
 bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.json
 # Hoặc chọn thư mục MỚI cho lần render sau:
 bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.json \
@@ -36,9 +44,9 @@ bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.j
   cho `operator-ui` cùng pod/PVC với controller.
 
 **Mọi digest/UID/OIDC trong example đều là dữ liệu thử; không apply kết quả thử.**
-Pipeline từ chối ghi đè thư mục đích, render vào staging, chạy
-`kubeconform -strict -summary -kubernetes-version 1.34.0` trên toàn bộ YAML,
-chỉ xuất thư mục cuối sau khi validate thành công. Không dùng ignore-missing-schemas.
+Pipeline từ chối ghi đè thư mục đích, render vào staging và chỉ xuất kết quả
+khi toàn bộ YAML qua kiểm tra OpenAPI 1.36.0. Thiếu schema, sai checksum,
+loại tài nguyên không xác định hoặc trường ngoài schema đều làm lệnh dừng.
 
 ## Thứ tự apply để operator thực hiện sau khi được phép
 
