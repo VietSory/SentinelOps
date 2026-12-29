@@ -2,6 +2,7 @@
 """Plan or create the Terraform foundation for a fresh SentinelOps AWS demo."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,15 +12,131 @@ import subprocess
 
 
 SOURCE = Path(__file__).resolve().parents[2] / "infra/aws"
+K8S_VERSION_RE = re.compile(r"^1\.(3[0-9]|[4-9][0-9])$")
+
+
+def _tf_default(name: str) -> str | None:
+    text = (SOURCE / "variables.tf").read_text(encoding="utf-8")
+    match = re.search(rf'variable\s+"{re.escape(name)}"\s*\{{(.*?)\n\}}', text, re.DOTALL)
+    if match is None:
+        return None
+    default = re.search(r'^\s*default\s*=\s*(null|"[^"]*")', match.group(1), re.MULTILINE)
+    if default is None or default.group(1) == "null":
+        return None
+    return default.group(1)[1:-1]
+
+
+def _addon_targets(inputs: dict) -> list[tuple[str, str | None]]:
+    def pin(var_name: str) -> str | None:
+        return inputs[var_name] if var_name in inputs else _tf_default(var_name)
+
+    targets = [
+        ("aws-ebs-csi-driver", pin("ebs_csi_addon_version")),
+        ("eks-pod-identity-agent", pin("pod_identity_addon_version")),
+    ]
+    if inputs.get("workspaces_enabled"):
+        targets.append(("vpc-cni", pin("vpc_cni_addon_version")))
+    targets.extend([("kube-proxy", None), ("coredns", None)])
+    return targets
+
+
+def check_eks_preflight(inputs: dict, env: dict, aws: list[str], *, now: datetime | None = None) -> dict:
+    """Validate EKS standard support and addon compatibility via read-only AWS CLI calls."""
+    region = inputs["region"]
+    k8s_version = inputs["kubernetes_version"] if "kubernetes_version" in inputs else _tf_default("kubernetes_version")
+    if not isinstance(k8s_version, str) or not K8S_VERSION_RE.fullmatch(k8s_version):
+        raise ValueError(f"invalid kubernetes_version: {k8s_version!r}")
+
+    current = now if now is not None else datetime.now(timezone.utc)
+    raw_versions = subprocess.check_output(
+        aws + ["eks", "describe-cluster-versions", "--cluster-type", "eks", "--cluster-versions", k8s_version],
+        env=env,
+        text=True,
+    )
+    entries = json.loads(raw_versions).get("clusterVersions", [])
+    match = next(
+        (item for item in entries
+         if item.get("clusterVersion") == k8s_version and item.get("clusterType") in (None, "eks")),
+        None,
+    )
+    if match is None:
+        raise ValueError(f"EKS version {k8s_version} is not available in {region}")
+    raw_statuses = [s for s in (match.get("versionStatus"), match.get("status")) if s is not None]
+    statuses = set()
+    for raw in raw_statuses:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"EKS version {k8s_version} returned invalid support status: {raw!r}")
+        statuses.add(raw.strip().upper().replace("-", "_"))
+    if not statuses or statuses != {"STANDARD_SUPPORT"}:
+        raise ValueError(f"EKS version {k8s_version} is not in STANDARD_SUPPORT (got {sorted(statuses) or ['missing']})")
+    end_std = match.get("endOfStandardSupportDate")
+    if end_std is not None:
+        end_dt = datetime.fromisoformat(end_std)
+        if end_dt.tzinfo is None:
+            raise ValueError(f"EKS version {k8s_version} returned naive endOfStandardSupportDate")
+        if end_dt <= current:
+            raise ValueError(f"EKS version {k8s_version} passed standard support on {end_std}")
+
+    addons_report = []
+    for addon_name, pinned in _addon_targets(inputs):
+        raw_addon = subprocess.check_output(
+            aws + ["eks", "describe-addon-versions", "--addon-name", addon_name, "--kubernetes-version", k8s_version],
+            env=env,
+            text=True,
+        )
+        addons = json.loads(raw_addon).get("addons", [])
+        addon_entry = next((item for item in addons if item.get("addonName") == addon_name), None)
+        versions = addon_entry.get("addonVersions", []) if addon_entry else []
+
+        def matches_k8s(item: dict) -> list[dict]:
+            return [c for c in item.get("compatibilities", []) if c.get("clusterVersion") == k8s_version]
+
+        if pinned is not None:
+            if not isinstance(pinned, str) or not pinned:
+                raise ValueError(f"invalid pin for addon {addon_name}: {pinned!r}")
+            selected = next(
+                (item for item in versions if item.get("addonVersion") == pinned and matches_k8s(item)),
+                None,
+            )
+            if selected is None:
+                raise ValueError(f"addon {addon_name} version {pinned} is not supported for EKS {k8s_version}")
+            selected_version = pinned
+        else:
+            selected = next(
+                (item for item in versions if any(c.get("defaultVersion") is True for c in matches_k8s(item))),
+                None,
+            )
+            if selected is None:
+                raise ValueError(f"addon {addon_name} has no default version for EKS {k8s_version}")
+            selected_version = selected.get("addonVersion")
+            if not isinstance(selected_version, str) or not selected_version.strip():
+                raise ValueError(f"addon {addon_name} default version for EKS {k8s_version} is missing addonVersion")
+        addons_report.append({"addon": addon_name, "version": selected_version, "pinned": pinned is not None})
+
+    return {
+        "region": region,
+        "kubernetes_version": k8s_version,
+        "status": "STANDARD_SUPPORT",
+        "addons": addons_report,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--inputs", required=True, type=Path, help="Reviewed JSON Terraform variables")
-    parser.add_argument("--work-dir", required=True, type=Path, help="Dedicated private directory on Linux/WSL")
+    parser.add_argument("--work-dir", type=Path, help="Dedicated private directory on Linux/WSL")
     parser.add_argument("--apply", action="store_true", help="Create resources and incur AWS charges")
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Run read-only account, EKS version, and addon compatibility checks without touching state or Terraform",
+    )
     args = parser.parse_args()
+    if args.preflight_only and args.apply:
+        parser.error("--preflight-only cannot be combined with --apply")
+    if not args.preflight_only and args.work_dir is None:
+        parser.error("--work-dir is required unless --preflight-only is set")
     if os.name != "posix":
         parser.error("run this command in Linux/WSL")
     import fcntl
@@ -45,10 +162,14 @@ def main():
                            "AWS_ROLE_ARN"}}
     env.update(AWS_PROFILE=args.profile, AWS_REGION=inputs["region"], AWS_DEFAULT_REGION=inputs["region"],
                AWS_PAGER="", AWS_CLI_AUTO_PROMPT="off", TF_IN_AUTOMATION="1")
-    aws = ["aws", "--region", inputs["region"], "--output", "json"]
+    aws = ["aws", "--profile", args.profile, "--region", inputs["region"], "--output", "json"]
     caller = subprocess.check_output(aws + ["sts", "get-caller-identity"], env=env, text=True)
     if json.loads(caller)["Account"] != accounts[0]:
         raise ValueError("active AWS profile does not match the reviewed input account")
+    preflight = check_eks_preflight(inputs, env, aws)
+    if args.preflight_only:
+        print(json.dumps({"account": accounts[0], "profile": args.profile, "preflight": preflight}, indent=2))
+        return
 
     os.umask(0o077)
     directory = args.work_dir.resolve()
