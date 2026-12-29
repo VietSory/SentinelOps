@@ -528,7 +528,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                 >
                   <Menu className="h-5 w-5" />
                 </button>
-                <div className="flex items-center gap-2 text-xs text-slate-500 truncate">
+                <div className={cn('items-center gap-2 text-xs text-slate-500 truncate', live?.workspaceSelector ? 'hidden sm:flex' : 'flex')}>
                   <span className="font-semibold text-slate-800">SentinelOps</span>
                   <span>/</span>
                   <span className="font-semibold text-orange-700 truncate">
