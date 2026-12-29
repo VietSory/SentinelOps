@@ -65,7 +65,7 @@ from sentinelops.admin.registry import (
     validate_endpoint,
 )
 from sentinelops.telemetry.core import histogram_quantile, timestamp
-from sentinelops.telemetry.prometheus import DURATION, REQUESTS
+from sentinelops.telemetry.prometheus import DURATION, DURATION_COUNT, DURATION_SUM, REQUESTS
 
 REQUEST_METRIC = "sentinelops_http_requests"
 DURATION_METRIC = "sentinelops_http_request_duration_ms"
@@ -266,6 +266,24 @@ def _coverage_ratio(
     return min(1.0, scrapes / expected_scrapes, series_scrapes / expected_scrapes, hist_scrapes / expected_scrapes)
 
 
+async def bounded_body(response: httpx.Response, limit: int) -> bytes:
+    """Read only identity responses so compressed data cannot bypass the cap."""
+    response.raise_for_status()
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        raise httpx.DecodingError("unexpected telemetry encoding")
+    length = response.headers.get("content-length", "0")
+    if not re.fullmatch("[0-9]{1,20}", length):
+        raise httpx.DecodingError("invalid telemetry content length")
+    if int(length) > limit:
+        raise ValueError("telemetry response too large")
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > limit:
+            raise ValueError("telemetry response too large")
+        body.extend(chunk)
+    return bytes(body)
+
+
 class PrometheusAdminTelemetry:
     """Async Prometheus telemetry provider for Admin discovery, verify, and 60s buckets."""
 
@@ -313,6 +331,10 @@ class PrometheusAdminTelemetry:
         self.minimum_coverage = minimum_coverage
         self.bucket_count = bucket_count
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._slots = asyncio.Semaphore(8)
+        self._timeout = timeout
+        self._scrapes = {}
+        self._coverage_locks = [asyncio.Lock() for _ in range(2 * bucket_count)]
         self._client = httpx.AsyncClient(
             timeout=timeout,
             trust_env=False,
@@ -340,15 +362,86 @@ class PrometheusAdminTelemetry:
     async def _query(self, expression: str, at: datetime) -> list[tuple[dict[str, str], float]]:
         eval_time = math.floor(at.timestamp() * 1000) / 1000
         try:
-            response = await self._client.get(
-                f"{self.endpoint}/api/v1/query",
-                params={"query": expression, "time": f"{eval_time:.3f}"},
-            )
-            response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+            async with self._slots, asyncio.timeout(self._timeout):
+                async with self._client.stream(
+                    "GET", f"{self.endpoint}/api/v1/query",
+                    params={"query": expression, "time": f"{eval_time:.3f}"},
+                    headers={"Accept-Encoding": "identity"},
+                ) as response:
+                    body = json.loads(await bounded_body(response, 1024 * 1024))
+        except (httpx.HTTPError, TimeoutError, ValueError, RecursionError) as exc:
             raise TelemetrySourceError(f"Prometheus query failed: {type(exc).__name__}") from exc
         return _parse_vector(body, max_timestamp=eval_time)
+
+    async def _minute_range(self, expression: str, start: int, end: int) -> dict[int, float]:
+        """One bounded scalar series at UTC minute ends, with no interpolation across missing points."""
+        try:
+            async with self._slots, asyncio.timeout(self._timeout):
+                async with self._client.stream(
+                    "GET", f"{self.endpoint}/api/v1/query_range",
+                    params={"query": expression, "start": start, "end": end, "step": 60},
+                    headers={"Accept-Encoding": "identity"},
+                ) as response:
+                    body = json.loads(await bounded_body(response, 64 * 1024))
+            data = body["data"]
+            series = data["result"]
+            if (body["status"] != "success" or body.get("warnings") or data["resultType"] != "matrix"
+                    or not isinstance(series, list) or len(series) > 1):
+                raise ValueError
+            if not series:
+                return {}
+            values = series[0]["values"]
+            if series[0]["metric"] != {} or not isinstance(values, list) or len(values) > 65:
+                raise ValueError
+            points = {}
+            for ts, raw in values:
+                value = float(raw)
+                if (not start <= ts <= end or ts % 60 or ts in points or not math.isfinite(value) or value < 0):
+                    raise ValueError
+                points[ts] = value
+            return points
+        except (httpx.HTTPError, TimeoutError, TypeError, KeyError, ValueError, OverflowError, RecursionError) as exc:
+            raise TelemetrySourceError("Invalid Prometheus minute range") from exc
+
+    async def latency_history(self, name, method, route, *, effective_at, end):
+        _validate_endpoint_labels(name, method, route)
+        last = int(end.timestamp())
+        first = max(last - 64 * 60, math.ceil(effective_at.timestamp() / 60) * 60 + 60)
+        if first > last:
+            return {}
+        selector = self._endpoint_selector(name, method, route)
+        queries = self._bucket_queries(name, method, route)
+        coverage = ("up", "scrapes", "series_scrapes", "hist_scrapes")
+        expressions = [queries[key] for key in (*coverage, "requests")]
+        expressions.extend(f"sum(increase({metric}{{{selector}}}[60s]))" for metric in (DURATION_SUM, DURATION_COUNT))
+        *health, counts, totals, histogram = await asyncio.gather(
+            *(self._minute_range(q, first, last) for q in expressions))
+        observations = {}
+        for ts in range(last, first - 1, -60):
+            ratio = _coverage_ratio(expected_scrapes=self.expected_scrapes,
+                                    **{k: values.get(ts) for k, values in zip(coverage, health)})
+            n, duration = counts.get(ts, 0), totals.get(ts, 0)
+            if (ratio < self.minimum_coverage or n < self.minimum_requests or duration <= 0
+                    or not math.isclose(n, histogram.get(ts, 0), abs_tol=1e-6)):
+                break
+            observations[ts // 60] = (duration / n, n)
+        return observations
+
+    async def _bucket_query(self, key: str, expression: str, end: datetime):
+        # The collector's closed-minute coverage is identical across endpoints.
+        if key not in ("up", "scrapes"):
+            return await self._query(expression, end)
+        cache_key = key, end
+        slot = 2 * (int(end.timestamp()) // 60 % self.bucket_count) + int(key == "up")
+        async with self._coverage_locks[slot]:
+            if cache_key in self._scrapes:
+                return self._scrapes[cache_key]
+            value = await self._query(expression, end)
+            if value:
+                if len(self._scrapes) >= self.bucket_count * 2:
+                    self._scrapes.pop(next(iter(self._scrapes)))
+                self._scrapes[cache_key] = value
+            return value
 
     def _endpoint_selector(self, name: str, method: str, route: str) -> str:
         return _selector(_job_selector(self.job, name, self.service_namespace), name, method, route)
@@ -371,7 +464,7 @@ class PrometheusAdminTelemetry:
     async def _fetch_bucket(self, name: str, method: str, route: str, end: datetime) -> dict[str, Any]:
         expressions = self._bucket_queries(name, method, route)
         keys = tuple(expressions)
-        results = await asyncio.gather(*(self._query(expressions[key], end) for key in keys))
+        results = await asyncio.gather(*(self._bucket_query(key, expressions[key], end) for key in keys))
         decoded = dict(zip(keys, results))
         raw_requests = _scalar(decoded["requests"], "requests")
         raw_errors = _scalar(decoded["errors"], "errors")

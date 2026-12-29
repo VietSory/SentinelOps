@@ -30,7 +30,19 @@ def build_plan(
     student_base = student_url.rstrip("/")
     shipping_base = shipping_url.rstrip("/")
 
-    for _ in range(count):
+    for index in range(count):
+        if target in ("academic", "enroll"):
+            operation = 2 if target == "enroll" else index % 3
+            route = "/v1/student/" + ("grades", "courses", "enroll")[operation]
+            step = {
+                "service": "student-api", "method": "POST" if operation == 2 else "GET",
+                "route": route, "url": student_base + route,
+            }
+            if operation == 2:
+                action = "drop" if target == "academic" and index // 3 % 2 else "enroll"
+                step["body"] = {"code": "INT305", "action": action}
+            steps.append(step)
+            continue
         if target == "student":
             svc = "student-api"
         elif target == "shipping":
@@ -83,6 +95,7 @@ def run_traffic(
     student_url: str = "http://127.0.0.1:8101",
     shipping_url: str = "http://127.0.0.1:8102",
     timeout: float = 2.0,
+    interval: float = 0.0,
 ) -> dict[str, Any]:
     plan = build_plan(
         target=target,
@@ -95,9 +108,18 @@ def run_traffic(
     route_counts: Counter[str] = Counter()
     latencies: list[float] = []
 
-    for step in plan:
+    if interval < 0 or not math.isfinite(interval):
+        raise ValueError("interval must be finite and nonnegative")
+    start = time.perf_counter()
+    for index, step in enumerate(plan):
+        remaining = start + index * interval - time.perf_counter()
+        if remaining > 0:
+            time.sleep(remaining)
         t0 = time.perf_counter()
         req = Request(step["url"], method=step["method"])
+        if "body" in step:
+            req.add_header("Content-Type", "application/json")
+            req.data = json.dumps(step["body"]).encode()
         try:
             with urlopen(req, timeout=timeout) as resp:
                 resp.read()
@@ -124,12 +146,13 @@ def run_traffic(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate reproducible local demo traffic")
-    parser.add_argument("--target", choices=("student", "shipping", "both"), default="both")
+    parser.add_argument("--target", choices=("student", "shipping", "both", "academic", "enroll"), default="both")
     parser.add_argument("--count", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--student-url", default="http://127.0.0.1:8101")
     parser.add_argument("--shipping-url", default="http://127.0.0.1:8102")
     parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--interval", type=float, default=0, help="Seconds between request starts")
     args = parser.parse_args()
     summary = run_traffic(
         target=args.target,
@@ -138,6 +161,7 @@ def main() -> None:
         student_url=args.student_url,
         shipping_url=args.shipping_url,
         timeout=args.timeout,
+        interval=args.interval,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 

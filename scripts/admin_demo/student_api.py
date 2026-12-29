@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import argparse
 import copy
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import secrets
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -15,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 from scripts.admin_demo.otel import (
     FaultController,
     OTelHttpEmitter,
+    RequestTrace,
     now_ns,
     read_json_body,
     utc_now_iso,
@@ -47,13 +52,24 @@ _INITIAL_COURSES = [
 
 
 class StudentStore:
-    """In-memory fake academic data store for demo purposes."""
+    """Synthetic records, with optional durable enrollment for Course Service."""
 
-    def __init__(self) -> None:
+    def __init__(self, database: str | None = None) -> None:
         self._lock = threading.Lock()
         self.student = copy.deepcopy(_INITIAL_STUDENT)
         self.grades = copy.deepcopy(_INITIAL_GRADES)
         self.courses = copy.deepcopy(_INITIAL_COURSES)
+        self.database = database
+        if database:
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS courses (code TEXT PRIMARY KEY, enrolled INTEGER NOT NULL, seats_used INTEGER NOT NULL)")
+                db.executemany("INSERT OR IGNORE INTO courses VALUES (:code, :enrolled, :seats_used)", self.courses)
+
+    def _sync(self, db: sqlite3.Connection) -> None:
+        rows = {code: (bool(enrolled), used) for code, enrolled, used in
+                db.execute("SELECT code, enrolled, seats_used FROM courses")}
+        for course in self.courses:
+            course["enrolled"], course["seats_used"] = rows[course["code"]]
 
     def get_grades(self) -> dict[str, Any]:
         with self._lock:
@@ -76,6 +92,9 @@ class StudentStore:
 
     def get_courses(self) -> dict[str, Any]:
         with self._lock:
+            if self.database:
+                with closing(sqlite3.connect(self.database)) as db:
+                    self._sync(db)
             enrolled_credits = sum(c["credits"] for c in self.courses if c["enrolled"])
             return {
                 "service": SERVICE_NAME,
@@ -91,26 +110,36 @@ class StudentStore:
             raise ValueError("action must be 'enroll' or 'drop'")
         code_norm = code.strip().upper()
         with self._lock:
-            target = next((c for c in self.courses if c["code"] == code_norm), None)
-            if target is None:
-                raise KeyError(f"Unknown course code: {code_norm}")
-            if action == "enroll":
-                if not target["enrolled"]:
-                    if target["seats_used"] >= target["seats_max"]:
-                        raise RuntimeError(f"Học phần {code_norm} đã hết chỗ")
-                    target["enrolled"] = True
-                    target["seats_used"] += 1
-            else:
-                if target["enrolled"]:
-                    target["enrolled"] = False
-                    target["seats_used"] = max(0, target["seats_used"] - 1)
-            enrolled_credits = sum(c["credits"] for c in self.courses if c["enrolled"])
-            return {
-                "service": SERVICE_NAME,
-                "course": copy.deepcopy(target),
-                "enrolled_credits": enrolled_credits,
-                "at": utc_now_iso(),
-            }
+            if not self.database:
+                return self._apply(code_norm, action)
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                self._sync(db)
+                result = self._apply(code_norm, action)
+                db.execute("UPDATE courses SET enrolled=:enrolled, seats_used=:seats_used WHERE code=:code", result["course"])
+                return result
+
+    def _apply(self, code_norm: str, action: str) -> dict[str, Any]:
+        target = next((c for c in self.courses if c["code"] == code_norm), None)
+        if target is None:
+            raise KeyError(f"Unknown course code: {code_norm}")
+        if action == "enroll":
+            if not target["enrolled"]:
+                if target["seats_used"] >= target["seats_max"]:
+                    raise RuntimeError(f"Học phần {code_norm} đã hết chỗ")
+                target["enrolled"] = True
+                target["seats_used"] += 1
+        else:
+            if target["enrolled"]:
+                target["enrolled"] = False
+                target["seats_used"] = max(0, target["seats_used"] - 1)
+        enrolled_credits = sum(c["credits"] for c in self.courses if c["enrolled"])
+        return {
+            "service": SERVICE_NAME,
+            "course": copy.deepcopy(target),
+            "enrolled_credits": enrolled_credits,
+            "at": utc_now_iso(),
+        }
 
 
 PORTAL_HTML = """<!doctype html>
@@ -509,6 +538,7 @@ PORTAL_HTML = """<!doctype html>
 
   <script>
     const state = { grades: [], courses: [], maxCredits: 18 };
+    const loadErrors = new Map();
     const banner = document.getElementById("status-banner");
     const statusText = document.getElementById("status-text");
     const retryBtn = document.getElementById("retry-btn");
@@ -525,6 +555,7 @@ PORTAL_HTML = """<!doctype html>
 
     function setTab(name) {
       const isGrades = name === "grades";
+      if (loadErrors.has(name)) showBanner("error", loadErrors.get(name), true);
       document.getElementById("tab-grades").setAttribute("aria-selected", String(isGrades));
       document.getElementById("tab-courses").setAttribute("aria-selected", String(!isGrades));
       document.getElementById("panel-grades").classList.toggle("hidden", !isGrades);
@@ -630,11 +661,25 @@ PORTAL_HTML = """<!doctype html>
 
     async function loadAll() {
       clearBanner();
-      try {
-        await Promise.all([loadGrades(), loadCourses()]);
-      } catch (err) {
-        showBanner("error", err.message, true);
-      }
+      retryBtn.disabled = true;
+      const results = await Promise.allSettled([loadGrades(), loadCourses()]);
+      loadErrors.clear();
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") return;
+        const panel = index === 0 ? "grades" : "courses";
+        const message = result.reason.message;
+        const body = document.getElementById(panel + "-tbody");
+        body.replaceChildren();
+        const cell = body.insertRow().insertCell();
+        cell.colSpan = index === 0 ? 6 : 8;
+        cell.textContent = message;
+        const counters = index === 0 ? ["gpa10", "gpa4", "credits"] : ["enrolled"];
+        counters.forEach(id => { document.getElementById("kpi-" + id).textContent = "--"; });
+        loadErrors.set(panel, message);
+      });
+      document.getElementById("semester-filter").disabled = results[0].status === "rejected";
+      retryBtn.disabled = false;
+      if (loadErrors.size) showBanner("error", [...loadErrors.values()].join(" "), true);
     }
 
     document.getElementById("tab-grades").addEventListener("click", () => setTab("grades"));
@@ -648,11 +693,51 @@ PORTAL_HTML = """<!doctype html>
 """
 
 
+_ROUTES = {
+    "student-api": {
+        ("GET", "/v1/student/grades"): ("grade-service", "/v1/grades"),
+        ("GET", "/v1/student/courses"): ("course-service", "/v1/courses"),
+        ("POST", "/v1/student/enroll"): ("course-service", "/v1/courses/enroll"),
+    },
+    "course-service": {
+        ("GET", "/v1/courses"): ("course-service", "/v1/courses"),
+        ("POST", "/v1/courses/enroll"): ("course-service", "/v1/courses/enroll"),
+    },
+    "grade-service": {("GET", "/v1/grades"): ("grade-service", "/v1/grades")},
+}
+
+
+def _forward(port: int, peer: str, method: str, route: str, payload: dict, trace: RequestTrace):
+    client_id = secrets.token_hex(8)
+    headers = {
+        "traceparent": f"00-{trace.trace_id}-{client_id}-{trace.flags}",
+        "Content-Type": "application/json",
+    }
+    start = now_ns()
+    try:
+        with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
+            conn.request(method, route, json.dumps(payload) if method == "POST" else None, headers)
+            response = conn.getresponse()
+            status, body = response.status, json.loads(response.read())
+    except TimeoutError:
+        status, body = 504, {"error": "downstream_timeout"}
+    except (OSError, HTTPException, ValueError):
+        status, body = 502, {"error": "downstream_unavailable"}
+    trace.child(client_id, f"{method} {route}", start, {
+        "peer.service": peer, "http.request.method": method, "http.route": route,
+        "http.response.status_code": status,
+    }, status)
+    return status, body
+
+
 def make_handler(
     store: StudentStore,
     emitter: OTelHttpEmitter,
     faults: FaultController,
+    ports: dict[str, int],
 ) -> type[BaseHTTPRequestHandler]:
+    service = emitter.service_name
+
     class StudentHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -667,123 +752,83 @@ def make_handler(
             self.wfile.write(body)
 
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-            self._send_bytes(
-                status,
-                "application/json; charset=utf-8",
-                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            )
+            self._send_bytes(status, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False).encode())
 
-        def _maybe_fault(self, route: str) -> int | None:
-            fault_code, delay_ms = faults.maybe_inject(route)
-            if delay_ms:
-                time.sleep(delay_ms / 1000.0)
-            if fault_code is not None:
-                self._send_json(
-                    fault_code,
-                    {
-                        "error": "service_unavailable",
-                        "message": "Lỗi 503 cục bộ do chế độ kiểm thử kích hoạt",
-                        "service": SERVICE_NAME,
-                        "at": utc_now_iso(),
-                    },
-                )
-            return fault_code
+        def _execute(self, route: str, payload: dict, trace: RequestTrace) -> tuple[int, dict]:
+            fault, delay = faults.maybe_inject(route)
+            if delay:
+                time.sleep(delay / 1000)
+            if fault:
+                return fault, {
+                    "error": "service_unavailable", "service": service, "at": utc_now_iso(),
+                    "message": f"Lỗi {fault} cục bộ do chế độ kiểm thử kích hoạt",
+                }
+            peer, path = _ROUTES[service][self.command, route]
+            if peer in ports:
+                return _forward(ports[peer], peer, self.command, path, payload, trace)
+            if path == "/v1/grades":
+                return 200, store.get_grades()
+
+            start = now_ns()
+            try:
+                if self.command == "POST":
+                    body = store.update_enrollment(str(payload.get("code", "")), str(payload.get("action", "enroll")))
+                else:
+                    body = store.get_courses()
+            except KeyError as exc:
+                return 404, {"error": "not_found", "message": str(exc)}
+            except (ValueError, RuntimeError) as exc:
+                return 400, {"error": "invalid_request", "message": str(exc)}
+            except sqlite3.Error:
+                return 500, {"error": "database_error"}
+            if store.database:
+                operation = "UPDATE" if self.command == "POST" else "SELECT"
+                trace.child(secrets.token_hex(8), f"{operation} courses", start, {
+                    "db.system.name": "sqlite", "db.operation.name": operation,
+                }, 200)
+            return 200, body
+
+        def _dispatch(self, payload: dict) -> None:
+            parsed = urlparse(self.path)
+            route = parsed.path
+            if (self.command, route) in _ROUTES[service]:
+                with emitter.request():
+                    start = now_ns()
+                    trace = RequestTrace(self.headers.get("traceparent", ""))
+                    status, body = self._execute(route, payload, trace)
+                    if "service" in body and status == 200:
+                        body["service"] = service
+                    end = now_ns()
+                    try:
+                        self._send_json(status, body)
+                    finally:
+                        emitter.record(method=self.command, route=route, status=status, start_ns=start, end_ns=end, trace=trace)
+            elif self.command == "GET" and route == "/" and service == SERVICE_NAME:
+                self._send_bytes(200, "text/html; charset=utf-8", PORTAL_HTML.encode())
+            elif route == "/_demo/fault":
+                self._send_json(200, faults.update(payload) if self.command == "POST" else faults.snapshot())
+            elif self.command == "GET" and route == "/_demo/health":
+                self._send_json(200, {"service": service})
+            elif self.command == "GET" and route == "/_demo/telemetry":
+                limit = int(parse_qs(parsed.query).get("limit", ["50"])[0])
+                self._send_json(200, emitter.recent(limit=limit))
+            elif self.command == "POST" and route == "/_demo/telemetry-control":
+                if set(payload) != {"drop_traces"} or type(payload["drop_traces"]) is not bool:
+                    raise ValueError("drop_traces must be boolean")
+                emitter.set_drop_traces(payload["drop_traces"])
+                self._send_json(200, payload)
+            elif self.command == "GET" and route == "/_demo/flush":
+                self._send_json(200 if emitter.flush() else 503, emitter.recent(limit=1))
+            else:
+                self._send_json(404, {"error": "not_found"})
 
         def do_GET(self) -> None:
-            start = now_ns()
-            parsed = urlparse(self.path)
-            route = parsed.path
-            status = 200
-            record_telemetry = True
-
             try:
-                if route == "/":
-                    fault_code = self._maybe_fault(route)
-                    if fault_code is not None:
-                        status = fault_code
-                    else:
-                        self._send_bytes(200, "text/html; charset=utf-8", PORTAL_HTML.encode("utf-8"))
-                elif route == "/v1/student/grades":
-                    fault_code = self._maybe_fault(route)
-                    if fault_code is not None:
-                        status = fault_code
-                    else:
-                        self._send_json(200, store.get_grades())
-                elif route == "/v1/student/courses":
-                    fault_code = self._maybe_fault(route)
-                    if fault_code is not None:
-                        status = fault_code
-                    else:
-                        self._send_json(200, store.get_courses())
-                elif route == "/_demo/fault":
-                    record_telemetry = False
-                    self._send_json(200, faults.snapshot())
-                elif route == "/_demo/telemetry":
-                    record_telemetry = False
-                    qs = parse_qs(parsed.query)
-                    limit = int(qs.get("limit", ["50"])[0])
-                    self._send_json(200, emitter.recent(limit=limit))
-                else:
-                    record_telemetry = False
-                    status = 404
-                    self._send_json(status, {"error": "not_found", "route": route})
-            finally:
-                if record_telemetry:
-                    emitter.record(
-                        method="GET",
-                        route=route,
-                        status=status,
-                        start_ns=start,
-                        end_ns=now_ns(),
-                    )
+                self._dispatch(read_json_body(self.headers, self.rfile) if self.command == "POST" else {})
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"error": "invalid_request", "message": str(exc)})
 
-        def do_POST(self) -> None:
-            start = now_ns()
-            parsed = urlparse(self.path)
-            route = parsed.path
-            status = 200
-            record_telemetry = True
-
-            try:
-                if route == "/_demo/fault":
-                    record_telemetry = False
-                    try:
-                        payload = read_json_body(self.headers, self.rfile)
-                        self._send_json(200, faults.update(payload))
-                    except (ValueError, json.JSONDecodeError) as exc:
-                        status = 400
-                        self._send_json(status, {"error": "invalid_fault_config", "message": str(exc)})
-                elif route == "/v1/student/enroll":
-                    fault_code = self._maybe_fault(route)
-                    if fault_code is not None:
-                        status = fault_code
-                    else:
-                        try:
-                            payload = read_json_body(self.headers, self.rfile)
-                            code = str(payload.get("code", ""))
-                            action = str(payload.get("action", "enroll"))
-                            result = store.update_enrollment(code, action)
-                        except KeyError as exc:
-                            status = 404
-                            self._send_json(status, {"error": "not_found", "message": str(exc)})
-                        except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
-                            status = 400
-                            self._send_json(status, {"error": "invalid_request", "message": str(exc)})
-                        else:
-                            self._send_json(200, result)
-                else:
-                    record_telemetry = False
-                    status = 404
-                    self._send_json(status, {"error": "not_found", "route": route})
-            finally:
-                if record_telemetry:
-                    emitter.record(
-                        method="POST",
-                        route=route,
-                        status=status,
-                        start_ns=start,
-                        end_ns=now_ns(),
-                    )
+        do_POST = do_GET
 
     return StudentHandler
 
@@ -792,26 +837,42 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8101,
     otlp_endpoint: str | None = None,
+    *,
+    service: str = SERVICE_NAME,
+    course_port: int | None = None,
+    grade_port: int | None = None,
+    database: str | None = None,
 ) -> tuple[ThreadingHTTPServer, OTelHttpEmitter, FaultController]:
-    store = StudentStore()
-    emitter = OTelHttpEmitter(SERVICE_NAME, otlp_endpoint=otlp_endpoint)
+    if (course_port is None) != (grade_port is None):
+        raise ValueError("Specify both downstream ports or neither")
+    ports = {}
+    if course_port is not None and grade_port is not None:
+        if service != SERVICE_NAME or not all(1 <= number <= 65535 for number in (course_port, grade_port)):
+            raise ValueError("Invalid downstream configuration")
+        ports = {"course-service": course_port, "grade-service": grade_port}
+    if database == ":memory:":
+        raise ValueError("Course Service requires a SQLite file path")
+    if (service == "course-service") != bool(database):
+        raise ValueError("Only course-service requires --database")
+    store = StudentStore(database)
+    emitter = OTelHttpEmitter(service, otlp_endpoint=otlp_endpoint)
     faults = FaultController()
-    server = ThreadingHTTPServer((host, port), make_handler(store, emitter, faults))
+    server = ThreadingHTTPServer((host, port), make_handler(store, emitter, faults, ports))
     return server, emitter, faults
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run standalone student-api demo service")
+    parser = argparse.ArgumentParser(description="Run a local academic demo service")
+    parser.add_argument("--service", choices=tuple(_ROUTES), default=SERVICE_NAME)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8101)
-    parser.add_argument(
-        "--otlp-endpoint",
-        default=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
-        help="Optional OTLP/HTTP base URL, e.g. http://127.0.0.1:4318",
-    )
+    parser.add_argument("--course-port", type=int)
+    parser.add_argument("--grade-port", type=int)
+    parser.add_argument("--database")
+    parser.add_argument("--otlp-endpoint", default=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
     args = parser.parse_args()
-    server, _, _ = create_server(host=args.host, port=args.port, otlp_endpoint=args.otlp_endpoint)
-    print(f"{SERVICE_NAME} listening on http://{args.host}:{args.port}", flush=True)
+    server, _, _ = create_server(**vars(args))
+    print(f"{args.service} listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

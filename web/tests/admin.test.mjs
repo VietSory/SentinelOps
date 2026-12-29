@@ -236,6 +236,7 @@ test('API client classifies 403, 409, 503, network, and invalid payload errors',
   const cases = [
     [403, 'forbidden'],
     [409, 'conflict'],
+    [412, 'conflict'],
     [503, 'unavailable'],
     [500, 'http'],
   ];
@@ -485,4 +486,33 @@ test('#0113 enforces lowercase slug 1..63, excludes 3 core services, and rejects
     validateEndpointDraft({ name: 'billing-api', method: 'OPTIONS', route: '/' + 'a'.repeat(255) }, { isEditing: false, existingNames: existing, isEn: true }),
     {},
   );
+});
+
+test('endpoint API separates sibling routes, sends optimistic If-Match, rejects mixed history', async () => {
+  const { fetchEndpointHistory, sameEndpoint } = await server.ssrLoadModule('/src/admin/api.ts');
+  const first = {...SAMPLE_SERVICE, endpoint_id: 'ep-' + '1'.repeat(32), revision: 1};
+  const second = {...first, endpoint_id: 'ep-' + '2'.repeat(32), route:'/sibling'};
+  const get = async (path) => jsonResponse({total:2, items:[path.endsWith('offset=0') ? first : second]});
+  assert.deepEqual(await fetchServices(get, undefined, true), [first, second]);
+  assert.equal(sameEndpoint(first, second), false);
+  const post = async (path, init) => {
+    assert.equal(path, '/v1/admin/endpoints');
+    assert.equal(init.method, 'POST');
+    assert.equal('revision' in JSON.parse(init.body), false);
+    assert.equal('endpoint_id' in JSON.parse(init.body), false);
+    return jsonResponse(first,201);
+  };
+  await saveService(post, {...SAMPLE_SERVICE,revision:0}, undefined,true);
+  const put = async (path,init) => {
+    assert.equal(path, '/v1/admin/endpoints/' + first.endpoint_id);
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.headers['If-Match'], '"1"');
+    assert.equal(JSON.parse(init.body).endpoint_id, first.endpoint_id);
+    return jsonResponse({...first,revision:2});
+  };
+  await saveService(put,first,undefined,true);
+  await assert.rejects(saveService(async()=>jsonResponse({},412),first,undefined,true), e=>e.kind==='conflict');
+  const history = (config) => async () => jsonResponse({items:[{config,actor:'system',at:'2026-12-24T12:00:00Z'}], next_after_revision:null});
+  assert.equal((await fetchEndpointHistory(history(first),first)).items[0].config.endpoint_id,first.endpoint_id);
+  await assert.rejects(fetchEndpointHistory(history(second),first), /Invalid endpoint history/);
 });

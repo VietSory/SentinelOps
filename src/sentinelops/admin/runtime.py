@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, Protocol
 
 from fastapi import Depends, Query
@@ -27,7 +28,7 @@ from sentinelops.admin.evaluation import (
     validate_bucket,
     validate_service_config,
 )
-from sentinelops.admin.registry import AdminServiceRegistry
+from sentinelops.admin.registry import AdminServiceRegistry, endpoint_id
 from sentinelops.api_http import ApiError
 from sentinelops.contracts import utc_time
 from sentinelops.telemetry.core import timestamp
@@ -77,6 +78,8 @@ class DynamicSloRuntime:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._close_provider = close_provider
         self._evaluator: DynamicSloEvaluator | None = None
+        self._db_lock = threading.Lock()
+        self._endpoints = getattr(registry, "endpoints_enabled", False)
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._cycle_lock: asyncio.Lock | None = None
@@ -99,7 +102,9 @@ class DynamicSloRuntime:
         """Open the SQLite evaluator on the active event loop thread and start polling."""
         if self._evaluator is not None:
             return
-        self._evaluator = DynamicSloEvaluator(self.db_path, policy=self.policy)
+        self._evaluator = await run_in_threadpool(
+            DynamicSloEvaluator, self.db_path, policy=self.policy, pair_id=getattr(self.registry, "pair_id", None)
+        )
         self._stop_event = asyncio.Event()
         self._cycle_lock = asyncio.Lock()
         if self.poll_interval_seconds is not None:
@@ -116,7 +121,7 @@ class DynamicSloRuntime:
                 await task
         evaluator, self._evaluator = self._evaluator, None
         if evaluator is not None:
-            evaluator.close()
+            await run_in_threadpool(self._locked, evaluator.close)
         self._stop_event = None
         self._cycle_lock = None
         if self._close_provider and hasattr(self.provider, "aclose"):
@@ -141,6 +146,11 @@ class DynamicSloRuntime:
             except TimeoutError:
                 pass
 
+    def _locked(self, operation, *args, **kwargs):
+        # Serialize reads, evaluation and close while keeping SQLite off the event loop.
+        with self._db_lock:
+            return operation(*args, **kwargs)
+
     async def _effective_at(self, service: dict[str, Any]) -> datetime | None:
         """Return UTC timestamp when ``service['revision']`` took effect.
 
@@ -148,7 +158,9 @@ class DynamicSloRuntime:
         skips this service for the cycle instead of evaluating retroactively.
         """
         at = await run_in_threadpool(
-            self.registry.current_revision_at, service["name"], service["revision"]
+            self.registry.current_revision_at,
+            endpoint_id(service["name"], service["method"], service["route"]) if self._endpoints else service["name"],
+            service["revision"],
         )
         return utc_time(at) if at is not None else None
 
@@ -169,7 +181,7 @@ class DynamicSloRuntime:
         if effective_dt is None:
             return skipped
         if not cfg["enabled"]:
-            result = evaluator.evaluate_buckets(cfg, [], evaluated_at=self._now())
+            result = await run_in_threadpool(self._locked, evaluator.evaluate_buckets, cfg, [], evaluated_at=self._now())
             return {
                 "service": cfg["name"],
                 "revision": cfg["revision"],
@@ -201,7 +213,9 @@ class DynamicSloRuntime:
         if await self._effective_at(cfg) != effective_dt:
             return skipped
         # The fetch can cross a window boundary or outlive the freshness limit.
-        result = evaluator.evaluate_buckets(cfg, eligible, evaluated_at=self._now())
+        result = await run_in_threadpool(
+            self._locked, evaluator.evaluate_buckets, cfg, eligible, evaluated_at=self._now()
+        )
         return {
             "service": cfg["name"],
             "revision": cfg["revision"],
@@ -225,15 +239,9 @@ class DynamicSloRuntime:
                 "errors": {},
                 "registry_error": None,
             }
-            try:
-                services = await run_in_threadpool(self.registry.list_services)
-            except Exception as exc:
-                LOGGER.warning("dynamic_slo_registry_read_failed error=%s", type(exc).__name__)
-                summary["registry_error"] = type(exc).__name__
-                return summary
-
-            for raw_service in services:
-                name = raw_service.get("name", "<invalid>") if isinstance(raw_service, dict) else "<invalid>"
+            async def evaluate(raw_service):
+                key = "endpoint_id" if self._endpoints else "name"
+                name = raw_service.get(key, "<invalid>") if isinstance(raw_service, dict) else "<invalid>"
                 try:
                     summary["services"][name] = await self._evaluate_one(evaluator, raw_service)
                 except asyncio.CancelledError:
@@ -241,6 +249,31 @@ class DynamicSloRuntime:
                 except Exception as exc:
                     LOGGER.warning("dynamic_slo_service_failed service=%s error=%s", name, type(exc).__name__)
                     summary["errors"][name] = f"{type(exc).__name__}: {exc}"
+            try:
+                if self._endpoints:
+                    slots = asyncio.Semaphore(4)
+
+                    async def poll(config):
+                        async with slots:
+                            await evaluate(config)
+
+                    offset = 0
+                    while True:
+                        page = await run_in_threadpool(self.registry.list_endpoints, 100, offset)
+                        if offset == 0:
+                            total = page["total"]
+                        # Inserts may move an item to the next page. Poll a key only once per cycle.
+                        seen = summary["services"].keys() | summary["errors"].keys()
+                        await asyncio.gather(*(poll(x) for x in page["items"] if x["endpoint_id"] not in seen))
+                        offset += len(page["items"])
+                        if not page["items"] or offset >= total:
+                            break
+                else:
+                    for service in await run_in_threadpool(self.registry.list_services):
+                        await evaluate(service)
+            except Exception as exc:
+                LOGGER.warning("dynamic_slo_registry_read_failed error=%s", type(exc).__name__)
+                summary["registry_error"] = type(exc).__name__
             return summary
 
     def list_incidents(
@@ -252,16 +285,16 @@ class DynamicSloRuntime:
         offset: int = 0,
     ) -> dict[str, Any]:
         """Read-only Operations view backed by ``DynamicSloEvaluator.list_incidents``."""
-        return self._require_evaluator().list_incidents(
+        return self._locked(self._require_evaluator().list_incidents,
             service=service,
             status=status,
             limit=limit,
             offset=offset,
         )
 
-    def get_incident(self, incident_id: str) -> dict[str, Any] | None:
+    def get_incident(self, incident_id: str, *, after_seq: int = 0, limit: int = 100) -> dict[str, Any] | None:
         """Read-only Operations detail backed by ``DynamicSloEvaluator.get_incident``."""
-        return self._require_evaluator().get_incident(incident_id)
+        return self._locked(self._require_evaluator().get_incident, incident_id, after_seq=after_seq, limit=limit)
 
 
 def install_operations_routes(
@@ -287,14 +320,14 @@ def install_operations_routes(
         service: str | None = Query(None, max_length=256),
         status: str | None = Query(None),
         limit: int = Query(100, ge=1, le=500),
-        offset: int = Query(0, ge=0),
+        offset: int = Query(0, ge=0, le=2**63 - 1),
         actor=Depends(authorize_operator),
     ):
         active = require_runtime()
         if status not in (None, "open", "recovered"):
             raise ApiError(422, "invalid_status", "status must be 'open' or 'recovered'")
         try:
-            return active.list_incidents(service=service, status=status, limit=limit, offset=offset)
+            return await run_in_threadpool(active.list_incidents, service=service, status=status, limit=limit, offset=offset)
         except RuntimeError:
             raise ApiError(503, "external_incidents_unavailable", "External incident runtime is not started") from None
         except ValueError as exc:
@@ -305,11 +338,13 @@ def install_operations_routes(
     @app.get("/v1/operations/external-incidents/{incident_id}")
     async def get_external_incident(
         incident_id: str,
+        after_seq: int = Query(0, ge=0, le=2**63 - 1),
+        limit: int = Query(100, ge=1, le=100),
         actor=Depends(authorize_operator),
     ):
         active = require_runtime()
         try:
-            detail = active.get_incident(incident_id)
+            detail = await run_in_threadpool(active.get_incident, incident_id, after_seq=after_seq, limit=limit)
         except RuntimeError:
             raise ApiError(503, "external_incidents_unavailable", "External incident runtime is not started") from None
         except STORE_ERRORS:

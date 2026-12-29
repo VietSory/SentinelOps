@@ -1,4 +1,5 @@
 export interface Service {
+  endpoint_id?: string;
   name: string;
   method: string;
   route: string;
@@ -38,6 +39,7 @@ export interface VerifyResponse {
 export type AdminRequestFn = (path: string, init?: RequestInit) => Promise<Response>;
 
 export interface AdminAppProps {
+  endpointsEnabled?: boolean;
   request: AdminRequestFn;
   onExit: () => void;
 }

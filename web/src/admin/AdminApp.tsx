@@ -30,6 +30,9 @@ import {
   createRequestGuard,
   fetchDiscovery,
   fetchServiceHistory,
+  fetchEndpointHistory,
+  serviceKey,
+  sameEndpoint,
   fetchServices,
   isAbortError,
   saveService,
@@ -116,10 +119,10 @@ function formatErrorMessage(error: AdminApiError, isEn: boolean): { title: strin
       };
     case 'conflict':
       return {
-        title: isEn ? 'Revision conflict (409)' : 'Xung đột phiên bản (409)',
+        title: `${isEn ? 'Revision conflict' : 'Xung đột phiên bản'} (${error.status})`,
         body: isEn
-          ? 'This service was modified by another session. Reload the latest configuration before saving again.'
-          : 'Cấu hình service này đã bị phiên khác thay đổi. Hãy tải lại bản mới nhất trước khi lưu.',
+          ? 'This configuration already exists or has changed. Reload the latest configuration before saving again.'
+          : 'Cấu hình đã tồn tại hoặc đã thay đổi. Hãy tải lại bản mới nhất trước khi lưu.',
       };
     case 'unavailable':
       return {
@@ -335,7 +338,7 @@ function SearchField({
   );
 }
 
-export default function AdminApp({ request, onExit }: AdminAppProps) {
+export default function AdminApp({ request, onExit, endpointsEnabled = false }: AdminAppProps) {
   const { locale, setLocale, isEn } = useLocale();
   const [section, setSection] = React.useState<AdminSection>('services');
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
@@ -367,7 +370,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   if (!historyGuardRef.current) historyGuardRef.current = createRequestGuard();
 
   const editorEndpointRef = React.useRef<string | null>(null);
-  const historyServiceNameRef = React.useRef<string | null>(null);
+  const historyKeyRef = React.useRef<string | null>(null);
 
   // Service Editor Dialog state
   const [editor, setEditor] = React.useState<EditorState | null>(null);
@@ -381,6 +384,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   // History & Restore Dialog state
   const [historyTarget, setHistoryTarget] = React.useState<Service | null>(null);
   const [historyItems, setHistoryItems] = React.useState<ServiceHistoryEntry[]>([]);
+  const [historyNext, setHistoryNext] = React.useState<number | null>(null);
   const [historyLoading, setHistoryLoading] = React.useState(false);
   const [historyError, setHistoryError] = React.useState<AdminApiError | null>(null);
   const [restoreCandidate, setRestoreCandidate] = React.useState<ServiceHistoryEntry | null>(null);
@@ -391,7 +395,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       setServicesLoading(true);
       setServicesError(null);
       try {
-        const items = await fetchServices(request, signal);
+        const items = await fetchServices(request, signal, endpointsEnabled);
         if (signal?.aborted) return;
         setServices(items);
       } catch (err) {
@@ -401,7 +405,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
         if (!signal?.aborted) setServicesLoading(false);
       }
     },
-    [request, isEn],
+    [request, isEn, endpointsEnabled],
   );
 
   const loadDiscovery = React.useCallback(
@@ -450,13 +454,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     return () => window.clearTimeout(id);
   }, [statusNotice]);
 
-  const serviceByName = React.useMemo(() => {
+  const identity = React.useCallback((item: Service | DiscoveredService) => endpointsEnabled
+    ? verifyEndpointKey(item.name, item.method, item.route) : item.name, [endpointsEnabled]);
+  const configured = React.useMemo(() => {
     const map = new Map<string, Service>();
-    for (const s of services) map.set(s.name, s);
+    for (const s of services) map.set(identity(s), s);
     return map;
-  }, [services]);
+  }, [services, identity]);
 
-  const existingNames = React.useMemo(() => new Set(services.map((s) => s.name)), [services]);
+  const existingNames = React.useMemo(() => new Set(endpointsEnabled ? [] : services.map((s) => s.name)), [services, endpointsEnabled]);
 
   const filteredServices = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -485,7 +491,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const enabledCount = services.filter((s) => s.enabled).length;
   const disabledCount = services.length - enabledCount;
-  const unconfiguredCount = discovery.filter((d) => !serviceByName.has(d.name)).length;
+  const unconfiguredCount = discovery.filter((d) => !configured.has(identity(d))).length;
 
   const runVerify = async (payload: { name: string; method: string; route: string }) => {
     const key = verifyEndpointKey(payload.name, payload.method, payload.route);
@@ -517,14 +523,14 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   };
 
   const handleToggleEnabled = async (service: Service) => {
-    setTogglingName(service.name);
+    setTogglingName(serviceKey(service));
     setActionError(null);
     try {
       const updated = await saveService(request, {
         ...service,
         enabled: !service.enabled,
-      });
-      setServices((prev) => prev.map((s) => (s.name === updated.name ? updated : s)));
+      }, undefined, endpointsEnabled);
+      setServices((prev) => prev.map((s) => (sameEndpoint(s, updated) ? updated : s)));
       setStatusNotice(
         isEn
           ? `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'} (r${updated.revision}).`
@@ -660,11 +666,15 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     const guard = editor ? editorVerifyGuardRef.current! : historyGuardRef.current!;
     const token = guard.start('reload');
     try {
-      const items = await fetchServices(request, token.signal);
+      const items = await fetchServices(request, token.signal, endpointsEnabled);
       if (!guard.isCurrent('reload', token.id)) return;
       setServices(items);
+      if (editor?.mode === 'create') {
+        closeEditor();
+        setStatusNotice(isEn ? 'Configuration list refreshed.' : 'Đã tải lại danh sách cấu hình.');
+      }
       if (editor?.mode === 'edit') {
-        const latest = items.find((s) => s.name === editor.draft.name);
+        const latest = items.find((s) => editor.source && sameEndpoint(s, editor.source));
         if (latest) {
           resetEditorVerify();
           const draft = draftFromService(latest);
@@ -683,8 +693,8 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
           );
         }
       }
-      if (historyTarget && historyServiceNameRef.current === historyTarget.name) {
-        const latest = items.find((s) => s.name === historyTarget.name);
+      if (historyTarget && historyKeyRef.current === serviceKey(historyTarget)) {
+        const latest = items.find((s) => sameEndpoint(s, historyTarget));
         if (latest) {
           setHistoryTarget(latest);
           setRestoreCandidate(null);
@@ -717,18 +727,19 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     setEditorError(null);
     try {
       const payload = buildServicePayload(editor.draft, editor.revision);
-      const saved = await saveService(request, payload);
+      if (editor.source?.endpoint_id) payload.endpoint_id = editor.source.endpoint_id;
+      const saved = await saveService(request, payload, undefined, endpointsEnabled);
       setServices((prev) => {
-        const exists = prev.some((s) => s.name === saved.name);
+        const exists = prev.some((s) => sameEndpoint(s, saved));
         return exists
-          ? prev.map((s) => (s.name === saved.name ? saved : s))
-          : [...prev, saved].sort((a, b) => a.name.localeCompare(b.name));
+          ? prev.map((s) => (sameEndpoint(s, saved) ? saved : s))
+          : [...prev, saved].sort((a, b) => a.name.localeCompare(b.name) || a.method.localeCompare(b.method) || a.route.localeCompare(b.route));
       });
       setStatusNotice(
         editor.mode === 'create'
           ? isEn
             ? `Created ${saved.name} (r${saved.revision}).`
-            : `Đã tạo service ${saved.name} (r${saved.revision}).`
+            : `Đã tạo cấu hình ${saved.name} (r${saved.revision}).`
           : isEn
             ? `Updated ${saved.name} (r${saved.revision}).`
             : `Đã cập nhật ${saved.name} (r${saved.revision}).`,
@@ -744,22 +755,26 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
     }
   };
 
-  const loadHistory = async (service: Service) => {
-    const serviceName = service.name;
-    historyServiceNameRef.current = serviceName;
+  const loadHistory = async (service: Service, after?: number) => {
+    const serviceName = serviceKey(service);
+    historyKeyRef.current = serviceName;
     const guard = historyGuardRef.current!;
     const token = guard.start('history');
     setHistoryLoading(true);
     setHistoryError(null);
     try {
-      const items = await fetchServiceHistory(request, serviceName, token.signal);
-      if (!guard.isCurrent('history', token.id) || historyServiceNameRef.current !== serviceName) return;
-      setHistoryItems(items.filter((entry) => entry.config.name === serviceName));
+      const {items, next} = endpointsEnabled
+        ? await fetchEndpointHistory(request, service, token.signal, after)
+        : {items: await fetchServiceHistory(request, serviceName, token.signal), next: null};
+      if (!guard.isCurrent('history', token.id) || historyKeyRef.current !== serviceName) return;
+      setHistoryNext(next);
+      const valid = items.filter((entry) => sameEndpoint(service, entry.config));
+      setHistoryItems(previous => after ? [...previous, ...valid] : valid);
     } catch (err) {
       if (
         isAbortError(err) ||
         !guard.isCurrent('history', token.id) ||
-        historyServiceNameRef.current !== serviceName
+        historyKeyRef.current !== serviceName
       ) {
         return;
       }
@@ -771,7 +786,8 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const openHistory = (service: Service) => {
     historyGuardRef.current?.cancelAll();
-    historyServiceNameRef.current = service.name;
+    historyKeyRef.current = serviceKey(service);
+    setHistoryNext(null);
     setHistoryTarget(service);
     setHistoryItems([]);
     setHistoryError(null);
@@ -782,7 +798,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
   const closeHistory = () => {
     if (restoring) return;
     historyGuardRef.current?.cancelAll();
-    historyServiceNameRef.current = null;
+    historyKeyRef.current = null;
     setHistoryTarget(null);
     setHistoryItems([]);
     setHistoryError(null);
@@ -792,7 +808,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
 
   const confirmRestore = async () => {
     if (!historyTarget || !restoreCandidate) return;
-    if (restoreCandidate.config.name !== historyTarget.name) {
+    if (!sameEndpoint(historyTarget, restoreCandidate.config)) {
       setRestoreCandidate(null);
       setHistoryError(
         new AdminApiError(
@@ -804,19 +820,19 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       );
       return;
     }
-    const targetName = historyTarget.name;
+    const targetName = serviceKey(historyTarget);
     historyGuardRef.current?.cancel('reload');
     setRestoring(true);
     setHistoryError(null);
     try {
       const payload: Service = {
         ...restoreCandidate.config,
-        name: targetName,
+        name: historyTarget.name,
         revision: historyTarget.revision,
       };
-      const saved = await saveService(request, payload);
-      setServices((prev) => prev.map((s) => (s.name === saved.name ? saved : s)));
-      if (historyServiceNameRef.current !== targetName) return;
+      const saved = await saveService(request, payload, undefined, endpointsEnabled);
+      setServices((prev) => prev.map((s) => (sameEndpoint(s, saved) ? saved : s)));
+      if (historyKeyRef.current !== targetName) return;
       setHistoryTarget(saved);
       setRestoreCandidate(null);
       setStatusNotice(
@@ -826,7 +842,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
       );
       await loadHistory(saved);
     } catch (err) {
-      if (historyServiceNameRef.current !== targetName) return;
+      if (historyKeyRef.current !== targetName) return;
       setHistoryError(normalizeError(err, isEn));
     } finally {
       setRestoring(false);
@@ -1091,7 +1107,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
               {section === 'services' && (
                 <Button onClick={() => openCreateEditor()} disabled={servicesError?.kind === 'forbidden'}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  {isEn ? 'Add service' : 'Thêm dịch vụ'}
+                  {endpointsEnabled ? (isEn ? 'Add endpoint' : 'Thêm endpoint') : (isEn ? 'Add service' : 'Thêm dịch vụ')}
                 </Button>
               )}
             </div>
@@ -1122,7 +1138,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                 error={actionError}
                 isEn={isEn}
                 onRetry={refreshAll}
-                onReload={() => void loadServices()}
+                onReload={refreshAll}
                 onExit={onExit}
                 onDismiss={() => setActionError(null)}
               />
@@ -1131,7 +1147,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
             {/* KPI Summary Cards (Config only — no incident/health) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <KpiCard
-                label={isEn ? 'Configured services' : 'Dịch vụ đã cấu hình'}
+                label={endpointsEnabled ? (isEn ? 'Configured endpoints' : 'Endpoint đã cấu hình') : (isEn ? 'Configured services' : 'Dịch vụ đã cấu hình')}
                 value={servicesLoading ? '—' : formatNumber(services.length, 0, locale)}
                 icon={ServerCog}
                 iconClassName="bg-orange-50 text-orange-600"
@@ -1170,11 +1186,11 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                 <Card>
                   <CardHeader className="border-b border-slate-100">
                     <div className="min-w-0">
-                      <CardTitle>{isEn ? 'Monitored Services' : 'Danh sách dịch vụ'}</CardTitle>
+                      <CardTitle>{endpointsEnabled ? (isEn ? 'Monitored endpoints' : 'Endpoint được giám sát') : (isEn ? 'Monitored Services' : 'Danh sách dịch vụ')}</CardTitle>
                       <CardDescription>
                         {isEn
-                          ? 'Each service maps to one HTTP endpoint with p95 latency and error rate SLO targets.'
-                          : 'Mỗi service gắn với 1 endpoint HTTP kèm ngưỡng SLO độ trễ p95 và tỷ lệ lỗi.'}
+                          ? 'Set p95 latency and error rate targets separately for each HTTP endpoint.'
+                          : 'Đặt ngưỡng SLO độ trễ p95 và tỷ lệ lỗi riêng cho từng endpoint HTTP.'}
                       </CardDescription>
                     </div>
                     <SearchField
@@ -1258,10 +1274,10 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                               const key = verifyEndpointKey(svc.name, svc.method, svc.route);
                               const result = verifyMap[key];
                               const isVerifying = Boolean(verifyingKeys[key]);
-                              const isToggling = togglingName === svc.name;
+                              const isToggling = togglingName === serviceKey(svc);
                               return (
                                 <tr
-                                  key={svc.name}
+                                  key={serviceKey(svc)}
                                   className="hover:bg-slate-50/70 transition-colors"
                                 >
                                   <th scope="row" className="py-3 px-3 border-b border-slate-100 text-left align-top">
@@ -1481,7 +1497,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                           </thead>
                           <tbody>
                             {filteredDiscovery.map((item) => {
-                              const existing = serviceByName.get(item.name);
+                              const existing = configured.get(identity(item));
                               const key = verifyEndpointKey(item.name, item.method, item.route);
                               const result = verifyMap[key];
                               const isVerifying = Boolean(verifyingKeys[key]);
@@ -1610,15 +1626,13 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
               ? isEn
                 ? `Edit ${editor.draft.name}`
                 : `Chỉnh sửa ${editor.draft.name}`
-              : isEn
-                ? 'Add service'
-                : 'Thêm dịch vụ'
+              : endpointsEnabled ? (isEn ? 'Add endpoint' : 'Thêm endpoint') : (isEn ? 'Add service' : 'Thêm dịch vụ')
           }
           description={
             editor?.mode === 'edit'
               ? isEn
-                ? `Updating expected revision r${editor.revision}. Concurrent edits return 409.`
-                : `Đang sửa theo phiên bản r${editor.revision}. Nếu có thay đổi khác sẽ báo xung đột 409.`
+                ? `Updating expected revision r${editor.revision}. Reload before saving if the configuration changes.`
+                : `Đang sửa theo phiên bản r${editor.revision}. Nếu cấu hình thay đổi, hãy tải lại trước khi lưu.`
               : isEn
                 ? 'Create a new monitored service endpoint (expected revision 0).'
                 : 'Tạo cấu hình endpoint giám sát mới (phiên bản kỳ vọng 0).'
@@ -1686,6 +1700,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                   </label>
                   <select
                     id="svc-method"
+                    disabled={endpointsEnabled && editor.mode === 'edit'}
                     value={editor.draft.method}
                     onChange={(e) => updateDraftField('method', e.target.value)}
                     onBlur={() => markFieldTouched('method')}
@@ -1713,6 +1728,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                   </label>
                   <input
                     id="svc-route"
+                    readOnly={endpointsEnabled && editor.mode === 'edit'}
                     type="text"
                     required
                     maxLength={ROUTE_MAX_LENGTH}
@@ -1806,7 +1822,8 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                   className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
                 />
                 <span className="text-sm font-medium text-slate-800">
-                  {isEn ? 'Enable monitoring for this service' : 'Bật giám sát cho service này'}
+                  {endpointsEnabled ? (isEn ? 'Enable monitoring for this endpoint' : 'Bật giám sát cho endpoint này')
+                    : (isEn ? 'Enable monitoring for this service' : 'Bật giám sát cho service này')}
                 </span>
               </label>
 
@@ -1858,9 +1875,7 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                       ? isEn
                         ? `Save changes (r${editor.revision})`
                         : `Lưu thay đổi (r${editor.revision})`
-                      : isEn
-                        ? 'Create service'
-                        : 'Tạo service'}
+                      : endpointsEnabled ? (isEn ? 'Create endpoint' : 'Tạo endpoint') : (isEn ? 'Create service' : 'Tạo service')}
                 </Button>
               </div>
             </form>
@@ -2060,6 +2075,9 @@ export default function AdminApp({ request, onExit }: AdminAppProps) {
                     );
                   })}
                   <div className="flex justify-end pt-2 border-t border-slate-100">
+                    {historyNext && <Button variant="secondary" onClick={() => void loadHistory(historyTarget, historyNext)}>
+                      {isEn ? 'Earlier versions' : 'Phiên bản cũ hơn'}
+                    </Button>}
                     <Button variant="secondary" onClick={closeHistory}>
                       {isEn ? 'Close' : 'Đóng'}
                     </Button>

@@ -156,12 +156,20 @@ const CATEGORY_LABELS: Record<string, [string, string]> = {
   signals: ['Tín hiệu thời gian/mô hình đã ghi nhận', 'Recorded timeline/model signal'],
 };
 
+// Filter values before escaping, including credentials embedded in otherwise allowed fields.
+const SENSITIVE_VALUE = /\b(?:bearer|basic)\s+\S+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/|[?&](?:sig(?:nature)?|x-amz-(?:signature|security-token|credential)|(?:access[-_]?|refresh[-_]?)?token|client[-_]?secret|password|api[-_]?key)=|\b[a-z][a-z0-9+.-]*:\/\/[^\s/]+@/i;
+
+export function redactSensitiveValue(value: unknown): string {
+  const text = String(value ?? '');
+  return SENSITIVE_VALUE.test(text) ? '[REDACTED]' : text;
+}
+
 export const escapeHtml = (value: unknown): string =>
-  String(value ?? '').replace(/[&<>"']/g, (ch) => ESC[ch]);
+  redactSensitiveValue(value).replace(/[&<>"']/g, (ch) => ESC[ch]);
 
 const txt = (v: unknown, max = 500): string | null => {
   if (typeof v !== 'string') return null;
-  const s = v.trim();
+  const s = redactSensitiveValue(v).trim();
   return s ? (s.length > max ? `${s.slice(0, max - 1)}…` : s) : null;
 };
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -184,7 +192,7 @@ function sanitizeSourceRef(raw: unknown, tr: Tr): string | null {
   const s = txt(raw, 400);
   if (!s) return null;
   if (ARTIFACT_REF_RE.test(s)) return s;
-  if (URL_SCHEME_RE.test(s) || /[?#@=]/.test(s) || SECRET_RE.test(s)) {
+  if (s === '[REDACTED]' || URL_SCHEME_RE.test(s) || /[?#@=]/.test(s) || SECRET_RE.test(s)) {
     return tr('[Tham chiếu ngoài/nhạy cảm đã ẩn]', '[External/sensitive reference redacted]');
   }
   return SAFE_REF_RE.test(s) ? s : tr('[Tham chiếu đã lược bỏ]', '[Reference redacted]');
@@ -650,7 +658,9 @@ export function downloadVerificationHtml(html: string, filename: string): void {
   if (typeof Blob === 'undefined' || typeof URL?.createObjectURL !== 'function' || typeof document === 'undefined') {
     throw new Error('Browser download API is unavailable');
   }
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  if (blob.size > 2 * 1024 * 1024) throw new Error('report_too_large');
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;

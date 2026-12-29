@@ -419,3 +419,18 @@ test('demo export renders IncidentDetailView export button VI/EN and download er
   assert.match(enView, /Export verification record/);
   assert.throws(() => downloadVerificationHtml('<html></html>', 'test.html'), /unavailable/i);
 });
+
+test('HTML renderer suppresses embedded credentials in otherwise allowed fields', () => {
+  const record = receiptToRecord({incident_id:'INC-1'});
+  const markers = ['Basic ZmFrZQ==', '-----BEGIN PRIVATE KEY-----', 'custom://test:example@local',
+    ...['X-Amz-Security-Token','X-Amz-Credential','access_token','refresh_token','client_secret','password']
+      .map(key => 'https://example.invalid/?' + key + '=marker'), 'Bearer fake_key_x', 'AKIAIOSFODNN7EXAMPLE', 'eyJhbGci.eyJzdWIi.fake', 'postgresql://test:sample@localhost/db', 'https://example.invalid/test?sig=value'];
+  for (const marker of markers) {
+    record.incident.title = 'Before ' + marker;
+    record.actions[0].verificationSummary = 'Test ' + marker;
+    record.actions[0].facts = [['deployment',marker]];
+    const html = renderVerificationHtml(record);
+    assert.ok(!html.includes(marker));
+    assert.match(html, /REDACTED/);
+  }
+});

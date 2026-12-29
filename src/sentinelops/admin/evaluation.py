@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Callable
 
-from sentinelops.admin.registry import BUSY_TIMEOUT_MS, _ensure_wal
+from sentinelops.admin.registry import BUSY_TIMEOUT_MS, _ensure_wal, endpoint_id
 from sentinelops.contracts import utc_time
 from sentinelops.telemetry.core import stable_id, timestamp
 
@@ -185,17 +185,50 @@ def _episode_id(service: dict[str, Any], started_at: str) -> str:
     return f"dslo-{digest[:16]}"
 
 
+def create_states(conn: sqlite3.Connection, *, endpoints: bool) -> None:
+    primary_key = "service_name, method, route" if endpoints else "service_name"
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS service_states (
+            service_name TEXT NOT NULL,
+            method TEXT NOT NULL,
+            route TEXT NOT NULL,
+            p95_ms REAL NOT NULL,
+            error_rate_pct REAL NOT NULL,
+            enabled INTEGER NOT NULL,
+            config_revision INTEGER NOT NULL,
+            config_hash TEXT NOT NULL,
+            health_status TEXT NOT NULL,
+            last_bucket_end TEXT,
+            breach_streak INTEGER NOT NULL DEFAULT 0,
+            clear_streak INTEGER NOT NULL DEFAULT 0,
+            active_incident_id TEXT,
+            pending_evidence_json TEXT NOT NULL DEFAULT '[]',
+            last_reason TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY ({primary_key})
+        );
+
+    """)
+
+
 class DynamicSloEvaluator:
     """Durable, isolated Dynamic SLO evaluator backed by its own SQLite file."""
 
-    def __init__(self, db_path: str | Path, *, policy: DynamicSloPolicy | None = None) -> None:
+    def __init__(self, db_path: str | Path, *, policy: DynamicSloPolicy | None = None,
+                 pair_id: str | None = None) -> None:
         self.db_path = str(db_path)
         self.policy = policy if policy is not None else load_default_policy()
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path)
+        self._pair_id = pair_id
+        database = Path(db_path).resolve().as_uri() + "?mode=rw" if pair_id else self.db_path
+        self._conn = sqlite3.connect(database, uri=bool(pair_id), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._init_db()
+        try:
+            self._init_db()
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         self._conn.close()
@@ -209,29 +242,20 @@ class DynamicSloEvaluator:
     def _init_db(self) -> None:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        marker = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='slo_pair'").fetchone()
+        if marker:
+            row = self._conn.execute("SELECT pair_id FROM slo_pair").fetchone()
+            if not self._pair_id or not row or row[0] != self._pair_id:
+                raise ValueError("mismatched endpoint SLO database")
+        elif self._pair_id:
+            raise ValueError("expected endpoint SLO database")
         if self.db_path != ":memory:":
             _ensure_wal(self._conn)
+        if self._pair_id:
+            return
         with self._conn:
+            create_states(self._conn, endpoints=False)
             self._conn.executescript("""
-                CREATE TABLE IF NOT EXISTS service_states (
-                    service_name TEXT PRIMARY KEY,
-                    method TEXT NOT NULL,
-                    route TEXT NOT NULL,
-                    p95_ms REAL NOT NULL,
-                    error_rate_pct REAL NOT NULL,
-                    enabled INTEGER NOT NULL,
-                    config_revision INTEGER NOT NULL,
-                    config_hash TEXT NOT NULL,
-                    health_status TEXT NOT NULL,
-                    last_bucket_end TEXT,
-                    breach_streak INTEGER NOT NULL DEFAULT 0,
-                    clear_streak INTEGER NOT NULL DEFAULT 0,
-                    active_incident_id TEXT,
-                    pending_evidence_json TEXT NOT NULL DEFAULT '[]',
-                    last_reason TEXT,
-                    updated_at TEXT NOT NULL
-                );
-
                 CREATE TABLE IF NOT EXISTS processed_buckets (
                     service_name TEXT NOT NULL,
                     method TEXT NOT NULL,
@@ -508,10 +532,15 @@ class DynamicSloEvaluator:
         return self._finalize_stats(stats, state)
 
     def _load_or_init_state(self, cfg: dict[str, Any], cfg_hash: str, eval_ts: str | None) -> dict[str, Any]:
-        row = self._conn.execute(
-            "SELECT * FROM service_states WHERE service_name = ?",
-            (cfg["name"],),
-        ).fetchone()
+        if self._pair_id:
+            row = self._conn.execute(
+                "SELECT * FROM service_states WHERE service_name=? AND method=? AND route=?",
+                (cfg["name"], cfg["method"], cfg["route"]),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT * FROM service_states WHERE service_name = ?", (cfg["name"],)
+            ).fetchone()
         if row is None:
             now_ts = eval_ts or "1970-01-01T00:00:00Z"
             return {
@@ -937,7 +966,7 @@ class DynamicSloEvaluator:
                 breach_streak, clear_streak, active_incident_id,
                 pending_evidence_json, last_reason, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(service_name) DO UPDATE SET
+            ON CONFLICT DO UPDATE SET
                 method = excluded.method,
                 route = excluded.route,
                 p95_ms = excluded.p95_ms,
@@ -981,11 +1010,13 @@ class DynamicSloEvaluator:
         stats["last_bucket_end"] = state["last_bucket_end"]
         return stats
 
-    def get_service_state(self, service_name: str) -> dict[str, Any] | None:
+    def get_service_state(self, service_name: str, *, method: str | None = None, route: str | None = None) -> dict[str, Any] | None:
         """Return persisted evaluator state for one service, or None."""
+        if self._pair_id and (not method or not route):
+            raise ValueError("method and route required for endpoint state")
         row = self._conn.execute(
-            "SELECT * FROM service_states WHERE service_name = ?",
-            (service_name,),
+            "SELECT * FROM service_states WHERE service_name=? AND (? IS NULL OR method=?) AND (? IS NULL OR route=?)",
+            (service_name, method, method, route, route),
         ).fetchone()
         if row is None:
             return None
@@ -1051,8 +1082,10 @@ class DynamicSloEvaluator:
             "offset": offset,
         }
 
-    def get_incident(self, incident_id: str) -> dict[str, Any] | None:
+    def get_incident(self, incident_id: str, *, after_seq: int = 0, limit: int = 100) -> dict[str, Any] | None:
         """Operations read contract: fetch one Dynamic SLO episode with evidence."""
+        if not 1 <= limit <= 100 or not 0 <= after_seq < 2**63:
+            raise ValueError("invalid evidence page")
         row = self._conn.execute(
             """SELECT e.*, (
                    SELECT COUNT(*) FROM episode_evidence ev WHERE ev.incident_id = e.incident_id
@@ -1065,9 +1098,9 @@ class DynamicSloEvaluator:
         evidence_rows = self._conn.execute(
             """SELECT seq, kind, event_at, bucket_end, config_revision, outcome, payload_json
                FROM episode_evidence
-               WHERE incident_id = ?
-               ORDER BY seq ASC""",
-            (incident_id,),
+               WHERE incident_id = ? AND seq > ?
+               ORDER BY seq ASC LIMIT ?""",
+            (incident_id, after_seq, limit + 1),
         ).fetchall()
         detail = self._episode_summary(row)
         detail["config_snapshot"] = json.loads(row["config_snapshot_json"])
@@ -1081,15 +1114,16 @@ class DynamicSloEvaluator:
                 "outcome": ev["outcome"],
                 "payload": json.loads(ev["payload_json"]),
             }
-            for ev in evidence_rows
+            for ev in evidence_rows[:limit]
         ]
+        detail["next_after_seq"] = evidence_rows[limit - 1]["seq"] if len(evidence_rows) > limit else None
         return detail
 
-    @staticmethod
-    def _episode_summary(row: sqlite3.Row) -> dict[str, Any]:
+    def _episode_summary(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
             "incident_id": row["incident_id"],
             "source": "dynamic-slo",
+            **({"endpoint_id": endpoint_id(row["service_name"], row["method"], row["route"])} if self._pair_id else {}),
             "service": row["service_name"],
             "method": row["method"],
             "route": row["route"],

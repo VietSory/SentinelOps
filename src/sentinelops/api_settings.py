@@ -29,6 +29,10 @@ class Settings:
     llm_actor_authorization: str | None = field(default=None,repr=False)
     incident_artifact_store: str | None = None
     health_artifact_store: str | None = None
+    external_ml_bundle: str | None = None
+    external_lane_b_root: str | None = None
+    admin_endpoints_enabled: bool = False
+    admin_jaeger_url: str | None = None
     admin_enabled: bool = False
     admin_database_path: str | None = None
     admin_token: str | None = field(default=None,repr=False)
@@ -58,6 +62,8 @@ class Settings:
             or "\x00" in self.admin_database_path
         ):
             raise ValueError("SENTINELOPS_ADMIN_DATABASE_PATH must be a local SQLite file path")
+        if self.admin_jaeger_url is not None:
+            _validate_endpoint(self.admin_jaeger_url)
         if self.admin_prometheus_url is not None:
             _validate_endpoint(self.admin_prometheus_url)
         if self.admin_ui_dist is not None and (
@@ -122,6 +128,10 @@ class Settings:
                    llm_actor_authorization=os.getenv("SENTINELOPS_LLM_ACTOR_AUTHORIZATION"),
                    incident_artifact_store=os.getenv("SENTINELOPS_INCIDENT_ARTIFACT_STORE"),
                    health_artifact_store=os.getenv("SENTINELOPS_HEALTH_ARTIFACT_STORE"),
+                   external_ml_bundle=os.getenv("SENTINELOPS_EXTERNAL_ML_BUNDLE"),
+                   external_lane_b_root=os.getenv("SENTINELOPS_EXTERNAL_LANE_B_ROOT"),
+                   admin_endpoints_enabled=os.getenv("SENTINELOPS_ENABLE_ENDPOINTS","false").lower()=="true",
+                   admin_jaeger_url=os.getenv("SENTINELOPS_ADMIN_JAEGER_URL"),
                    admin_enabled=os.getenv("SENTINELOPS_ENABLE_ADMIN","false").lower()=="true",
                    admin_database_path=os.getenv("SENTINELOPS_ADMIN_DATABASE_PATH"),
                    admin_token=os.getenv("SENTINELOPS_ADMIN_TOKEN"),

@@ -697,6 +697,7 @@ jobs:
       - name: Verify Admin and Operations in Chromium
         run: |
           python web/scripts/check-admin-local.py --dist web/dist
+          python web/scripts/check-admin-local.py --dist web/dist --endpoints
           python web/scripts/check-admin-ui.py --dist web/dist --out artifacts/ui-browser/admin
           python web/scripts/check-live-ui.py --output-dir artifacts/ui-browser/operations
       - name: Verify operator UI in a real browser using explicit software fixtures

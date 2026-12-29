@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from typing import Any, Protocol
 
-from fastapi import Depends, Response
+from fastapi import Depends, Header, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from sentinelops.admin.registry import (
     AdminServiceRegistry,
+    AmbiguousService,
+    MAX_REVISION,
+    SERVICE_KEYS,
+    endpoint_id,
+    validate_service_payload,
     RegistryIntegrityError,
     SERVICE_NAME_RE,
     ServiceConflict,
@@ -101,12 +107,61 @@ def install_routes(
             return await run_in_threadpool(lambda: operation(*args, **kwargs))
         except ServiceValidationError as exc:
             raise ApiError(422, "invalid_service_config", str(exc)[:300]) from None
+        except AmbiguousService as exc:
+            raise ApiError(409, "ambiguous_service_endpoints", str(exc)) from None
         except ServiceConflict as exc:
             raise ApiError(409, "service_revision_conflict", str(exc)) from None
         except ServiceNotFound:
             raise ApiError(404, "service_not_found", "Service was not found") from None
         except STORE_ERRORS:
             raise ApiError(503, "admin_store_unavailable", "Admin service storage is unavailable") from None
+
+    if getattr(registry, "endpoints_enabled", False):
+        @app.get("/v1/admin/endpoints", dependencies=[Depends(require_enabled)])
+        async def list_endpoints(
+            limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=MAX_REVISION),
+            actor=Depends(authorize_admin),
+        ):
+            return await run_store(require_registry().list_endpoints, limit, offset)
+
+        @app.post("/v1/admin/endpoints", status_code=201, dependencies=[Depends(require_enabled)])
+        async def create_endpoint(body: dict, response: Response, actor=Depends(authorize_admin)):
+            if set(body) != SERVICE_KEYS - {"revision"}:
+                raise ApiError(422, "invalid_service_config", "Invalid endpoint fields")
+            saved = await run_store(require_registry().save_endpoint, {**body, "revision": 0}, actor=actor)
+            response.headers["ETag"] = '"1"'
+            return saved
+
+        @app.put("/v1/admin/endpoints/{key}", dependencies=[Depends(require_enabled)])
+        async def update_endpoint(
+            key: str, body: dict, response: Response, if_match: str | None = Header(None),
+            actor=Depends(authorize_admin),
+        ):
+            if if_match is None:
+                raise ApiError(428, "expected_revision_required", "Supply If-Match")
+            if not re.fullmatch(r'"[1-9][0-9]{0,18}"', if_match):
+                raise ApiError(412, "endpoint_revision_conflict", "Invalid If-Match")
+            if body.pop("endpoint_id", None) != key or "revision" in body:
+                raise ApiError(422, "invalid_service_config", "Invalid endpoint identity or revision")
+            config = await run_store(validate_service_payload, {**body, "revision": int(if_match[1:-1])})
+            if endpoint_id(config["name"], config["method"], config["route"]) != key:
+                raise ApiError(409, "immutable_endpoint_identity", "Create a new endpoint for a different route")
+            try:
+                saved = await run_in_threadpool(require_registry().save_endpoint, config, actor=actor)
+            except ServiceConflict:
+                raise ApiError(412, "endpoint_revision_conflict", "Reload the current endpoint") from None
+            except STORE_ERRORS:
+                raise ApiError(503, "admin_store_unavailable", "Admin service storage is unavailable") from None
+            response.headers["ETag"] = f'"{saved["revision"]}"'
+            return saved
+
+        @app.get("/v1/admin/endpoints/{key}/history", dependencies=[Depends(require_enabled)])
+        async def get_endpoint_history(
+            key: str, limit: int = Query(50, ge=1, le=100),
+            after_revision: int = Query(0, ge=0, le=MAX_REVISION + 1),
+            actor=Depends(authorize_admin),
+        ):
+            return await run_store(require_registry().endpoint_history, key, limit=limit, after_revision=after_revision)
 
     @app.get("/v1/admin/services", dependencies=[Depends(require_enabled)])
     async def list_services(actor=Depends(authorize_admin)):

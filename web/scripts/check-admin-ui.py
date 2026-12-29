@@ -329,7 +329,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             if req.url == cfg["domain"] + "/oauth2/token":
                 ts = int(time.time())
                 nonce = state["authorize"]["nonce"][0]
-                scope = f"{READ_SCOPE} {ADMIN_SCOPE}" if has_admin_scope else READ_SCOPE
+                scope = ADMIN_SCOPE if has_admin_scope else READ_SCOPE
                 access = sign({"iss": cfg["issuer"], "client_id": cfg["client_id"], "sub": "fixture-user", "token_use": "access", "exp": ts + 300, "scope": scope})
                 identity = sign({"iss": cfg["issuer"], "aud": cfg["client_id"], "sub": "fixture-user", "token_use": "id", "iat": ts, "exp": ts + 300, "nonce": nonce})
                 route.fulfill(json={"token_type": "Bearer", "access_token": access, "id_token": identity, "expires_in": 300})
@@ -400,6 +400,8 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         assert_403_visible = False
         if not has_admin_scope or force_backend_403:
             page.get_by_role("alert").filter(has_text=re.compile(r"403")).wait_for()
+            if force_backend_403:
+                page.get_by_role("button", name=re.compile(r"Cognito|Đăng nhập|Sign in", re.I)).wait_for()
             assert_403_visible = True
             state["completed_flows"].append("forbidden_403_ui")
         elif interactive:
@@ -670,6 +672,71 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         assert urlsplit(page.url).path == ADMIN_PATH
         assert len(state["admin_auth"]) == admin_calls_before_fwd, "popstate Forward from manual Ops must not leak Operator token to /v1/admin/*"
 
+        # Check on-demand investigation and the standalone report with a synthetic opening window.
+        manual_cfg.update(endpoints_enabled=True, external_incidents_enabled=True)
+        incident_id = "dslo-0123456789abcdef"
+        path = "/v1/operations/external-incidents"
+        start, end = "2026-12-27T04:00:00Z", "2026-12-27T04:02:00Z"
+        identity = dict(incident_id=incident_id, endpoint_id="ep-" + "a"*32,
+                        service="student-api", method="POST", route="/v1/student/enroll")
+        summary = dict(**identity, source="dynamic-slo", state="incident", status="open",
+                       started_at=start, confirmed_at=end, updated_at=end, last_bucket_end=end,
+                       opened_revision=2, last_revision=2, recovered_at=None, recovered_revision=None,
+                       thresholds={"p95_ms": 400, "error_rate_pct": 2}, peak_p95_ms=910,
+                       peak_error_rate_pct=100, breach_buckets=2, recovery_buckets=0,
+                       evidence_count=1, recovery_source=None)
+        queries = []
+
+        def investigation_handler(route):
+            req = route.request
+            assert req.method == "GET" and req.headers.get("authorization") == f"Bearer {operator_token}"
+            target = urlsplit(req.url).path
+            if target == path:
+                route.fulfill(json=dict(items=[summary], total=1, limit=100, offset=0))
+            elif target == f"{path}/{incident_id}":
+                route.fulfill(json=dict(**summary, config_snapshot={"revision": 2}, evidence=[
+                    dict(seq=1, kind="bucket", event_at=end, bucket_end=end, config_revision=2,
+                         outcome="breach", payload={"hidden": "PRIVATE_MARKER"})]))
+            else:
+                assert target == f"{path}/{incident_id}/investigation"
+                queries.append(target)
+                route.fulfill(json=dict(**identity, revision=2, window_start=start, window_end=end,
+                    received_at=end, source="jaeger", policy="external-trace-rca/v1", status="ranked",
+                    qualified_root="course-service", actions_allowed=False, trace_count=3, violating_count=3,
+                    votes=3, abstention_reasons=[], evidence_truncated=False,
+                    edges=[dict(caller="student-api", callee="course-service", calls=3, errors=3, max_ms=910)],
+                    evidence=[dict(trace_id="a"*32, span_id="b"*16, service="course-service", kind="server",
+                                   duration_ms=910, http_status=503)]))
+
+        page.route(ORIGIN + path + "**", investigation_handler)
+        page.goto(ORIGIN + "/ui/?lang=en", wait_until="networkidle")
+        page.get_by_label("API access token").fill(operator_token)
+        page.locator('button[type="submit"]').click()
+        page.get_by_role("button", name=re.compile(r"^Incidents")).first.click()
+        page.get_by_role("button", name="Evidence (1)").click()
+        investigate = page.get_by_role("button", name="Investigate", exact=True)
+        investigate.wait_for()
+        assert not queries
+        investigate.click()
+        page.get_by_text("Leading suspect · course-service").wait_for()
+        page.get_by_role("button", name=re.compile(r"^vi$", re.I)).click()
+        page.get_by_text("Nghi phạm chính · course-service").wait_for()
+        page.get_by_role("button", name=re.compile(r"^en$", re.I)).click()
+        page.get_by_text("Leading suspect · course-service").wait_for()
+        assert len(queries) == 1
+        for width in (1440, 768, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Export HTML", exact=True).click()
+        html = download.value.path().read_text(encoding="utf-8")
+        assert "PRIVATE_MARKER" not in html and "HTTP 503" in html and "default-src 'none'" in html
+        offline = ctx.new_page()
+        requests = []
+        offline.on("request", lambda request: requests.append(request.url))
+        offline.set_content(html)
+        offline.get_by_text("Leading suspect · course-service").wait_for()
+        assert not requests
         ctx.close()
         return {
             "label": "manual-local-direct-admin",
@@ -678,6 +745,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             "operator_token_never_hit_admin": all(auth != f"Bearer {operator_token}" for auth in state["admin_auth"]),
             "operator_token_hit_incidents": bool(state["incident_auth"]) and all(auth == f"Bearer {operator_token}" for auth in state["incident_auth"]),
             "popstate_both_directions_cleared": True,
+            "investigation_offline_export": True,
             "external_calls": state["external_calls"],
             "page_errors": state["page_errors"],
         }

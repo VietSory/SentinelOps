@@ -13,6 +13,7 @@ import {
 } from './types';
 
 export const ADMIN_PATHS = {
+  endpoints: '/v1/admin/endpoints',
   services: '/v1/admin/services',
   discovery: '/v1/admin/discovery',
   verify: '/v1/admin/verify',
@@ -95,7 +96,7 @@ async function readErrorDetail(response: Response): Promise<string> {
 
 function classifyStatus(status: number): AdminApiError['kind'] {
   if (status === 403) return 'forbidden';
-  if (status === 409) return 'conflict';
+  if (status === 409 || status === 412) return 'conflict';
   if (status === 503) return 'unavailable';
   return 'http';
 }
@@ -135,10 +136,46 @@ async function requestJson<T>(
   return validate(body);
 }
 
+export function serviceKey(s: Service): string {
+  return s.endpoint_id ?? s.name;
+}
+
+export function sameEndpoint(a: Service, b: Service): boolean {
+  return a.name === b.name && (!a.endpoint_id ||
+    (a.endpoint_id === b.endpoint_id && a.route === b.route && a.method === b.method));
+}
+
+const validId = (id: unknown): id is string => typeof id === 'string' && /^ep-[a-f0-9]{32}$/.test(id);
+
 export async function fetchServices(
   request: AdminRequestFn,
   signal?: AbortSignal,
+  endpoints = false,
 ): Promise<Service[]> {
+  if (endpoints) {
+    const result: Service[] = [];
+    const seen = new Set<string>();
+    while (true) {
+      const page = await requestJson(request, `${ADMIN_PATHS.endpoints}?limit=100&offset=${result.length}`,
+        { method: 'GET', signal }, body => {
+          const { items, total } = (body ?? {}) as {items?: unknown; total?: number};
+          if (!Array.isArray(items) || items.length > 100 || !items.every(isValidService)
+              || !Number.isSafeInteger(total) || total! < result.length + items.length) {
+            throw new AdminApiError('validation', 'Invalid endpoint page');
+          }
+          return {items, total};
+        });
+      for (const row of page.items) {
+        if (!validId(row.endpoint_id) || seen.has(row.endpoint_id)) {
+          throw new AdminApiError('validation', 'Invalid or duplicate endpoint');
+        }
+        result.push(row);
+        seen.add(row.endpoint_id);
+      }
+      if (page.total === result.length) return result;
+      if (!page.items.length) throw new AdminApiError('validation', 'Incomplete endpoint list');
+    }
+  }
   return requestJson(request, ADMIN_PATHS.services, { method: 'GET', signal }, (body) => {
     const items = (body as { items?: unknown } | null)?.items;
     if (!Array.isArray(items) || !items.every(isValidService)) {
@@ -152,7 +189,27 @@ export async function saveService(
   request: AdminRequestFn,
   service: Service,
   signal?: AbortSignal,
+  endpoints = false,
 ): Promise<Service> {
+  if (endpoints) {
+    const { endpoint_id, revision, name, method, route, p95_ms, error_rate_pct, enabled } = service;
+    if (revision ? !validId(endpoint_id) : endpoint_id !== undefined) {
+      throw new AdminApiError('validation', 'Endpoint identity mismatch');
+    }
+    return requestJson(request, endpoint_id ? `${ADMIN_PATHS.endpoints}/${endpoint_id}` : ADMIN_PATHS.endpoints, {
+      method: endpoint_id ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json', ...(endpoint_id ? {'If-Match': `"${revision}"`} : {}) },
+      body: JSON.stringify({endpoint_id, name, method, route, p95_ms, error_rate_pct, enabled}),
+      signal,
+    }, body => {
+      if (!isValidService(body) || !validId(body.endpoint_id) || body.revision !== revision + 1 ||
+          (endpoint_id && endpoint_id !== body.endpoint_id) ||
+          body.name !== name || body.method !== method || body.route !== route) {
+        throw new AdminApiError('validation', 'Endpoint response mismatch');
+      }
+      return body;
+    });
+  }
   return requestJson(
     request,
     ADMIN_PATHS.service(service.name),
@@ -169,6 +226,25 @@ export async function saveService(
       return body;
     },
   );
+}
+
+export async function fetchEndpointHistory(
+  request: AdminRequestFn, service: Service, signal: AbortSignal, after?: number,
+): Promise<{items: ServiceHistoryEntry[]; next: number | null}> {
+  const id = service.endpoint_id;
+  if (!validId(id)) throw new AdminApiError('validation', 'Invalid endpoint ID');
+  const path = `${ADMIN_PATHS.endpoints}/${id}/history?limit=50${after ? '&after_revision=' + after : ''}`;
+  return requestJson(request, path, {method: 'GET', signal}, body => {
+    const {items, next_after_revision: next} = (body ?? {}) as {items: unknown; next_after_revision: number | null};
+    if (!Array.isArray(items) || items.length > 50 || !items.every(isValidHistoryEntry) ||
+        items.some(({config}, i) => config.name !== service.name || config.method !== service.method ||
+          config.route !== service.route || (config.endpoint_id !== undefined && config.endpoint_id !== id) ||
+          config.revision >= (i ? items[i - 1].config.revision : after ?? Infinity)) ||
+        (next !== null && (!next || next !== items.at(-1)?.config.revision))) {
+      throw new AdminApiError('validation', 'Invalid endpoint history');
+    }
+    return {items: items.map(entry => ({...entry, config: {...entry.config, endpoint_id:id}})), next};
+  });
 }
 
 export async function fetchServiceHistory(
