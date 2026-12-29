@@ -75,6 +75,13 @@ resource "aws_cognito_resource_server" "operator_api" {
     scope_name        = "remediation.approve"
     scope_description = "Approve an already proposed runbook proposal; no arbitrary dispatch; all executor guards still apply"
   }
+  dynamic "scope" {
+    for_each = var.workspaces_enabled ? [1] : []
+    content {
+      scope_name        = "admin.write"
+      scope_description = "Manage workspace and external endpoint configurations; no remediation or core service edits"
+    }
+  }
 }
 
 resource "aws_cognito_user_pool_client" "operator" {
@@ -86,15 +93,18 @@ resource "aws_cognito_user_pool_client" "operator" {
   enable_token_revocation              = true
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"]
-  supported_identity_providers         = ["COGNITO"]
-  explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
-  callback_urls                        = var.edge_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"] : var.operator_callback_urls
-  default_redirect_uri                 = var.edge_enabled ? "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback" : try(var.operator_callback_urls[0], null)
-  access_token_validity                = 15
-  id_token_validity                    = 15
-  refresh_token_validity               = 8
-  auth_session_validity                = 3
+  allowed_oauth_scopes = concat(
+    ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"],
+    var.workspaces_enabled ? ["sentinelops/admin.write"] : [],
+  )
+  supported_identity_providers = ["COGNITO"]
+  explicit_auth_flows          = ["ALLOW_REFRESH_TOKEN_AUTH"]
+  callback_urls                = var.edge_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"] : var.operator_callback_urls
+  default_redirect_uri         = var.edge_enabled ? "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback" : try(var.operator_callback_urls[0], null)
+  access_token_validity        = 15
+  id_token_validity            = 15
+  refresh_token_validity       = 8
+  auth_session_validity        = 3
   token_validity_units {
     access_token  = "minutes"
     id_token      = "minutes"
@@ -125,6 +135,44 @@ resource "aws_cognito_user_pool_client" "grafana" {
     id_token      = "minutes"
     refresh_token = "hours"
   }
+}
+
+resource "aws_cognito_user_pool_client" "education" {
+  count                                = var.operator_identity_enabled && var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  name                                 = "${var.name_prefix}-${var.environment}-education"
+  user_pool_id                         = aws_cognito_user_pool.operators[0].id
+  generate_secret                      = false
+  prevent_user_existence_errors        = "ENABLED"
+  enable_token_revocation              = true
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_scopes                 = ["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]
+  supported_identity_providers         = ["COGNITO"]
+  explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
+  callback_urls                        = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]
+  default_redirect_uri                 = "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"
+  access_token_validity                = 15
+  id_token_validity                    = 15
+  refresh_token_validity               = 8
+  auth_session_validity                = 3
+  token_validity_units {
+    access_token  = "minutes"
+    id_token      = "minutes"
+    refresh_token = "hours"
+  }
+  depends_on = [aws_cognito_resource_server.operator_api]
+}
+
+resource "aws_cognito_user_group" "workspace" {
+  for_each = var.operator_identity_enabled && var.edge_enabled && var.workspaces_enabled ? toset([
+    "ecommerce-operators",
+    "ecommerce-admins",
+    "education-operators",
+    "education-admins",
+  ]) : toset([])
+  name         = each.value
+  user_pool_id = aws_cognito_user_pool.operators[0].id
+  description  = "Workspace access group ${each.value}; membership managed separately and enforced by API"
 }
 
 resource "aws_cognito_user_pool_domain" "operator" {
