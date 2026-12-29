@@ -80,21 +80,30 @@ def install_latency_routes(app, settings, registry, provider, authorize_operator
             if not page["items"] or offset >= page["total"]:
                 return items
 
+    async def cached(endpoint_id):
+        result = fresh(endpoint_id)
+        if not result or not await run_in_threadpool(registry.current_revision_at, endpoint_id, result["revision"]):
+            return None
+        latest = fresh(endpoint_id)
+        return latest if latest and latest["revision"] == result["revision"] else None
+
     async def collect(endpoint_id):
         nonlocal models
-        async with asyncio.timeout(9), lock:
-            result = fresh(endpoint_id)
-            if result and await run_in_threadpool(registry.current_revision_at, endpoint_id, result["revision"]):
+        async with asyncio.timeout(9):
+            if result := await cached(endpoint_id):
                 return result
-            if models is None:
-                try:
-                    models = await run_in_threadpool(_load_models, settings)
-                except (ImportError, OSError, ValueError, RuntimeError) as exc:
-                    raise ApiError(503, "model_unavailable", "Verified model unavailable") from exc
-            from sentinelops.admin.latency_model import describe
-            result = await read_signal(registry, provider, endpoint_id, *models)
-            cache[endpoint_id] = describe(result, *models)
-            return result
+            async with lock:
+                if result := await cached(endpoint_id):
+                    return result
+                if models is None:
+                    try:
+                        models = await run_in_threadpool(_load_models, settings)
+                    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+                        raise ApiError(503, "model_unavailable", "Verified model unavailable") from exc
+                from sentinelops.admin.latency_model import describe
+                result = await read_signal(registry, provider, endpoint_id, *models)
+                cache[endpoint_id] = describe(result, *models)
+                return result
 
     async def poll():
         # One reader shared by all operator sessions. Failure must not stop SLO evaluation.
