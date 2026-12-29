@@ -191,6 +191,7 @@ export default function LiveApp() {
   const commerceFeedEnabled=!isEcommerceWorkspace||authConfig?.commerce_feed_configured!==false;
   const commerceObservabilityEnabled=!isEcommerceWorkspace||authConfig?.commerce_observability_configured!==false;
   const commerceProposalsEnabled=!isEcommerceWorkspace||authConfig?.commerce_proposals_configured!==false;
+  const commerceActionsEnabled=!isEcommerceWorkspace||authConfig?.commerce_actions_configured!==false;
   const [commerceAuthState,setCommerceAuthState]=React.useState<'idle'|'verifying'|'verified'|'error'>('idle');
   const [commerceAuthError,setCommerceAuthError]=React.useState('');
   const opsAuthSeqRef=React.useRef(0);
@@ -447,10 +448,11 @@ export default function LiveApp() {
         validProposal.current=api.validProposal;
         memoryReview.current=typeof api.memoryReview==='function'?api.memoryReview:()=>null;
         memoryRecoveryReview.current=typeof api.memoryRecoveryReview==='function'?api.memoryRecoveryReview:()=>null;
-        engine.current=new workspace.Workspace((s:Row)=>{if(!disposed)setState({...s});},(token:string)=>{client.current=new api.IncidentClient(token);return client.current;});
+        engine.current=new workspace.Workspace((s:Row)=>{if(!disposed)setState({...s});},(token:string)=>{client.current=new api.IncidentClient(token,undefined,{incidentsOnly:workspaceRef.current?.kind==='ecommerce'});return client.current;});
         const response=await fetch('/ui/auth-config',{cache:'no-store',credentials:'omit'});
         if(!response.ok)throw new Error('Sign-in configuration unavailable');
         const config=await response.json();if(disposed)return;
+        workspaceRef.current=parseWorkspaceConfig(config).workspace;
         setAuthConfig(config);
         setMode(config.mode);
         const configuredAdminScope=getAdminScope(config);
@@ -517,6 +519,7 @@ export default function LiveApp() {
 
   React.useEffect(()=>{
     const activeClient=client.current;
+    if(!commerceActionsEnabled){actionFeedRef.current={};setProposalActions([]);return;}
     if(!state.session||!activeClient||!allProposals||!commerceProposalsEnabled)return;
     const controller=new AbortController();
     const pending=new Map<string,Row>();
@@ -548,7 +551,7 @@ export default function LiveApp() {
     }
     void collect();
     return()=>controller.abort();
-  },[allProposals,state.session,commerceProposalsEnabled]);
+  },[allProposals,state.session,commerceProposalsEnabled,commerceActionsEnabled]);
 
   // Drain all remaining pages from GET /v1/incidents (which returns rows in ascending
   // created_at order) before exposing the merged dataset so newest incidents are never missed.
@@ -782,13 +785,11 @@ export default function LiveApp() {
   const detail=state.detail, selectedId=detail?.incident_id, revision=detail?.revision;
   React.useEffect(()=>{
     if (!selectedId || !revision) return;
-    if (commerceProposalsEnabled) {
-      void engine.current.loadProposals();
-      void engine.current.loadActions();
-    }
+    if (commerceProposalsEnabled) void engine.current.loadProposals();
+    if (commerceActionsEnabled) void engine.current.loadActions();
     void loadExplanation(selectedId,revision,engine.current.state.detail);
     return()=>{exportAbortRef.current?.abort();exportAbortRef.current=null;};
-  },[selectedId,revision,commerceProposalsEnabled,loadExplanation]);
+  },[selectedId,revision,commerceProposalsEnabled,commerceActionsEnabled,loadExplanation]);
 
   React.useEffect(()=>{
     if (!state.session || !selectedId || !revision || state.detailLoading || state.decisionLoading) return;
@@ -974,7 +975,7 @@ export default function LiveApp() {
         :tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.');
   const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{workspace&&<div className="flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="gate-workspace-info"><Badge tone="orange">{workspaceKindLabel(workspace.kind,isEn)}</Badge><span className="font-semibold text-slate-900">{workspace.name}</span><span className="font-mono text-slate-500">127.0.0.1:{workspace.port}</span></div>}{authSwitchNotice&&<Notice>{authSwitchNotice}</Notice>}<p className="text-sm text-slate-500">{gateDescription}</p>{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="min-w-0 flex-1 rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:showDemoLink&&<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={!commerceProposalsEnabled||state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{!commerceProposalsEnabled?<Notice>{tr('Chưa kết nối nguồn đề xuất khắc phục.','Remediation proposals source is not configured.')}</Notice>:<>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</>}</div>;
-  const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
+  const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{!commerceActionsEnabled?<Notice>{tr('Chưa kết nối nguồn nhật ký thực thi.','Execution journal source is not configured.')}</Notice>:<>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}</>}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;
   const recoveredAt=(state.proposals??[]).map((r:Row)=>r.final?.phase==='recovered'?r.final.recorded_at:null).find(Boolean)??null;
   const approvedAt=(state.proposals??[]).map((r:Row)=>r.approval?.decision==='approve'?r.approval.approved_at:null).find(Boolean)??null;
@@ -994,10 +995,10 @@ export default function LiveApp() {
     const detailStatus:VerificationCompletenessState=state.detailLoading?'loading':selectedId&&revision?'complete':'unavailable';
     return {
       detail:detailStatus,
-      proposals:detailStatus==='complete'?'complete':detailStatus,
-      actions:detailStatus==='complete'?'complete':detailStatus,
+      proposals:commerceProposalsEnabled&&detailStatus==='complete'?'complete':commerceProposalsEnabled?detailStatus:'unavailable',
+      actions:commerceActionsEnabled&&detailStatus==='complete'?'complete':commerceActionsEnabled?detailStatus:'unavailable',
     };
-  },[state.detailLoading,selectedId,revision]);
+  },[state.detailLoading,selectedId,revision,commerceProposalsEnabled,commerceActionsEnabled]);
   const buildVerificationRecord=React.useCallback(async(
     incident:Parameters<typeof recordFromIncident>[0]['incident'],
     remediation:Parameters<typeof recordFromIncident>[0]['remediation'],
@@ -1021,8 +1022,12 @@ export default function LiveApp() {
       &&engine.current?.state.detail?.revision===incident.revision;
 
     try{
+      const exportClient={
+        get:(path:string,sig?:AbortSignal)=>commerceProposalsEnabled?activeClient.get(path,sig):Promise.reject(new Error('proposals_not_configured')),
+        actions:(id:string,rev:number,cursor:string|null,sig?:AbortSignal)=>commerceActionsEnabled?activeClient.actions(id,rev,cursor,sig):Promise.reject(new Error('actions_not_configured')),
+      };
       const history=await fetchVerificationExportHistory({
-        client:activeClient,
+        client:exportClient,
         incidentId:incident.id,
         revision:incident.revision,
         validProposal:validProposal.current,
@@ -1052,7 +1057,7 @@ export default function LiveApp() {
       callerSignal?.removeEventListener('abort',onCallerAbort);
       if(exportAbortRef.current===controller)exportAbortRef.current=null;
     }
-  },[state.session,detail,isEn,overview?.environment,lead,onsetRecord?.service,disconnect]);
+  },[state.session,detail,isEn,overview?.environment,lead,onsetRecord?.service,disconnect,commerceProposalsEnabled,commerceActionsEnabled]);
   if (isAdmin) {
     const forbidden = Boolean(hasSession && adminScope && (tokenHasAdmin === false || adminForbidden));
     const unconfigured = Boolean(hasSession && !adminScope);
