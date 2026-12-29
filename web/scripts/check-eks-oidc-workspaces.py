@@ -52,7 +52,47 @@ COMMERCE_PATHS = (
     "/v1/runbook-proposals",
     "/v1/observability/",
 )
+COMMERCE_MARKERS = (
+    "checkout-service",
+    "payment-service",
+    "inventory-service",
+    "INC-COMMERCE-ONLY",
+)
+EDU_INCIDENT_ID = "dslo-1111222233334444"
 WS_LABEL = re.compile(r"^workspace$", re.I)
+LOGIN_BUTTON = re.compile(r"Cognito|Đăng nhập|Sign in", re.I)
+RETRY_BUTTON = re.compile(r"^(Thử lại|Retry)$", re.I)
+REFRESH_EXT_BUTTON = re.compile(r"(Làm mới sự cố dịch vụ ngoài|Refresh external incidents)", re.I)
+SESSION_EXPIRED_RE = re.compile(r"hết hạn|đăng nhập lại|expired|Sign in again", re.I)
+
+
+def build_external_incident(incident_id: str = EDU_INCIDENT_ID) -> dict[str, Any]:
+    ts_start = "2026-12-27T04:00:00Z"
+    ts_confirm = "2026-12-27T04:02:00Z"
+    return {
+        "incident_id": incident_id,
+        "source": "dynamic-slo",
+        "service": "student-api",
+        "method": "POST",
+        "route": "/v1/student/enroll",
+        "status": "open",
+        "state": "incident",
+        "started_at": ts_start,
+        "confirmed_at": ts_confirm,
+        "recovered_at": None,
+        "last_bucket_end": ts_confirm,
+        "opened_revision": 1,
+        "last_revision": 1,
+        "recovered_revision": None,
+        "thresholds": {"p95_ms": 300.0, "error_rate_pct": 1.0},
+        "peak_p95_ms": 620.5,
+        "peak_error_rate_pct": 4.5,
+        "breach_buckets": 2,
+        "recovery_buckets": 0,
+        "evidence_count": 1,
+        "recovery_source": None,
+        "updated_at": ts_confirm,
+    }
 
 
 def build_workspaces() -> dict[str, dict[str, Any]]:
@@ -151,6 +191,18 @@ def run_self_test() -> dict[str, Any]:
     sign, jwk = make_signer()
     tok = sign({"iss": ISSUER, "client_id": EDU_CLIENT_ID, "scope": f"{READ_SCOPE} {ADMIN_SCOPE}"})
     assert len(tok.split(".")) == 3 and jwk["kty"] == "RSA"
+
+    inc = build_external_incident()
+    assert inc["incident_id"] == EDU_INCIDENT_ID and inc["status"] == "open"
+    assert not any(marker in json.dumps(inc) for marker in COMMERCE_MARKERS)
+    _assert_no_commerce_text("student-api POST /v1/student/enroll", "self-test")
+    try:
+        _assert_no_commerce_text("checkout-service leaked", "self-test")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("Expected commerce marker detection to fail")
+
     return {
         "ok": True,
         "self_test": "passed",
@@ -160,18 +212,38 @@ def run_self_test() -> dict[str, Any]:
             "edu_external_only_no_approval_scope",
             "switch_url_validation",
             "rs256_signer",
+            "external_incident_fixture_and_commerce_marker_guard",
         ],
     }
+
+
+def _assert_no_commerce_text(text: str, label: str) -> None:
+    hit = [marker for marker in COMMERCE_MARKERS if marker in text]
+    if hit:
+        raise AssertionError(f"Commerce data leaked into Education ({label}): {hit}")
 
 
 def _assert_no_token_leak(page, secrets: set[str], label: str) -> None:
     if any(secret and secret in page.url for secret in secrets):
         raise AssertionError(f"Token leaked in URL ({label})")
+    parsed = urlsplit(page.url)
+    query_frag = (parsed.query + "&" + parsed.fragment).lower()
+    if any(key in query_frag for key in ("token=", "access_token=", "id_token=", "authorization=")):
+        raise AssertionError(f"Token parameter in URL ({label})")
     text = page.locator("body").inner_text()
     if any(secret and secret in text for secret in secrets):
         raise AssertionError(f"Token leaked in DOM ({label})")
     if "127.0.0.1" in text:
         raise AssertionError(f"127.0.0.1 must not appear on cloud UI ({label})")
+    storage = page.evaluate("() => [Object.entries(localStorage), Object.entries(sessionStorage)]")
+    for name, entries in zip(("localStorage", "sessionStorage"), storage):
+        for k, v in entries:
+            if any(secret and secret in f"{k}={v}" for secret in secrets):
+                raise AssertionError(f"Token leaked in {name} ({label})")
+    for cookie in page.context.cookies([page.url]):
+        pair = f"{cookie.get('name', '')}={cookie.get('value', '')}"
+        if any(secret and secret in pair for secret in secrets):
+            raise AssertionError(f"Token leaked in cookie ({label})")
 
 
 def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[str, Any]:
@@ -187,9 +259,18 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
     configs = build_auth_configs(workspaces)
     sign, jwk = make_signer()
     secrets: set[str] = set()
+    edu_incident = build_external_incident()
     state: dict[str, Any] = {
         "authorize": {},
         "last_authorize_origin": None,
+        "token_clients": {},
+        "last_token": {},
+        "revoked_tokens": set(),
+        "revoked_token_reused": [],
+        "token_client_mismatches": [],
+        "unexpected_auth_headers": [],
+        "edu_ext_mode": "abort",
+        "edu_external_attempts": [],
         "edu_commerce_calls": [],
         "edu_external_calls": [],
         "ecom_calls": [],
@@ -205,6 +286,19 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         url = urlsplit(req.url)
         origin = f"{url.scheme}://{url.netloc}"
         query = parse_qs(url.query)
+        auth = req.headers.get("authorization", "")
+
+        if auth:
+            if origin not in configs:
+                state["unexpected_auth_headers"].append(f"{origin}{url.path}")
+            elif auth.startswith("Bearer "):
+                tok = auth[len("Bearer "):]
+                if tok in state["revoked_tokens"]:
+                    state["revoked_token_reused"].append(f"{origin}{url.path}")
+                expected_client = EDU_CLIENT_ID if origin == EDU_ORIGIN else ECOM_CLIENT_ID
+                tok_client = state["token_clients"].get(tok)
+                if tok_client != expected_client:
+                    state["token_client_mismatches"].append(f"{origin}{url.path}:{tok_client}")
 
         if req.url.startswith(DOMAIN + "/oauth2/authorize?"):
             client_id = (query.get("client_id") or [""])[0]
@@ -221,10 +315,13 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 return
             ts = int(time.time())
             nonce = auth_q["nonce"][0]
+            jti = f"{client_id}-{len(state['token_clients']) + 1}"
             scope = f"{READ_SCOPE} {ADMIN_SCOPE}"
-            access = sign({"iss": ISSUER, "client_id": client_id, "sub": "fixture-user", "token_use": "access", "exp": ts + 300, "scope": scope})
+            access = sign({"iss": ISSUER, "client_id": client_id, "sub": "fixture-user", "token_use": "access", "jti": jti, "exp": ts + 300, "scope": scope})
             identity = sign({"iss": ISSUER, "aud": client_id, "sub": "fixture-user", "token_use": "id", "iat": ts, "exp": ts + 300, "nonce": nonce})
             secrets.update((access, identity))
+            state["token_clients"][access] = client_id
+            state["last_token"][client_id] = access
             route.fulfill(json={"token_type": "Bearer", "access_token": access, "id_token": identity, "expires_in": 300})
             return
         if req.url == JWKS_URL:
@@ -259,7 +356,17 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 return
             if p == "/v1/operations/external-incidents":
                 state["edu_external_calls"].append(f"{req.method} {p}")
-                route.fulfill(json={"items": [], "total": 0, "limit": 20, "offset": 0})
+                ext_mode = state["edu_ext_mode"]
+                state["edu_external_attempts"].append(ext_mode)
+                if ext_mode == "abort":
+                    route.abort("failed")
+                    return
+                if ext_mode == "unauthorized":
+                    if auth.startswith("Bearer "):
+                        state["revoked_tokens"].add(auth[len("Bearer "):])
+                    route.fulfill(status=401, json={"code": "unauthorized"})
+                    return
+                route.fulfill(json={"items": [copy.deepcopy(edu_incident)], "total": 1, "limit": 100, "offset": 0})
                 return
             if p.startswith("/v1/admin/"):
                 state["edu_admin_calls"].append(f"{req.method} {p}")
@@ -303,15 +410,18 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
         route.fulfill(status=404, json={"code": "not_found"})
 
-    def oidc_login(page, origin: str, path: str, expected_client_id: str, lang: str) -> None:
+    def oidc_login(page, origin: str, path: str, expected_client_id: str, lang: str) -> str:
         page.goto(f"{origin}{path}?lang={lang}", wait_until="networkidle")
-        page.get_by_role("button", name=re.compile(r"Cognito|Đăng nhập|Sign in", re.I)).click()
+        page.get_by_role("button", name=LOGIN_BUTTON).click()
         page.wait_for_url(DOMAIN + "/oauth2/authorize?*")
         auth_q = state["authorize"][expected_client_id]
+        assert auth_q.get("client_id") == [expected_client_id], auth_q.get("client_id")
+        assert auth_q.get("redirect_uri") == [f"{origin}/ui/callback"], auth_q.get("redirect_uri")
         if expected_client_id == EDU_CLIENT_ID:
             scopes = (auth_q.get("scope") or [""])[0].split()
             assert not any("remediation.approve" in s for s in scopes), f"Education requested approval scope: {scopes}"
         page.goto(f"{origin}/ui/callback?code=fixture&state={auth_q['state'][0]}", wait_until="networkidle")
+        return state["last_token"][expected_client_id]
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -322,24 +432,67 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
             ctx.route("**/*", handler)
 
-            # 1) Education OIDC Operations login (external_only, no commerce calls)
-            oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
+            # 1) Education OIDC Operations: network disconnect -> natural Retry -> 401 re-login
+            first_edu_token = oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
             assert urlsplit(page.url).path == "/ui/"
-            _assert_no_token_leak(page, secrets, "edu_ops")
+            panel = page.get_by_test_id("external-incidents-section")
+            err_box = panel.get_by_test_id("external-incidents-error")
+            err_box.wait_for()
+            assert "Hãy kiểm tra kết nối" in err_box.inner_text()
+            page.get_by_role("button", name=re.compile("^en$", re.I)).click()
+            err_box.get_by_text(re.compile("Check your connection")).wait_for()
+            page.get_by_role("button", name=re.compile("^vi$", re.I)).click()
+            err_box.get_by_text(re.compile("Hãy kiểm tra kết nối")).wait_for()
+            assert panel.get_by_test_id("external-incidents-empty").count() == 0
+            assert all(not re.search(r"\d", label) for label in panel.get_by_role("tab").all_inner_texts())
+            _assert_no_token_leak(page, secrets, "edu_ops_disconnect")
+            _assert_no_commerce_text(page.locator("body").inner_text(), "edu_ops_disconnect")
+            assert not state["edu_commerce_calls"], f"Education called commerce APIs: {state['edu_commerce_calls']}"
+            state["flows"].append("edu_oidc_ops_disconnect_error")
+
+            state["edu_ext_mode"] = "ok"
+            err_box.get_by_role("button", name=RETRY_BUTTON).click()
+            panel.get_by_test_id(f"external-incident-{EDU_INCIDENT_ID}").wait_for()
+            panel.get_by_text("student-api", exact=True).wait_for()
+            assert err_box.count() == 0
+            _assert_no_token_leak(page, secrets, "edu_ops_retry")
+            _assert_no_commerce_text(page.locator("body").inner_text(), "edu_ops_retry")
             assert not state["edu_commerce_calls"], f"Education called commerce APIs: {state['edu_commerce_calls']}"
             assert any(call == "GET /v1/operations/external-incidents" for call in state["edu_external_calls"]), state["edu_external_calls"]
-            state["flows"].append("edu_oidc_ops_external_only")
+            state["flows"].append("edu_oidc_ops_natural_retry")
+
+            state["edu_ext_mode"] = "unauthorized"
+            panel.get_by_role("button", name=REFRESH_EXT_BUTTON).click()
+            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
+            page.get_by_role("alert").filter(has_text=SESSION_EXPIRED_RE).wait_for()
+            assert panel.count() == 0
+            expired_body = page.locator("body").inner_text()
+            assert EDU_INCIDENT_ID not in expired_body and "student-api" not in expired_body
+            _assert_no_token_leak(page, secrets, "edu_ops_401")
+            _assert_no_commerce_text(expired_body, "edu_ops_401")
+            assert first_edu_token in state["revoked_tokens"]
+            state["flows"].append("edu_oidc_ops_401_clears_session")
+
+            state["edu_ext_mode"] = "ok"
+            relogin_edu_token = oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
+            assert relogin_edu_token != first_edu_token
+            panel.get_by_test_id(f"external-incident-{EDU_INCIDENT_ID}").wait_for()
+            _assert_no_token_leak(page, secrets, "edu_ops_relogin")
+            _assert_no_commerce_text(page.locator("body").inner_text(), "edu_ops_relogin")
+            assert not state["edu_commerce_calls"], f"Education called commerce APIs: {state['edu_commerce_calls']}"
+            state["flows"].append("edu_oidc_ops_relogin_fresh_token")
 
             # 2) Switch Education -> Ecommerce over HTTPS (session cleared, only lang kept)
             page.get_by_role("combobox", name=WS_LABEL).select_option("ecommerce")
             page.wait_for_url(f"{ECOM_ORIGIN}/ui/?lang=vi")
             _assert_clean_switch_url(page.url, ECOM_ORIGIN, "/ui/", "vi", secrets)
-            page.get_by_role("button", name=re.compile(r"Cognito|Đăng nhập|Sign in", re.I)).wait_for()
+            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
             _assert_no_token_leak(page, secrets, "switch_edu_to_ecom")
             state["flows"].append("switch_edu_to_ecom_ops_clears_session")
 
             # 3) Ecommerce OIDC Operations login uses its own client_id and workspace
-            oidc_login(page, ECOM_ORIGIN, "/ui/", ECOM_CLIENT_ID, "vi")
+            ecom_ops_token = oidc_login(page, ECOM_ORIGIN, "/ui/", ECOM_CLIENT_ID, "vi")
+            assert ecom_ops_token not in (first_edu_token, relogin_edu_token)
             _assert_no_token_leak(page, secrets, "ecom_ops")
             assert any(call == "GET /ready/incidents" for call in state["ecom_calls"]), state["ecom_calls"]
             state["flows"].append("ecom_oidc_ops")
@@ -352,13 +505,14 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             page.get_by_role("button", name="Save").click()
             page.get_by_test_id("workspace-settings-card").get_by_text("r3").wait_for()
             page.get_by_test_id("education-suggested-services").wait_for()
+            _assert_no_commerce_text(page.locator("body").inner_text(), "edu_admin")
             assert not state["edu_commerce_calls"], f"Education Admin called commerce: {state['edu_commerce_calls']}"
             state["flows"].append("edu_oidc_admin_rename")
 
             page.get_by_role("combobox", name=WS_LABEL).select_option("ecommerce")
             page.wait_for_url(f"{ECOM_ORIGIN}/ui/admin/?lang=en")
             _assert_clean_switch_url(page.url, ECOM_ORIGIN, "/ui/admin/", "en", secrets)
-            page.get_by_role("button", name=re.compile(r"Cognito|Sign in|Đăng nhập", re.I)).wait_for()
+            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
             _assert_no_token_leak(page, secrets, "switch_edu_to_ecom_admin")
             state["flows"].append("switch_edu_to_ecom_admin_clears_session")
 
@@ -369,6 +523,9 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             _assert_no_token_leak(page, secrets, "ecom_admin")
             state["flows"].append("ecom_oidc_admin_readonly")
 
+            assert not state["revoked_token_reused"], f"Revoked token reused: {state['revoked_token_reused']}"
+            assert not state["token_client_mismatches"], f"Client/origin token mismatch: {state['token_client_mismatches']}"
+            assert not state["unexpected_auth_headers"], f"Auth header leaked off-origin: {state['unexpected_auth_headers']}"
             assert not state["external_calls"], f"Unexpected external calls: {state['external_calls']}"
             assert not state["page_errors"], f"Page errors: {state['page_errors']}"
             ctx.close()
@@ -378,10 +535,14 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
     report = {
         "ok": True,
         "flows": state["flows"],
+        "edu_external_attempts": state["edu_external_attempts"],
         "edu_commerce_calls": state["edu_commerce_calls"],
         "edu_external_calls": state["edu_external_calls"],
         "ecom_admin_calls": state["ecom_admin_calls"],
         "edu_admin_calls": state["edu_admin_calls"],
+        "revoked_token_reused": state["revoked_token_reused"],
+        "token_client_mismatches": state["token_client_mismatches"],
+        "unexpected_auth_headers": state["unexpected_auth_headers"],
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

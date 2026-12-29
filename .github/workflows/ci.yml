@@ -796,6 +796,15 @@ jobs:
           go run github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0 \
             -strict -summary -kubernetes-version 1.34.0 -schema-location artifacts/kubernetes-schemas \
             artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml artifacts/deployment/workspaces.yaml
+      - name: Validate EKS demo resources strictly against pinned Kubernetes 1.36.0 OpenAPI
+        run: |
+          mkdir -p artifacts/kubernetes-schemas-1.36
+          curl --retry 3 --fail --silent --show-error --location \
+            https://raw.githubusercontent.com/kubernetes/kubernetes/v1.36.0/api/openapi-spec/swagger.json \
+            -o artifacts/kubernetes-schemas-1.36/swagger.json
+          echo "dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450  artifacts/kubernetes-schemas-1.36/swagger.json" | sha256sum --check -
+          python -m scripts.aws_demo.validate_k8s --spec artifacts/kubernetes-schemas-1.36/swagger.json \
+            artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml artifacts/deployment/workspaces.yaml
       - name: Confirm no AWS credentials were available
         if: always()
         run: |

@@ -336,6 +336,19 @@ export function parseExternalIncidentDetail(body: unknown, expectedId: string, a
   };
 }
 
+// Translate browser failures at render time so switching languages keeps the evidence.
+function incidentErrorText(message: string, isEn: boolean): string {
+  if (['Failed to fetch', 'NetworkError when attempting to fetch resource.', 'Load failed'].includes(message)) {
+    return isEn
+      ? 'Could not reach the incident service. Check your connection and try again.'
+      : 'Không kết nối được với dịch vụ sự cố. Hãy kiểm tra kết nối và thử lại.';
+  }
+  if (message === 'External incidents request timed out') {
+    return isEn ? 'The request timed out. Try again.' : 'Yêu cầu đã hết thời gian chờ. Hãy thử lại.';
+  }
+  return message;
+}
+
 async function readErrorMessage(response: Response, isEn: boolean): Promise<string> {
   if (response.status === 403) {
     return isEn
@@ -700,7 +713,7 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
             >
               <span className="flex items-start gap-2.5 min-w-0">
                 <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
-                <span className="break-words [overflow-wrap:anywhere]">{error}</span>
+                <span className="break-words [overflow-wrap:anywhere]">{incidentErrorText(error, isEn)}</span>
               </span>
               <Button variant="secondary" size="sm" onClick={() => void loadList()} className="shrink-0">
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -887,7 +900,7 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
                             role="alert"
                             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
                           >
-                            <span className="break-words [overflow-wrap:anywhere]">{detailError}</span>
+                            <span className="break-words [overflow-wrap:anywhere]">{incidentErrorText(detailError, isEn)}</span>
                             <Button
                               variant="secondary"
                               size="sm"

@@ -3,6 +3,13 @@ resource "aws_eks_cluster" "main" {
   role_arn = aws_iam_role.cluster.arn
   version  = var.kubernetes_version
 
+  dynamic "upgrade_policy" {
+    for_each = var.cluster_support_type == null ? [] : [var.cluster_support_type]
+    content {
+      support_type = upgrade_policy.value
+    }
+  }
+
   vpc_config {
     subnet_ids              = aws_subnet.private[*].id
     endpoint_private_access = true

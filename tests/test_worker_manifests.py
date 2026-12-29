@@ -934,3 +934,58 @@ def test_lane_b_detector_options_are_validated(options, message):
 def test_lane_b_detector_requires_the_early_warning_risk_worker():
     with pytest.raises(ValueError, match='requires early warning'):
         worker.render(IMAGE, **PARAMETERS, lane_b_detector='adsketch', lane_b_fit_sha256=FIT)
+
+
+def test_colocate_rwo_default_off_and_validates_bool():
+    default_deps = [d for d in worker.render(IMAGE, **PARAMETERS) if d['kind'] == 'Deployment']
+    assert len(default_deps) == 3
+    for dep in default_deps:
+        assert 'affinity' not in dep['spec']['template']['spec']
+        assert 'sentinelops.io/rwo-group' not in dep['spec']['template']['metadata']['labels']
+    with pytest.raises(ValueError, match='explicit boolean'):
+        worker.render(IMAGE, **PARAMETERS, colocate_rwo='yes')
+
+
+def test_colocate_rwo_pins_shared_pvc_deployments_with_self_affinity(tmp_path):
+    docs = worker.render(IMAGE, **PARAMETERS, **EARLY, colocate_rwo=True)
+    deps = {d['metadata']['name']: d for d in docs if d['kind'] == 'Deployment'}
+    assert set(deps) == {'sentinelops-health-worker', 'sentinelops-incident-worker', 'remediation-controller'}
+    expected_group = {'sentinelops.io/rwo-group': 'commerce-workers'}
+    expected_affinity = {'podAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{
+        'labelSelector': {'matchLabels': expected_group},
+        'namespaces': [worker.NAMESPACE],
+        'topologyKey': 'kubernetes.io/hostname',
+    }]}}
+    for name, dep in deps.items():
+        assert dep['spec']['strategy'] == {'type': 'Recreate'}
+        assert dep['spec']['selector'] == {'matchLabels': {'app': name}}
+        tpl = dep['spec']['template']
+        assert tpl['metadata']['labels']['sentinelops.io/rwo-group'] == 'commerce-workers'
+        assert tpl['spec']['affinity'] == expected_affinity
+    for shared_claim in ('health-artifacts', 'incident-artifacts', 'model-artifacts'):
+        users = [
+            name for name, dep in deps.items()
+            if any(v.get('persistentVolumeClaim', {}).get('claimName') == shared_claim
+                   for v in dep['spec']['template']['spec']['volumes'])
+        ]
+        assert len(users) >= 2 and all(deps[u]['spec']['template']['spec']['affinity'] == expected_affinity for u in users)
+
+    out = tmp_path / 'workers.yaml'
+    argv = ['render_worker_manifests.py', '--image', IMAGE, '--environment', PARAMETERS['environment'],
+            '--control-database', PARAMETERS['control_database'], '--database-ca-config', PARAMETERS['database_ca_config'],
+            '--health-store-claim', PARAMETERS['health_store_claim'],
+            '--incident-store-claim', PARAMETERS['incident_store_claim'],
+            '--health-stream', PARAMETERS['health_stream'], '--kubernetes-server', PARAMETERS['kubernetes_server'],
+            '--cluster-uid', PARAMETERS['cluster_uid'], '--namespace-uid', PARAMETERS['namespace_uid'],
+            '--observer-secret', PARAMETERS['observer_secret'],
+            '--checkout-deployment-uid', PARAMETERS['deployment_uids']['checkout-service'],
+            '--payment-deployment-uid', PARAMETERS['deployment_uids']['payment-service'],
+            '--inventory-deployment-uid', PARAMETERS['deployment_uids']['inventory-service'],
+            '--colocate-rwo', '--output', str(out)]
+    saved = sys.argv
+    try:
+        sys.argv = argv
+        worker.main()
+    finally:
+        sys.argv = saved
+    assert 'sentinelops.io/rwo-group: commerce-workers' in out.read_text(encoding='utf-8')

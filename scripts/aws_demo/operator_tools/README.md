@@ -9,7 +9,9 @@ first. No command grants an AI permission to Approve or Reject remediation.
 ## Bind the environment
 
 Use the Python environment with the project's declared dependencies. Install
-AWS CLI, kubectl, kubeconform, Docker and GitHub CLI as needed for the command.
+AWS CLI, kubectl, Docker and GitHub CLI as needed for the command.
+Before preparing a console runner, set `SENTINELOPS_K8S_136_SPEC` or pass
+`--k8s-schema` with the [pinned OpenAPI document](../README.render.md).
 Long-running commands can run in an existing user systemd session.
 
 ```bash

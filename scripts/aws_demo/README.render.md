@@ -3,11 +3,19 @@
 Payment image evidence Job `review`: see [README.review.md](README.review.md).
 
 Chạy trong bản sao repo đã `chown`, bằng `python:3.11-slim-bookworm`; cài package
-repo và kubeconform v0.7.0 trước. Không cần AWS CLI, Terraform, kubectl hoặc Docker
-socket trong container. Script không gọi các công cụ đó, không đọc credential.
-Kubeconform tải schema Kubernetes công khai nếu cache chưa có.
+repo trước. Không cần AWS CLI, Terraform, kubectl hoặc Docker socket trong
+container. Chuẩn bị OpenAPI Kubernetes 1.36.0 trên máy có mạng một lần rồi
+chuyển tệp vào môi trường render. Bộ kiểm tra xác minh SHA-256 mỗi lần chạy.
 
 ```bash
+curl -fsSL --retry 3 https://raw.githubusercontent.com/kubernetes/kubernetes/v1.36.0/api/openapi-spec/swagger.json -o swagger-1.36.0.json
+echo 'dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450  swagger-1.36.0.json' | sha256sum --check -
+```
+
+Trong môi trường offline, đặt đường dẫn tới bản sao hoặc truyền `--k8s-schema`.
+
+```bash
+export SENTINELOPS_K8S_136_SPEC="$PWD/swagger-1.36.0.json"
 bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.json
 # Hoặc chọn thư mục MỚI cho lần render sau:
 bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.json \
@@ -36,9 +44,9 @@ bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.j
   cho `operator-ui` cùng pod/PVC với controller.
 
 **Mọi digest/UID/OIDC trong example đều là dữ liệu thử; không apply kết quả thử.**
-Pipeline từ chối ghi đè thư mục đích, render vào staging, chạy
-`kubeconform -strict -summary -kubernetes-version 1.34.0` trên toàn bộ YAML,
-chỉ xuất thư mục cuối sau khi validate thành công. Không dùng ignore-missing-schemas.
+Pipeline từ chối ghi đè thư mục đích, render vào staging và chỉ xuất kết quả
+khi toàn bộ YAML qua kiểm tra OpenAPI 1.36.0. Thiếu schema, sai checksum,
+loại tài nguyên không xác định hoặc trường ngoài schema đều làm lệnh dừng.
 
 ## Thứ tự apply để operator thực hiện sau khi được phép
 
@@ -51,13 +59,26 @@ Không chạy các bước dưới đây trong tác vụ render này.
    cần `database-url` không chứa credential và `password` riêng);
    API action reader Secret riêng trong `sentinelops`; CA ConfigMap
    (`ca-bundle.crt`), các PVC `health-artifacts`, `incident-artifacts`,
-   `remediation-artifacts`, `review-artifacts` trong `sentinelops-b-actions`.
+   `deployment-change-artifacts`, `model-artifacts`, `remediation-artifacts` và
+   `review-artifacts` trong `sentinelops-b-actions`.
    Renderer worker hiện cũng xuất remediation-controller (policy tắt mặc định):
    controller còn cần Secret `remediation-runtime` với `action-database-url`,
    `known-good-ledger-ref`, `approved-by` được cấp riêng. Pipeline không bật policy.
-   PVC health phải truy cập được bởi cả hai worker (RWO cùng node hoặc RWX phù hợp).
+   Health worker, incident worker và controller cùng dùng PVC health. Khi có
+   `workspace_binding`, renderer mặc định đặt cả ba trên cùng một node cho EBS
+   ReadWriteOnce. Cần kiểm tra các volume cũ cùng AZ và node còn đủ tài nguyên.
+   Nếu tất cả volume dùng chung đều hỗ trợ RWX, có thể đặt `colocate_rwo: false`
+   trong runtime. Với bản không dùng workspace và có EBS chung, đặt `colocate_rwo: true`.
+   Đối chiếu sáu tên claim với PVC đã cấp. Mẫu `artifact-pvcs-kms.yaml` có hậu tố
+   `-kms` và không bao gồm PVC model. Không tạo PVC trống thay dữ liệu hiện có.
    Worker đã đặt `SSL_CERT_FILE`; API cần runtime TLS DSN/CA hợp lệ riêng.
 3. `10-testbed.yaml`, chờ PostgreSQL và ba service, Prometheus/Jaeger sẵn sàng;
+   Đợi `GET /ready` của Checkout trả 200 trước khi gửi giao dịch thử, kể cả
+   khi port-forward đã kết nối. Port-forward có thể vào pod trước khi Payment
+   và Inventory sẵn sàng. Xác minh một trace đi qua cả ba dịch vụ và metric
+   tương ứng trong Prometheus trước khi mở demo. Dùng image Jaeger chính thức
+   có `JAEGER_LISTEN_HOST=0.0.0.0` để Collector truy cập cổng 4317 nội bộ.
+
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
    Nếu có `workspace_binding`, dùng cấu hình demo đầy đủ ở [REBUILD.md](REBUILD.md#hai-workspace-trên-eks).
    Kiểm tra StorageClass và tạo `25-workspaces.yaml` trước `40-workers.yaml`.

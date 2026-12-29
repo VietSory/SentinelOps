@@ -109,8 +109,11 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
            early_warning: bool = False, alerts_topic_arn: str | None = None,
            ui_url: str | None = None, alerts_otlp_endpoint: str | None = None,
            demo_ui_image: str | None = None,
-           lane_b_detector: str | None = None, lane_b_fit_sha256: str | None = None) -> list[dict]:
+           lane_b_detector: str | None = None, lane_b_fit_sha256: str | None = None,
+           colocate_rwo: bool = False) -> list[dict]:
     image_digest(image)
+    if type(colocate_rwo) is not bool:
+        raise ValueError('colocate_rwo must be an explicit boolean')
     if type(early_warning) is not bool:
         raise ValueError('early_warning must be an explicit boolean')
     if (lane_b_detector is None) != (lane_b_fit_sha256 is None):
@@ -367,6 +370,21 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
         known_good_store_claim, database_ca_config, health_stream, environment, policy_enabled,
         model_claim, model_release_ref, (demo_ui_image or image) if demo_ui else None,
         notifier={'topic_arn': alerts_topic_arn, 'ui_url': ui_url, 'otlp': alerts_otlp_endpoint} if early_warning else None)
+    if colocate_rwo:
+        # Shared label + required self podAffinity keeps the three RWO consumers on one node
+        # in-namespace while letting the first pod schedule freely and preventing reschedule deadlock.
+        rwo_labels = {'sentinelops.io/rwo-group': 'commerce-workers'}
+        for doc in documents:
+            if doc['kind'] == 'Deployment' and doc['metadata']['name'] in (
+                'sentinelops-health-worker', 'sentinelops-incident-worker', 'remediation-controller',
+            ):
+                tpl = doc['spec']['template']
+                tpl['metadata']['labels'].update(rwo_labels)
+                tpl['spec']['affinity'] = {'podAffinity': {'requiredDuringSchedulingIgnoredDuringExecution': [{
+                    'labelSelector': {'matchLabels': dict(rwo_labels)},
+                    'namespaces': [NAMESPACE],
+                    'topologyKey': 'kubernetes.io/hostname',
+                }]}}
     return documents
 
 
@@ -587,6 +605,8 @@ def main():
     parser.add_argument('--demo-ui-image', help='Digest of the optional live React/API overlay')
     parser.add_argument('--ui-url', help='https operator UI URL used in emails')
     parser.add_argument('--alerts-otlp-endpoint', help='In-cluster Collector OTLP endpoint for risk/notifier metrics')
+    parser.add_argument('--colocate-rwo', action='store_true',
+        help='Pin health-worker, incident-worker, and remediation-controller to one node for shared RWO EBS PVCs')
     parser.add_argument('--output', type=Path, required=True)
     args = vars(parser.parse_args())
     output = args.pop('output')

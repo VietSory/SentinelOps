@@ -98,6 +98,16 @@ def test_iac_uses_only_pinned_local_strict_schemas():
     assert args[args.index('-schema-location') + 1] == config['path']
     assert '-strict' in args and '-ignore-missing-schemas' not in args
     assert {'artifacts/deployment/collector.yaml', 'artifacts/deployment/business-logs.yaml'} <= set(args)
+    openapi = next(step for step in steps if 'scripts.aws_demo.validate_k8s' in step.get('run', ''))
+    run = openapi['run']
+    assert 'kubernetes/kubernetes/v1.36.0/api/openapi-spec/swagger.json' in run
+    assert 'dcede2063da1d7ad62ecb5af8adb6d7fabd0b52385a7fa0048afb491dac90450' in run
+    assert 'sha256sum --check' in run
+    assert all(f in run for f in (
+        'artifacts/deployment/collector.yaml',
+        'artifacts/deployment/business-logs.yaml',
+        'artifacts/deployment/workspaces.yaml',
+    ))
 
 
 def test_host_artifact_globs_do_not_match_nested_vendor_cli_or_private_sessions(tmp_path):

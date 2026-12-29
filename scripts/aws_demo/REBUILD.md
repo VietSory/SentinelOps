@@ -22,7 +22,27 @@ test -e "$HOME/sentinelops-demo.tfvars.json" ||
 bản EKS, RDS cùng addon trong region. Mẫu bật endpoint riêng. Để dùng kubectl
 từ WSL bên ngoài VPC, dùng đường kết nối riêng đã cấp hoặc bật
 `cluster_public_access` với CIDR quản trị giới hạn trong
-`cluster_public_access_cidrs`. Chọn đúng AWS CLI profile đã đăng nhập rồi lập plan:
+`cluster_public_access_cidrs`. Mẫu dựng mới dùng EKS 1.36 với chính sách
+`STANDARD`. Khi hết hỗ trợ tiêu chuẩn, EKS có thể tự nâng phiên bản. Theo dõi
+lịch hỗ trợ và lên lịch nâng cấp trước hạn. Với cụm 1.34 đang chạy, nâng từng
+bước qua 1.35 rồi 1.36 và kiểm tra add-on, node và workload ở mỗi bước.
+
+Dùng profile đã đăng nhập để kiểm tra tài khoản, thời hạn hỗ trợ và phiên bản
+EBS CSI, Pod Identity, CoreDNS, kube-proxy cùng VPC CNI khi bật workspace.
+Dùng AWS CLI v2 có lệnh `eks describe-cluster-versions` (đã thử với 2.37.12).
+Profile phải gọi được STS GetCallerIdentity và có quyền
+`eks:DescribeClusterVersions` cùng `eks:DescribeAddonVersions`. Bộ kiểm tra
+đối chiếu add-on cho node EC2 x86-64 của demo khi AWS trả thông tin nền tảng.
+Lệnh sau chỉ đọc AWS, không tạo thư mục, state hay chạy Terraform.
+
+```bash
+python3 scripts/aws_demo/rebuild_infra.py --profile your-aws-profile \
+  --inputs "$HOME/sentinelops-demo.tfvars.json" --preflight-only
+```
+
+Nếu AWS từ chối phiên bản ghim, đối chiếu `aws eks describe-addon-versions`
+tại đúng region và cập nhật tệp input riêng trước khi thử lại. Kiểm tra này
+cũng chạy trước mỗi lần lập plan hoặc apply. Để lập plan, chạy lệnh sau.
 
 ```bash
 python3 scripts/aws_demo/rebuild_infra.py --profile your-aws-profile \

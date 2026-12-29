@@ -866,6 +866,35 @@ def assert_grants_no_authority(root: Path = ROOT) -> list[str]:
     return ['configuration grants neither model activation nor remediation authority']
 
 
+def assert_eks_lifecycle(blocks: dict[str, dict], variables: dict[str, dict] | None = None) -> list[str]:
+    """Pin EKS default to 1.36 and keep upgrade_policy opt-in so existing clusters never drift silently."""
+    variables = _blocks(re.compile(r'^variable\s+"([^"]+)"\s*\{', re.MULTILINE)) if variables is None else variables
+    if _direct_assignments(variables['kubernetes_version']['body']).get('default') != ['"1.36"']:
+        raise ValueError('kubernetes_version must default to "1.36"')
+    cluster = blocks['aws_eks_cluster.main']['body']
+    if _direct_assignments(cluster).get('version') != ['var.kubernetes_version']:
+        raise ValueError('EKS cluster version must use var.kubernetes_version')
+    support_var = variables['cluster_support_type']['body']
+    if _direct_assignments(support_var).get('default') != ['null']:
+        raise ValueError('cluster_support_type must default to null so existing clusters are not changed implicitly')
+    validation = _child_blocks(support_var, 'validation')
+    if (len(validation) != 1 or _direct_assignments(validation[0]).get('condition') != [
+            'var.cluster_support_type =  = null || contains(["STANDARD", "EXTENDED"], var.cluster_support_type)']):
+        raise ValueError('cluster_support_type validation must allow only null, STANDARD or EXTENDED')
+    if _child_blocks(cluster, 'upgrade_policy'):
+        raise ValueError('upgrade_policy must be dynamic and gated on var.cluster_support_type')
+    dynamic = _child_blocks(cluster, 'dynamic "upgrade_policy"')
+    if len(dynamic) != 1:
+        raise ValueError('EKS cluster must define exactly one dynamic "upgrade_policy" block')
+    if _direct_assignments(dynamic[0]).get('for_each') != [
+            'var.cluster_support_type =  = null ? [] : [var.cluster_support_type]']:
+        raise ValueError('dynamic upgrade_policy must omit the block when cluster_support_type is null')
+    content = _child_blocks(dynamic[0], 'content')
+    if len(content) != 1 or _direct_assignments(content[0]) != {'support_type': ['upgrade_policy.value']}:
+        raise ValueError('dynamic upgrade_policy content must set only support_type = upgrade_policy.value')
+    return ['EKS default 1.36; upgrade_policy opt-in via cluster_support_type (STANDARD/EXTENDED, default null)']
+
+
 def exercise(output: Path | None) -> dict:
     version = json.loads(terraform('version', '-json'))
     terraform('fmt', '-check', '-recursive')
@@ -876,6 +905,7 @@ def exercise(output: Path | None) -> dict:
     blocks, documents = resources(), policy_documents()
     checks: list[str] = []
     checks += assert_private_by_default(blocks)
+    checks += assert_eks_lifecycle(blocks)
     checks += assert_bounded_retention(blocks)
     checks += assert_no_overbroad_identity(blocks, documents)
     checks += assert_ebs_csi_scoped(blocks, documents)
