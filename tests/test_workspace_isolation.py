@@ -76,6 +76,31 @@ def test_prepare_workspaces_rejects_shared_tokens_and_ports(tmp_path):
         prepare_workspaces(dup_port, tmp_path / "data2", dist, _env())
 
 
+@pytest.mark.parametrize("alias", ["symlink", "hardlink", "missing"])
+def test_restart_rejects_linked_or_missing_stores(tmp_path, alias):
+    root = tmp_path / "data"
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    prepare_workspaces(PROFILES, root, dist, _env())
+    labs = root / "labs"
+    labs.rename(root / "offline")
+    if alias != "missing":
+        labs.mkdir()
+        for name in ("admin.db", "admin.slo.db", "admin.db.pair.json"):
+            target = root / "education" / name
+            link = labs / name
+            if alias == "symlink":
+                link.symlink_to(target)
+            else:
+                link.hardlink_to(target)
+    with pytest.raises(ValueError, match="linked|missing"):
+        prepare_workspaces(PROFILES, root, dist, _env())
+    assert (root / "offline" / "admin.db").is_file()
+    if alias == "missing":
+        assert not labs.exists()
+
+
 def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
     root, dist, env = tmp_path / "data", tmp_path / "dist", _env()
     dist.mkdir()

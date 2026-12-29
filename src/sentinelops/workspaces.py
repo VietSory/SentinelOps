@@ -14,7 +14,7 @@ import sqlite3
 from fastapi import Depends, FastAPI
 from starlette.responses import JSONResponse
 
-from sentinelops.admin.migration import prepare_pair, verify_pair
+from sentinelops.admin.migration import prepare_pair, slo_path, verify_pair
 from sentinelops.api import create_app
 from sentinelops.api_http import ApiError
 from sentinelops.api_settings import Settings
@@ -82,6 +82,14 @@ def _settings(profile, root, dist, env):
                     external_lane_b_root=env.get(prefix + "EXTERNAL_LANE_B_ROOT"))
 
 
+def _check_store(path: Path) -> None:
+    # SQLite also opens sidecars. Reject dangling links before SQLite can create a target.
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        file = path.with_name(path.name + suffix)
+        if file.is_symlink() or (file.exists() and (not file.is_file() or file.stat().st_nlink != 1)):
+            raise ValueError("Workspace stores cannot be linked or shared")
+
+
 def prepare_workspaces(profiles, root: Path, dist: Path, env):
     """Validate the whole catalog before opening stores. No global credential fallback."""
     if not isinstance(profiles, list) or not profiles:
@@ -115,14 +123,24 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
         configs[key] = settings
         public.append({field: item[field] for field in fields})
 
-    directory = WorkspaceDirectory(root / "directory.db", public)
-    for settings in configs.values():
-        if settings.admin_database_path:
-            path = Path(settings.admin_database_path)
-            if path.exists():
-                verify_pair(path)
-            else:
-                prepare_pair(path)
+    catalog = root / "directory.db"
+    _check_store(catalog)
+    stores = {key: Path(settings.admin_database_path) for key, settings in configs.items()
+              if settings.admin_database_path}
+    for path in stores.values():
+        _check_store(path)
+        _check_store(slo_path(path))
+        _check_store(path.with_name(path.name + ".pair.json"))
+
+    directory = WorkspaceDirectory(catalog, public)
+    pairs = set()
+    for key, path in stores.items():
+        if not path.exists() and key not in directory.created_ids:
+            raise ValueError(f"Workspace store missing for {key}. Restore its original database pair.")
+        pair = verify_pair(path) if path.exists() else prepare_pair(path)
+        if pair in pairs:
+            raise ValueError("Workspace database pairs must be distinct")
+        pairs.add(pair)
     ids = tuple(configs)
     return {item["port"]: (Workspace(directory, item["id"], item["kind"], ids), configs[item["id"]])
             for item in public}

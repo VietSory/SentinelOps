@@ -99,7 +99,7 @@ class WorkspaceDirectory:
         self.path = _validate_path(path)
         validated = _validate_profiles(profiles)
         self._lock = threading.Lock()
-        self._seed(validated)
+        self.created_ids = self._seed(validated)
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +117,8 @@ class WorkspaceDirectory:
             conn.close()
             raise
 
-    def _seed(self, profiles: list[dict[str, Any]]) -> None:
+    def _seed(self, profiles: list[dict[str, Any]]) -> frozenset[str]:
+        created = set()
         now = _utc_now()
         with self._lock, closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -155,6 +156,7 @@ class WorkspaceDirectory:
                     if existing["kind"] != profile["kind"] or existing["port"] != profile["port"]:
                         raise ValueError(f"workspace {profile['id']} immutable kind/port mismatch on restart")
                     continue
+                created.add(profile["id"])
                 if owner := _check_unique(conn, column="port", value=profile["port"]):
                     raise ValueError(f"workspace port {profile['port']} already assigned to {owner}")
                 if owner := _check_unique(conn, column="name_key", value=profile["name_key"]):
@@ -169,6 +171,7 @@ class WorkspaceDirectory:
                     (profile["id"], profile["name"], now),
                 )
             conn.execute("COMMIT")
+        return frozenset(created)
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock, closing(self._connect()) as conn:
