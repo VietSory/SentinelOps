@@ -10,6 +10,20 @@ const envelope = (id, revision, next=null) => ({incident_id:id,revision,context:
 const factory = overrides => ({list:async () => ({items:[],next_cursor:null}),readiness:async () => ({dependencies:{model:false,incident_store:true}}),
   context:async (id,rev) => envelope(id,rev),...overrides});
 
+test('commerce checks only the protected store and propagates outages and invalid replies', async () => {
+  for (const status of [200, 401, 503, 'malformed']) {
+    const calls = [];
+    const client = new IncidentClient('fixture', async path => {
+      calls.push(path);
+      const body = status === 200 ? {status:'ready',component:'incident-store'} : {code:'incident_store_unavailable'};
+      return new Response(JSON.stringify(body), {status:status === 'malformed' ? 200 : status});
+    }, {incidentsOnly:true});
+    if (status === 200) assert.deepEqual(await client.readiness(), {dependencies:{incident_store:true}});
+    else await assert.rejects(client.readiness(), e => status === 'malformed' ? e.code === 'invalid_response' : e.status === status);
+    assert.deepEqual(calls, ['/ready/incidents']);
+  }
+});
+
 test('readiness authenticates against protected incident readiness even when public readiness succeeds',async () => {
   const body={status:'ready',dependencies:{model:true,incident_store:true,authentication:true},direct_inference:false};
   for (const [status,code] of [[401,'unauthorized'],[403,'insufficient_scope']]) {

@@ -611,6 +611,7 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
   const openCount = items.filter((item) => item.status === 'open').length;
   const recoveredCount = items.filter((item) => item.status === 'recovered').length;
 
+  const countsAvailable = !loading && !error;
   const filteredItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
@@ -637,7 +638,7 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
             <Badge tone="neutral">
               {isEn ? 'Dynamic SLO · Read-only' : 'SLO động · Chỉ đọc'}
             </Badge>
-            {!loading && !error && (
+            {countsAvailable && (
               <Badge tone={openCount > 0 ? 'critical' : 'success'} dot>
                 {openCount > 0
                   ? isEn
@@ -714,9 +715,9 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
               value={statusFilter}
               onChange={(status) => { setStatusFilter(status); setPage(1); }}
               tabs={[
-                { id: 'all', label: isEn ? 'All' : 'Tất cả', count: items.length },
-                { id: 'open', label: isEn ? 'Open' : 'Đang mở', count: openCount, highlight: openCount > 0 },
-                { id: 'recovered', label: isEn ? 'Recovered' : 'Đã hồi phục', count: recoveredCount },
+                { id: 'all', label: isEn ? 'All' : 'Tất cả', count: countsAvailable ? items.length : undefined },
+                { id: 'open', label: isEn ? 'Open' : 'Đang mở', count: countsAvailable ? openCount : undefined, highlight: countsAvailable && openCount > 0 },
+                { id: 'recovered', label: isEn ? 'Recovered' : 'Đã hồi phục', count: countsAvailable ? recoveredCount : undefined },
               ]}
             />
             <div className="relative w-full sm:w-64">
@@ -852,23 +853,20 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
 
                         <div className="rounded-lg bg-slate-50 px-3 py-2">
                           <span className="block text-slate-500">
-                            {item.recovered_at
-                              ? isEn
-                                ? 'Confirmed / Recovered'
-                                : 'Xác nhận / Hồi phục'
-                              : isEn
-                                ? 'Confirmed'
-                                : 'Thời điểm xác nhận'}
+                            {isEn ? 'Confirmed' : 'Thời điểm xác nhận'}
                           </span>
-                          <span
-                            className="mt-0.5 flex items-center gap-1 font-semibold text-slate-900"
-                            title={item.recovered_at ?? item.confirmed_at}
-                          >
+                          <span className="mt-0.5 flex items-center gap-1 font-semibold text-slate-900">
                             <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                            <span className="truncate">
-                              {formatVietnamStamp(item.confirmed_at, locale)}
-                            </span>
+                            <time dateTime={item.confirmed_at}>{formatVietnamStamp(item.confirmed_at, locale)}</time>
                           </span>
+                          {item.recovered_at && (
+                            <>
+                              <span className="mt-1 block text-slate-500">{isEn ? 'Recovered at' : 'Thời điểm hồi phục'}</span>
+                              <time className="block font-semibold text-slate-900" dateTime={item.recovered_at}>
+                                {formatVietnamStamp(item.recovered_at, locale)}
+                              </time>
+                            </>
+                          )}
                           <span className="block text-[11px] text-slate-500">
                             {formatRelativeMinutes(item.updated_at, locale)}
                           </span>

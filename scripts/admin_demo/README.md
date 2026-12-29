@@ -1,6 +1,6 @@
 # Demo dịch vụ ngoài cho SentinelOps
 
-Thư mục này chứa hai dịch vụ demo chạy độc lập trên laptop để kiểm thử discovery, verification và cấu hình `/v1/admin` mà không gắn cứng vào SentinelOps. Chỉ dùng thư viện chuẩn Python 3.11+ (không thêm dependency, không gọi mạng ngoài).
+Thư mục này chứa các dịch vụ demo chạy độc lập trên laptop để kiểm thử discovery, verification và cấu hình `/v1/admin` mà không gắn cứng vào SentinelOps. Chỉ dùng thư viện chuẩn Python 3.11+ (không thêm dependency, không gọi mạng ngoài).
 
 ## Chạy nhanh trên laptop
 
@@ -20,6 +20,19 @@ Truy cập:
   - `GET /v1/student/courses`
   - `POST /v1/student/enroll` (JSON `{"code": "INT301", "action": "enroll" | "drop"}`)
 - `shipping-service`: `http://127.0.0.1:8102/v1/shipping/quote?from=HoChiMinh&to=Hanoi&weight_kg=2.0&tier=express`
+
+## Education và học phí
+
+Chạy các lệnh dưới đây trong bốn terminal riêng để dùng chung dữ liệu đăng ký môn. Chọn đường dẫn SQLite thử riêng cho Course. Đặt `OTEL_EXPORTER_OTLP_ENDPOINT` của Education trước khi chạy.
+
+```bash
+python3 -m scripts.admin_demo.student_api --service course-service --port 8112 --database ./courses.db
+python3 -m scripts.admin_demo.student_api --service grade-service --port 8113
+python3 -m scripts.admin_demo.student_api --port 8111 --course-port 8112 --grade-port 8113
+python3 -m scripts.admin_demo.student_api --service tuition-service --port 8114 --course-port 8112
+```
+
+Mở web sinh viên tại `http://127.0.0.1:8111/`. API `GET http://127.0.0.1:8114/v1/tuition/estimate` đọc số tín chỉ đang đăng ký từ Course và nhân với đơn giá thử 450.000 đồng. Đăng ký rồi hủy INT312 trên dữ liệu mới để kiểm tra kết quả 5 → 8 → 5 tín chỉ. Khi Course không khả dụng, API trả lỗi và không báo học phí bằng 0.
 
 ## Xuất OpenTelemetry (OTLP/HTTP JSON)
 

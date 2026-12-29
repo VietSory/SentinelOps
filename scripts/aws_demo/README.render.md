@@ -37,7 +37,7 @@ bash scripts/aws_demo/render_all.sh images.json terraform-outputs.json runtime.j
 
 **Mọi digest/UID/OIDC trong example đều là dữ liệu thử; không apply kết quả thử.**
 Pipeline từ chối ghi đè thư mục đích, render vào staging, chạy
-`kubeconform -strict -summary -kubernetes-version 1.34.0` trên cả sáu YAML,
+`kubeconform -strict -summary -kubernetes-version 1.34.0` trên toàn bộ YAML,
 chỉ xuất thư mục cuối sau khi validate thành công. Không dùng ignore-missing-schemas.
 
 ## Thứ tự apply để operator thực hiện sau khi được phép
@@ -59,7 +59,9 @@ Không chạy các bước dưới đây trong tác vụ render này.
    Worker đã đặt `SSL_CERT_FILE`; API cần runtime TLS DSN/CA hợp lệ riêng.
 3. `10-testbed.yaml`, chờ PostgreSQL và ba service, Prometheus/Jaeger sẵn sàng;
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
-   `30-api.yaml` sau khi OIDC/DB/Secret đã sẵn sàng.
+   Nếu có `workspace_binding`, dùng cấu hình demo đầy đủ ở [REBUILD.md](REBUILD.md#hai-workspace-trên-eks).
+   Kiểm tra StorageClass và tạo `25-workspaces.yaml` trước `40-workers.yaml`.
+   `30-api.yaml` cần OIDC, DB và Secret sẵn sàng.
    `35-traces.yaml` cùng lúc với API: cầu nối chỉ đọc `jaeger-grafana-compat`
    dịch Jaeger v3 sang JSON v1 cho các endpoint trace của API. Thiếu nó, trang
    RCA/Evidence báo trace không khả dụng (HTTP 503).

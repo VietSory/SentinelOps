@@ -2,14 +2,20 @@
 # Application authentication remains mandatory: API verifies Cognito JWTs, UI
 # uses code/PKCE, Grafana uses its own generic_oauth code/PKCE client.
 locals {
-  edge_backends = {
-    api     = { port = var.edge_api_node_port, health = "/health" }
-    grafana = { port = var.edge_grafana_node_port, health = "/grafana/api/health" }
-  }
+  edge_backends = merge(
+    {
+      api     = { port = var.edge_api_node_port, health = "/health" }
+      grafana = { port = var.edge_grafana_node_port, health = "/grafana/api/health" }
+    },
+    var.workspaces_enabled ? {
+      education = { port = var.edge_education_node_port, health = "/health" }
+    } : {},
+  )
   edge_paths = {
     api     = ["/ui", "/ui/*", "/v1/*", "/ready", "/ready/incidents"]
     grafana = ["/grafana", "/grafana/*"]
   }
+  education_paths = ["/ui", "/ui/*", "/v1/*"]
   # AWS managed CachingDisabled and AllViewer. Forward Host, Authorization,
   # cookies and query strings (OAuth state/code), never cache authenticated data.
   # Managed-CachingDisabled; verified with `aws cloudfront list-cache-policies --type managed`.
@@ -102,7 +108,7 @@ resource "aws_lb" "edge" {
 
 resource "aws_lb_target_group" "edge" {
   for_each    = var.edge_enabled ? local.edge_backends : {}
-  name_prefix = each.key == "api" ? "edapi-" : "edgra-"
+  name_prefix = each.key == "api" ? "edapi-" : each.key == "education" ? "ededu-" : "edgra-"
   port        = each.value.port
   protocol    = "HTTP"
   target_type = "instance"
@@ -135,6 +141,70 @@ resource "aws_lb_listener" "edge" {
       content_type = "text/plain"
       message_body = "Forbidden"
       status_code  = "403"
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "education_deny" {
+  count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.edge[0].arn
+  priority     = 3
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Forbidden"
+      status_code  = "403"
+    }
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.education[0].domain_name]
+    }
+  }
+  condition {
+    path_pattern {
+      regex_values = ["^/(.*/)?(internal|docs|redoc|openapi[.]json|metrics|prometheus|jaeger)(/.*)?$"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "education_allow" {
+  count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.edge[0].arn
+  priority     = 4
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.edge["education"].arn
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.education[0].domain_name]
+    }
+  }
+  condition {
+    path_pattern {
+      values = local.education_paths
+    }
+  }
+}
+
+# Block any other path on the Education host so it can never fall through to commerce or Grafana.
+resource "aws_lb_listener_rule" "education_fallback_deny" {
+  count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.edge[0].arn
+  priority     = 5
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Forbidden"
+      status_code  = "403"
+    }
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.education[0].domain_name]
     }
   }
 }
@@ -176,6 +246,14 @@ resource "aws_lb_listener_rule" "edge_allow_grafana_jaeger_module" {
   condition {
     http_request_method {
       values = ["GET", "HEAD"]
+    }
+  }
+  dynamic "condition" {
+    for_each = var.workspaces_enabled ? [1] : []
+    content {
+      host_header {
+        values = [aws_cloudfront_distribution.edge[0].domain_name]
+      }
     }
   }
 }
@@ -339,6 +417,84 @@ resource "aws_cloudfront_distribution" "edge" {
     cloudfront_default_certificate = true
   }
   # Do not publish until the final, origin-specific ingress exists.
+  depends_on = [aws_vpc_security_group_ingress_rule.edge_from_cloudfront]
+}
+
+resource "aws_cloudfront_function" "education_paths" {
+  count   = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  name    = "${var.name_prefix}-${var.environment}-education-paths"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  code    = <<-JS
+    function handler(event) {
+      var uri = event.request.uri;
+      if (/[%\\]/.test(uri) || uri.indexOf('//') !== -1 || /(^|\/)\.{1,2}(\/|$)/.test(uri) ||
+          /(^|\/)(internal|docs|redoc|openapi\.json|metrics|prometheus|jaeger)(\/|$)/i.test(uri) ||
+          !/^(\/ui(\/|$)|\/v1\/)/.test(uri)) {
+        return {statusCode: 403, statusDescription: 'Forbidden', headers: {'cache-control': {value: 'no-store'}}};
+      }
+      return event.request;
+    }
+  JS
+}
+
+resource "aws_cloudfront_distribution" "education" {
+  count               = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  enabled             = !var.edge_vpc_origin_bootstrap
+  comment             = "SentinelOps authenticated Education workspace UI/API"
+  is_ipv6_enabled     = true
+  price_class         = "PriceClass_All"
+  wait_for_deployment = true
+  origin {
+    domain_name = aws_lb.edge[0].dns_name
+    origin_id   = "internal-alb"
+    vpc_origin_config {
+      vpc_origin_id = aws_cloudfront_vpc_origin.edge[0].id
+    }
+  }
+  default_cache_behavior {
+    target_origin_id           = "internal-alb"
+    viewer_protocol_policy     = "https-only"
+    allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = local.edge_cache_policy_id
+    origin_request_policy_id   = local.edge_origin_request_policy_id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.edge[0].id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.education_paths[0].arn
+    }
+  }
+  dynamic "ordered_cache_behavior" {
+    for_each = ["/v1/*", "/ui/*"]
+    content {
+      path_pattern               = ordered_cache_behavior.value
+      target_origin_id           = "internal-alb"
+      viewer_protocol_policy     = "https-only"
+      allowed_methods            = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+      cached_methods             = ["GET", "HEAD"]
+      cache_policy_id            = local.edge_cache_policy_id
+      origin_request_policy_id   = local.edge_origin_request_policy_id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.edge[0].id
+      function_association {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.education_paths[0].arn
+      }
+    }
+  }
+  dynamic "custom_error_response" {
+    for_each = [400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504]
+    content {
+      error_code            = custom_error_response.value
+      error_caching_min_ttl = 0
+    }
+  }
+  restrictions {
+    geo_restriction { restriction_type = "none" }
+  }
+  viewer_certificate {
+    cloudfront_default_certificate = true
+  }
   depends_on = [aws_vpc_security_group_ingress_rule.edge_from_cloudfront]
 }
 

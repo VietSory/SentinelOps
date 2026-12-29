@@ -503,18 +503,33 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
     expected = {
         'aws_cognito_user_pool.operators', 'aws_cognito_resource_server.operator_api',
         'aws_cognito_user_pool_client.operator', 'aws_cognito_user_pool_domain.operator',
-        'aws_cognito_user_pool_client.grafana',
+        'aws_cognito_user_pool_client.grafana', 'aws_cognito_user_pool_client.education',
+        'aws_cognito_user_group.workspace',
     }
     if {key for key in blocks if key.startswith('aws_cognito_')} != expected:
-        raise ValueError('operator identity permits only the declared pool, read/proposal-approval scopes, clients and domain; no producer client or enrolled user')
+        raise ValueError('operator identity permits only the declared pool, read/proposal-approval/admin-write scopes, clients, workspace groups and domain; no producer client or enrolled user')
     variables = _blocks(re.compile(r'^variable\s+"([^"]+)"\s*\{', re.MULTILINE))
     if _assignments(variables['operator_identity_enabled']['body']).get('default') != ['false']:
         raise ValueError('operator identity must be disabled by default')
-    for key in expected:
+    for key in expected - {'aws_cognito_user_group.workspace'}:
         gate = ('var.operator_identity_enabled && var.edge_enabled ? 1 : 0'
-                if key == 'aws_cognito_user_pool_client.grafana' else 'var.operator_identity_enabled ? 1 : 0')
+                if key == 'aws_cognito_user_pool_client.grafana'
+                else 'var.operator_identity_enabled && var.edge_enabled && var.workspaces_enabled ? 1 : 0'
+                if key == 'aws_cognito_user_pool_client.education'
+                else 'var.operator_identity_enabled ? 1 : 0')
         if _assignments(blocks[key]['body']).get('count') != [gate]:
             raise ValueError('every operator identity resource must be gated by operator_identity_enabled')
+    group_body = blocks['aws_cognito_user_group.workspace']['body']
+    group_foreach = re.search(r'^\s*for_each\s*=\s*(.+?\))\s*:\s*toset\(\[\]\)', group_body, re.MULTILINE | re.DOTALL)
+    expected_group_foreach = (
+        'var.operator_identity_enabled && var.edge_enabled && var.workspaces_enabled ? toset(['
+        '"ecommerce-operators", "ecommerce-admins", "education-operators", "education-admins",])'
+    )
+    if (group_foreach is None
+            or re.sub(r'\s+', '', group_foreach.group(1)) != re.sub(r'\s+', '', expected_group_foreach)
+            or _assignments(group_body).get('user_pool_id') != ['aws_cognito_user_pool.operators[0].id']
+            or _assignments(group_body).get('name') != ['each.value']):
+        raise ValueError('workspace Cognito groups must be gated and restricted to the four fixed names with no membership')
     pool = _assignments(blocks['aws_cognito_user_pool.operators']['body'])
     if (pool.get('mfa_configuration') != ['"ON"']
             or pool.get('allow_admin_create_user_only') != ['true']
@@ -528,20 +543,45 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
          'scope_description': ['"Approve an already proposed runbook proposal; no arbitrary dispatch; all executor guards still apply"']},
     ]
     scopes = [_assignments(scope) for scope in _child_blocks(resource, 'scope')]
+    dynamic_scopes = _child_blocks(resource, 'dynamic "scope"')
+    expected_dynamic = {
+        'for_each': ['var.workspaces_enabled ? [1] : []'],
+        'scope_name': ['"admin.write"'],
+        'scope_description': ['"Manage workspace and external endpoint configurations; no remediation or core service edits"'],
+    }
     if (_direct_assignments(resource).get('identifier') != ['"sentinelops"']
             or len(scopes) != len(expected_scopes)
             or any(scope not in scopes for scope in expected_scopes)
-            or re.search(r'\bdynamic\s+"scope"', resource)):
-        raise ValueError('operator resource server must define exactly incidents.read and remediation.approve; no arbitrary dispatch, all executor guards still apply')
-    client = _assignments(blocks['aws_cognito_user_pool_client.operator']['body'])
+            or len(dynamic_scopes) != 1
+            or _assignments(dynamic_scopes[0]) != expected_dynamic):
+        raise ValueError('operator resource server must define exactly incidents.read and remediation.approve (plus opt-in admin.write); no arbitrary dispatch, all executor guards still apply')
+    client_body = blocks['aws_cognito_user_pool_client.operator']['body']
+    client = _assignments(client_body)
+    operator_scopes = re.search(r'^\s*allowed_oauth_scopes\s*=\s*(concat\([^\)]+\))', client_body, re.MULTILINE | re.DOTALL)
+    expected_operator_scopes = 'concat(["openid","sentinelops/incidents.read","sentinelops/remediation.approve"],var.workspaces_enabled?["sentinelops/admin.write"]:[],)'
     for name, value in (
         ('generate_secret', 'false'),
         ('allowed_oauth_flows', '["code"]'),
-        ('allowed_oauth_scopes', '["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve"]'),
         ('explicit_auth_flows', '["ALLOW_REFRESH_TOKEN_AUTH"]'),
     ):
         if client.get(name) != [value]:
-            raise ValueError('operator client must use code flow with exactly openid/read/proposal-approval scopes, with no client secret or producer flow')
+            raise ValueError('operator client must use code flow with exactly openid/read/proposal-approval scopes (plus opt-in admin.write), with no client secret or producer flow')
+    if (operator_scopes is None
+            or re.sub(r'\s+', '', operator_scopes.group(1)) != expected_operator_scopes):
+        raise ValueError('operator client must use code flow with exactly openid/read/proposal-approval scopes (plus opt-in admin.write), with no client secret or producer flow')
+
+    education = _assignments(blocks['aws_cognito_user_pool_client.education']['body'])
+    for name, value in (
+        ('user_pool_id', 'aws_cognito_user_pool.operators[0].id'),
+        ('generate_secret', 'false'),
+        ('allowed_oauth_flows', '["code"]'),
+        ('allowed_oauth_scopes', '["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]'),
+        ('explicit_auth_flows', '["ALLOW_REFRESH_TOKEN_AUTH"]'),
+        ('callback_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]'),
+        ('default_redirect_uri', '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"'),
+    ):
+        if education.get(name) != [value]:
+            raise ValueError('Education client must be a public code/PKCE client with only openid, incidents.read, admin.write and its exact callback')
 
     grafana = _assignments(blocks['aws_cognito_user_pool_client.grafana']['body'])
     for name, value in (
@@ -568,6 +608,12 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
         } : null''',
         'operator_login_domain': 'var.operator_identity_enabled ? "https://${aws_cognito_user_pool_domain.operator[0].domain}.auth.${var.region}.amazoncognito.com" : null',
         'edge_grafana_client_id': 'var.operator_identity_enabled && var.edge_enabled ? aws_cognito_user_pool_client.grafana[0].id : null',
+        'workspace_binding': '''var.workspaces_enabled ? {
+          education_domain = aws_cloudfront_distribution.education[0].domain_name
+          education_node_port = var.edge_education_node_port
+          grafana_node_port = var.edge_grafana_node_port
+          education_audience = aws_cognito_user_pool_client.education[0].id
+        } : null''',
     }
     outputs = _blocks(re.compile(r'^output\s+"([^"]+)"\s*\{', re.MULTILINE))
     identity_outputs = {name: block for name, block in outputs.items()
@@ -579,32 +625,56 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
         value = re.search(r'^\s*value = (.+)\Z', identity_outputs[name]['body'], re.MULTILINE | re.DOTALL)
         if value is None or re.sub(r'\s+', '', value.group(1)) != re.sub(r'\s+', '', expected_value):
             raise ValueError('operator outputs must contain only public identifiers and URLs, null when disabled; no credentials')
-    return ['operator identity default-off, gated, operator-only, no enrolled users; UI public with read/proposal-approval scopes, Grafana confidential with only identity scopes, public-only outputs']
+    return ['operator identity default-off, gated, operator-only, no enrolled users; UI public with read/proposal-approval scopes (opt-in admin.write), Education client isolated, Grafana confidential with only identity scopes, public-only outputs']
 
 
 def assert_edge(blocks: dict[str, dict]) -> list[str]:
-    """Fail closed on the opt-in CloudFront -> private ALB -> two NodePorts edge."""
+    """Fail closed on the opt-in CloudFront -> private ALB -> NodePorts edge."""
     def require(key: str, field: str, value: str) -> None:
         if _assignments(blocks[key]['body']).get(field) != [value]:
             raise ValueError(f'edge invariant: {key} requires {field} = {value}')
 
     variables = _blocks(re.compile(r'^variable\s+"([^"]+)"\s*\{', re.MULTILINE))
-    for name in ('edge_enabled', 'edge_vpc_origin_bootstrap', 'edge_waf_enabled'):
+    for name in ('edge_enabled', 'edge_vpc_origin_bootstrap', 'edge_waf_enabled', 'workspaces_enabled'):
         if _assignments(variables[name]['body']).get('default') != ['false']:
-            raise ValueError('edge, bootstrap and WAF must be disabled by default')
+            raise ValueError('edge, bootstrap, WAF and workspaces must be disabled by default')
+    ws_validation = _assignments(variables['workspaces_enabled']['body'])
+    if ws_validation.get('condition') != ['!var.workspaces_enabled || (var.edge_enabled && var.operator_identity_enabled)']:
+        raise ValueError('workspaces_enabled must require both edge_enabled and operator_identity_enabled')
+    edu_port_validation = _assignments(variables['edge_education_node_port']['body'])
+    edu_port_compact = re.sub(r'\s+', '', variables['edge_education_node_port']['body'])
+    if (edu_port_validation.get('default') != ['30083']
+            or '!var.workspaces_enabled||' not in edu_port_compact
+            or 'var.edge_education_node_port!=var.edge_api_node_port' not in edu_port_compact
+            or 'var.edge_education_node_port!=var.edge_grafana_node_port' not in edu_port_compact
+            or 'var.edge_education_node_port>=30000' not in edu_port_compact
+            or 'var.edge_education_node_port<=32767' not in edu_port_compact):
+        raise ValueError('edge_education_node_port must default to 30083 in 30000-32767 and differ from API/Grafana NodePorts when workspaces_enabled')
+    if _assignments(variables['vpc_cni_addon_version']['body']).get('default') != ['null']:
+        raise ValueError('vpc_cni_addon_version must default to null to avoid forcing unverified CNI upgrades')
+    require('aws_eks_addon.vpc_cni', 'count', 'var.workspaces_enabled ? 1 : 0')
+    require('aws_eks_addon.vpc_cni', 'cluster_name', 'aws_eks_cluster.main.name')
+    require('aws_eks_addon.vpc_cni', 'addon_name', '"vpc-cni"')
+    require('aws_eks_addon.vpc_cni', 'addon_version', 'var.vpc_cni_addon_version')
+    require('aws_eks_addon.vpc_cni', 'resolve_conflicts_on_create', '"NONE"')
+    require('aws_eks_addon.vpc_cni', 'resolve_conflicts_on_update', '"PRESERVE"')
+    require('aws_eks_addon.vpc_cni', 'preserve', 'true')
+    cni_cfg = re.search(r'configuration_values\s*=\s*(jsonencode\(\{[^}]+\}\))', blocks['aws_eks_addon.vpc_cni']['body'], re.DOTALL)
+    if cni_cfg is None or re.sub(r'\s+', '', cni_cfg.group(1)) != 'jsonencode({enableNetworkPolicy="true"})':
+        raise ValueError('vpc-cni addon must enable NetworkPolicy with string "true" when workspaces_enabled')
     require('aws_lb.edge', 'internal', 'true')
     require('aws_lb.edge', 'subnets', 'aws_subnet.private[*].id')
     require('aws_lb.edge', 'security_groups', '[aws_security_group.edge_alb[0].id]')
     require('aws_lb.edge', 'count', 'var.edge_enabled ? 1 : 0')
     require('aws_lb.edge', 'condition', 'var.operator_identity_enabled')
     for kind, expected in (
-        ('aws_cloudfront_distribution.', {'aws_cloudfront_distribution.edge'}),
+        ('aws_cloudfront_distribution.', {'aws_cloudfront_distribution.edge', 'aws_cloudfront_distribution.education'}),
         ('aws_cloudfront_vpc_origin.', {'aws_cloudfront_vpc_origin.edge'}),
-        ('aws_cloudfront_function.', {'aws_cloudfront_function.edge_paths'}),
+        ('aws_cloudfront_function.', {'aws_cloudfront_function.edge_paths', 'aws_cloudfront_function.education_paths'}),
         ('aws_lb_target_group.', {'aws_lb_target_group.edge'}),
     ):
         if {key for key in blocks if key.startswith(kind)} != expected:
-            raise ValueError('edge permits only its declared private origin and filtered distribution')
+            raise ValueError('edge permits only its declared private origin and filtered distributions')
     require('aws_lb_target_group.edge', 'target_type', '"instance"')
     require('aws_lb_target_group.edge', 'for_each', 'var.edge_enabled ? local.edge_backends : {}')
     require('aws_lb_target_group.edge', 'port', 'each.value.port')
@@ -619,7 +689,9 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
         if key.startswith(('aws_lb_listener.', 'aws_lb_listener_rule.')) and key not in {
                 'aws_lb_listener.edge', 'aws_lb_listener_rule.edge_deny',
                 'aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'aws_lb_listener_rule.edge_allow',
-                'aws_lb_listener_rule.edge_allow_readiness'}:
+                'aws_lb_listener_rule.edge_allow_readiness',
+                'aws_lb_listener_rule.education_deny', 'aws_lb_listener_rule.education_allow',
+                'aws_lb_listener_rule.education_fallback_deny'}:
             raise ValueError('edge permits only the declared deny/default and allow path rules')
         if key.startswith(('aws_vpc_security_group_ingress_rule.', 'aws_security_group_rule.')):
             assignments = _assignments(body)
@@ -655,6 +727,30 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
     listener = blocks['aws_lb_listener.edge']['body']
     require('aws_lb_listener.edge', 'type', '"fixed-response"')
     require('aws_lb_listener.edge', 'status_code', '"403"')
+    for key, priority in (
+        ('aws_lb_listener_rule.education_deny', '3'),
+        ('aws_lb_listener_rule.education_allow', '4'),
+        ('aws_lb_listener_rule.education_fallback_deny', '5'),
+    ):
+        require(key, 'count', 'var.edge_enabled && var.workspaces_enabled ? 1 : 0')
+        require(key, 'listener_arn', 'aws_lb_listener.edge[0].arn')
+        require(key, 'priority', priority)
+        conditions = _child_blocks(blocks[key]['body'], 'condition')
+        if not any(_assignments(c).get('values') == ['[aws_cloudfront_distribution.education[0].domain_name]']
+                   for c in conditions if 'host_header' in c):
+            raise ValueError('education listener rules must match only the Education CloudFront Host header')
+    require('aws_lb_listener_rule.education_deny', 'type', '"fixed-response"')
+    require('aws_lb_listener_rule.education_deny', 'status_code', '"403"')
+    require('aws_lb_listener_rule.education_deny', 'regex_values',
+            '["^/(.*/)?(internal|docs|redoc|openapi[.]json|metrics|prometheus|jaeger)(/.*)?$"]')
+    require('aws_lb_listener_rule.education_allow', 'type', '"forward"')
+    require('aws_lb_listener_rule.education_allow', 'target_group_arn', 'aws_lb_target_group.edge["education"].arn')
+    edu_conditions = _child_blocks(blocks['aws_lb_listener_rule.education_allow']['body'], 'condition')
+    if not any(_assignments(c).get('values') == ['local.education_paths']
+               for c in edu_conditions if 'path_pattern' in c):
+        raise ValueError('edge invariant: aws_lb_listener_rule.education_allow requires values = local.education_paths')
+    require('aws_lb_listener_rule.education_fallback_deny', 'type', '"fixed-response"')
+    require('aws_lb_listener_rule.education_fallback_deny', 'status_code', '"403"')
     require('aws_lb_listener_rule.edge_deny', 'priority', '2')
     require('aws_lb_listener_rule.edge_deny', 'type', '"fixed-response"')
     require('aws_lb_listener_rule.edge_deny', 'status_code', '"403"')
@@ -667,10 +763,17 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
             'aws_lb_target_group.edge["grafana"].arn')
     require('aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'regex_values',
             '["^/grafana/public/plugins/jaeger/(module[.]js|plugin[.]json|img/[^/]+[.](svg|png))$"]')
-    jaeger_path = _child_blocks(blocks['aws_lb_listener_rule.edge_allow_grafana_jaeger_module']['body'], 'condition')
+    jaeger_body = blocks['aws_lb_listener_rule.edge_allow_grafana_jaeger_module']['body']
+    jaeger_path = _child_blocks(jaeger_body, 'condition')
     if not any(_assignments(condition).get('values') == ['["GET", "HEAD"]']
                for condition in jaeger_path if 'http_request_method' in condition):
         raise ValueError('only GET/HEAD may load Grafana Jaeger plugin assets')
+    jaeger_host = _child_blocks(jaeger_body, 'dynamic "condition"')
+    if (len(jaeger_host) != 1
+            or _assignments(jaeger_host[0]).get('for_each') != ['var.workspaces_enabled ? [1] : []']
+            or _assignments(jaeger_host[0]).get('values') != ['[aws_cloudfront_distribution.edge[0].domain_name]']
+            or 'host_header' not in jaeger_host[0]):
+        raise ValueError('Grafana Jaeger exception must bind to the Ecommerce CloudFront host when workspaces_enabled')
     require('aws_lb_listener_rule.edge_allow', 'for_each', 'var.edge_enabled ? local.edge_paths : {}')
     require('aws_lb_listener_rule.edge_allow', 'type', '"forward"')
     require('aws_lb_listener_rule.edge_allow', 'values', 'slice(each.value, 0, min(3, length(each.value)))')
@@ -687,50 +790,66 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
             'api': ['["/ui", "/ui/*", "/v1/*", "/ready", "/ready/incidents"]'],
             'grafana': ['["/grafana", "/grafana/*"]']}:
         raise ValueError('edge allow paths must be exactly UI, v1 API, the two readiness routes and Grafana')
-    backends = re.search(r'edge_backends = \{(.*?)\n\s*\}', edge, re.DOTALL)
-    if backends is None or _assignments(backends.group(1)) != {
-            'api': ['{ port = var.edge_api_node_port, health = "/health" }'],
-            'grafana': ['{ port = var.edge_grafana_node_port, health = "/grafana/api/health" }']}:
-        raise ValueError('edge must bind only its dedicated API/UI and Grafana NodePorts')
-    distribution = blocks['aws_cloudfront_distribution.edge']['body']
-    require('aws_cloudfront_distribution.edge', 'enabled', '!var.edge_vpc_origin_bootstrap')
-    origins = _child_blocks(distribution, 'origin')
-    if len(origins) != 1 or any(kind in origins[0] for kind in ('custom_origin_config', 's3_origin_config', 'origin_path')):
-        raise ValueError('edge CloudFront must use only its private VPC origin')
-    origin_config = _child_blocks(origins[0], 'vpc_origin_config')
-    if len(origin_config) != 1 or _assignments(origin_config[0]).get('vpc_origin_id') != ['aws_cloudfront_vpc_origin.edge[0].id']:
-        raise ValueError('edge CloudFront must bind its internal ALB VPC origin')
-    for field, expected in (
-        ('viewer_protocol_policy', ['"https-only"', '"https-only"']),
-        ('cache_policy_id', ['local.edge_cache_policy_id', 'local.edge_cache_policy_id']),
-        ('origin_request_policy_id', ['local.edge_origin_request_policy_id', 'local.edge_origin_request_policy_id']),
-        ('function_arn', ['aws_cloudfront_function.edge_paths[0].arn', 'aws_cloudfront_function.edge_paths[0].arn']),
-        ('for_each', ['["/v1/*", "/ui/*", "/grafana/*"]', '[400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504]']),
+    if _locals().get('education_paths') != ['["/ui", "/ui/*", "/v1/*"]']:
+        raise ValueError('education allow paths must be exactly UI and v1 API')
+    backends_expr = re.search(r'^\s*edge_backends = (merge\(.*?\n\s*\))', edge, re.MULTILINE | re.DOTALL)
+    expected_backends = (
+        'merge({api={port=var.edge_api_node_port,health="/health"}'
+        'grafana={port=var.edge_grafana_node_port,health="/grafana/api/health"}},'
+        'var.workspaces_enabled?{education={port=var.edge_education_node_port,health="/health"}}:{},)'
+    )
+    if backends_expr is None or re.sub(r'\s+', '', backends_expr.group(1)) != expected_backends:
+        raise ValueError('edge must bind only its dedicated API/UI, Grafana and opt-in Education NodePorts')
+    for dist_key, fn_arn, ordered_patterns in (
+        ('aws_cloudfront_distribution.edge', 'aws_cloudfront_function.edge_paths[0].arn', '["/v1/*", "/ui/*", "/grafana/*"]'),
+        ('aws_cloudfront_distribution.education', 'aws_cloudfront_function.education_paths[0].arn', '["/v1/*", "/ui/*"]'),
     ):
-        if _assignments(distribution).get(field) != expected:
-            raise ValueError('edge CloudFront requires HTTPS-only, disabled caching and path filtering on every behavior')
-    require('aws_cloudfront_distribution.edge', 'error_caching_min_ttl', '0')
-    require('aws_cloudfront_distribution.edge', 'error_code', 'custom_error_response.value')
+        distribution = blocks[dist_key]['body']
+        require(dist_key, 'enabled', '!var.edge_vpc_origin_bootstrap')
+        origins = _child_blocks(distribution, 'origin')
+        if len(origins) != 1 or any(kind in origins[0] for kind in ('custom_origin_config', 's3_origin_config', 'origin_path')):
+            raise ValueError('edge CloudFront must use only its private VPC origin')
+        origin_config = _child_blocks(origins[0], 'vpc_origin_config')
+        if len(origin_config) != 1 or _assignments(origin_config[0]).get('vpc_origin_id') != ['aws_cloudfront_vpc_origin.edge[0].id']:
+            raise ValueError('edge CloudFront must bind its internal ALB VPC origin')
+        for field, expected in (
+            ('viewer_protocol_policy', ['"https-only"', '"https-only"']),
+            ('cache_policy_id', ['local.edge_cache_policy_id', 'local.edge_cache_policy_id']),
+            ('origin_request_policy_id', ['local.edge_origin_request_policy_id', 'local.edge_origin_request_policy_id']),
+            ('function_arn', [fn_arn, fn_arn]),
+            ('for_each', [ordered_patterns, '[400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504]']),
+        ):
+            if _assignments(distribution).get(field) != expected:
+                raise ValueError('edge CloudFront requires HTTPS-only, disabled caching and path filtering on every behavior')
+        require(dist_key, 'error_caching_min_ttl', '0')
+        require(dist_key, 'error_code', 'custom_error_response.value')
+    require('aws_cloudfront_distribution.education', 'count', 'var.edge_enabled && var.workspaces_enabled ? 1 : 0')
+    require('aws_cloudfront_distribution.education', 'depends_on', '[aws_vpc_security_group_ingress_rule.edge_from_cloudfront]')
     require('aws_cloudfront_response_headers_policy.edge', 'header', '"Cache-Control"')
     require('aws_cloudfront_response_headers_policy.edge', 'value', '"no-store"')
     if _locals().get('edge_cache_policy_id') != ['"4135ea2d-6df8-44a3-9df3-4b5a84be39ad"']:
         raise ValueError('edge must use the AWS managed CachingDisabled policy')
     if _locals().get('edge_origin_request_policy_id') != ['"216adef6-5c7f-47e4-b989-5492eafa07d3"']:
         raise ValueError('edge must forward viewer Host, Authorization, cookies and OAuth query parameters')
-    # Function source is tested with real JS too; keep its security boundary
-    # exact so an inserted early return cannot bypass its rejection conditions.
-    function = blocks['aws_cloudfront_function.edge_paths']['body']
-    code = re.search(r'code = <<-JS\n(.*?)\n\s*JS', function, re.DOTALL)
+    # Function sources are tested with real JS too; keep their security boundaries
+    # exact so an inserted early return cannot bypass rejection conditions.
     import hashlib
-    if code is None or hashlib.sha256(''.join(
-            _strip_line_comments(line).strip() for line in code.group(1).splitlines()).encode()).hexdigest() != EDGE_FUNCTION_SHA256:
-        raise ValueError('edge path function must reject traversal, encoded paths and all non-allowlisted routes')
+    for fn_key, expected_hash in (
+        ('aws_cloudfront_function.edge_paths', EDGE_FUNCTION_SHA256),
+        ('aws_cloudfront_function.education_paths', EDUCATION_FUNCTION_SHA256),
+    ):
+        function = blocks[fn_key]['body']
+        code = re.search(r'code = <<-JS\n(.*?)\n\s*JS', function, re.DOTALL)
+        if code is None or hashlib.sha256(''.join(
+                _strip_line_comments(line).strip() for line in code.group(1).splitlines()).encode()).hexdigest() != expected_hash:
+            raise ValueError('edge path function must reject traversal, encoded paths and all non-allowlisted routes')
     if 'default_action' not in listener:
         raise ValueError('edge listener must deny by default')
-    return ['edge default-off; private ALB, VPC-origin-only ingress, HTTPS-only uncached allowlisted routes; NodePort/ASG binding']
+    return ['edge default-off; private ALB, VPC-origin-only ingress, HTTPS-only uncached allowlisted routes; NodePort/ASG binding; isolated Education host routing']
 
 
 EDGE_FUNCTION_SHA256 = '378a11ecb375f2df637c69554f738b14b54f17c096808df32c2333de27f63b40'  # WP6: + /ready, /ready/incidents
+EDUCATION_FUNCTION_SHA256 = '27ebe0c4e703889cfa4d362a43adf19ff45e10f305416adb99117855761ba710'
 
 
 def assert_grants_no_authority(root: Path = ROOT) -> list[str]:

@@ -60,6 +60,9 @@ def test_workflow_summary_requires_requested_jobs_and_allows_only_out_of_scope_s
     needs={name:{'result':'success'} for name in names}
     needs['changes']['outputs']={'native':'true','public_data':'true','ui':'true'}
     assert execute(needs)==0
+    needs['iac']['result']='failure'; assert execute(needs)!=0
+    needs['iac']['result']='skipped'; assert execute(needs)!=0
+    needs['iac']['result']='success'
     needs['incident-worker-s5']['result']='failure'; assert execute(needs)!=0
     needs['incident-worker-s5']['result']='skipped'; assert execute(needs)!=0
     needs['incident-worker-s5']['result']='success'
@@ -71,6 +74,30 @@ def test_workflow_summary_requires_requested_jobs_and_allows_only_out_of_scope_s
     needs['changes']['outputs']={'native':'false','public_data':'true','ui':'true'}
     assert execute(needs)==0
     needs['changes']['result']='failure'; assert execute(needs)!=0
+
+
+def test_iac_uses_only_pinned_local_strict_schemas():
+    import re
+    import shlex
+    from pathlib import Path
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1]/'.github/workflows/ci.yml').read_text())
+    steps = workflow['jobs']['iac']['steps']
+    checkout = next(step for step in steps
+                    if step.get('with', {}).get('repository') == 'yannh/kubernetes-json-schema')
+    config = checkout['with']
+    assert re.fullmatch('[0-9a-f]{40}', config['ref'])
+    assert config['persist-credentials'] is False
+    validate = next(step for step in steps if 'kubeconform' in step.get('run', ''))
+    assert steps.index(checkout) < steps.index(validate)
+    args = shlex.split(validate['run'].split('go run ', 1)[1].replace('\\\n', ' '))
+    version = args[args.index('-kubernetes-version') + 1]
+    assert config['sparse-checkout'] == f'v{version}-standalone-strict'
+    assert args.count('-schema-location') == 1
+    assert args[args.index('-schema-location') + 1] == config['path']
+    assert '-strict' in args and '-ignore-missing-schemas' not in args
+    assert {'artifacts/deployment/collector.yaml', 'artifacts/deployment/business-logs.yaml'} <= set(args)
 
 
 def test_host_artifact_globs_do_not_match_nested_vendor_cli_or_private_sessions(tmp_path):

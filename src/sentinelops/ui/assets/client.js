@@ -88,7 +88,9 @@ export class CognitoLogin {
         config.callback_path !== '/ui/callback' || !Array.isArray(config.scopes) || config.scopes.length > 16 ||
         config.scopes.some(s => typeof s !== 'string' || !s || /\s/.test(s)) ||
         new Set(config.scopes).size !== config.scopes.length || !config.scopes.includes('openid') ||
-        !config.scopes.includes(config.read_scope) || !config.scopes.includes(config.approval_scope) ||
+        !config.scopes.includes(config.read_scope) ||
+        (!config.scopes.includes(config.approval_scope) &&
+          !(config.external_only === true && config.workspace?.kind === 'education' && config.approval_scope === undefined)) ||
         (config.admin_scope !== undefined && (!config.scopes.includes(config.admin_scope) ||
           [config.read_scope, config.approval_scope, 'openid'].includes(config.admin_scope))) ||
         config.read_scope === config.approval_scope || new URL(origin).origin !== origin ||
@@ -189,8 +191,10 @@ export class CognitoLogin {
 }
 
 export class IncidentClient {
-  #token; #fetch;
-  constructor(token, fetcher = globalThis.fetch.bind(globalThis)) { this.#token = token; this.#fetch = fetcher; }
+  #token; #fetch; #incidentsOnly;
+  constructor(token, fetcher = globalThis.fetch.bind(globalThis), {incidentsOnly = false} = {}) {
+    this.#token = token; this.#fetch = fetcher; this.#incidentsOnly = incidentsOnly;
+  }
   async get(path, signal, {allowUnavailable = false, timeoutMs = 10000, method = 'GET', body: requestBody, etag} = {}) {
     if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Only same-origin API paths are allowed');
     const controller = new AbortController();
@@ -310,7 +314,7 @@ export class IncidentClient {
   }
   async readiness(signal) {
     // Public readiness describes configuration, not the bearer token's permissions.
-    const publicProbe = this.get('/ready',signal,{allowUnavailable:true})
+    const publicProbe = this.#incidentsOnly ? null : this.get('/ready',signal,{allowUnavailable:true})
       .then(body => ({body}),error => ({error}));
     // Start both probes together, but handle protected denial first. A faster public
     // network failure must not hide a 401/403 and leave the private session open.
@@ -320,7 +324,7 @@ export class IncidentClient {
       }
       throw error;
     });
-    const result = await publicProbe;
+    const result = publicProbe ? await publicProbe : {body:{dependencies:{incident_store:true}}};
     if (result.error) throw result.error;
     const body = result.body;
     // Keep an explicit store outage reported by both endpoints. An identity-provider

@@ -81,7 +81,7 @@ async def investigate(incident, url, slots, *, transport=None):
         if reason == "telemetry response too large":
             reason = "truncated"
             if traces:
-                partial = rank(traces, incident, _ns(start), _ns(end))
+                partial = await asyncio.to_thread(rank, traces, incident, _ns(start), _ns(end))
                 result.update(partial, qualified_root=None)
         if reason != "source-unavailable":
             result["status"] = "abstained"

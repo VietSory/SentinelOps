@@ -173,6 +173,12 @@ def render(images, tf, runtime):
     groups = {'10-testbed.yaml': business, '20-collector.yaml': aws,
               '30-api.yaml': api_docs, '35-traces.yaml': jaeger_compat(images['control-plane']),
               '40-workers.yaml': worker_docs, '50-traffic.yaml': traffic(images['application'])}
+    if tf.get('workspace_binding') is not None:
+        if not early_warning:
+            raise ValueError('EKS workspaces require early_warning and the live operator overlay')
+        from scripts.aws_demo.education import attach_workspaces
+
+        groups['25-workspaces.yaml'] = attach_workspaces(tf, images, api_docs, worker_docs)
     # One Namespace definition per namespace; keep dependencies in numbered files.
     namespaces = {}
     for documents in groups.values():

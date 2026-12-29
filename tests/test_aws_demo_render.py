@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -149,3 +150,98 @@ def test_render_includes_trace_facade_the_api_reads():
     container = deployment['spec']['template']['spec']['containers'][0]
     assert container['image'] == inputs()[0]['control-plane']
     assert container['securityContext']['readOnlyRootFilesystem'] is True
+
+
+def workspace_inputs():
+    images, tf, runtime = inputs()
+    images['operator-ui'] = tf['image_repository_urls']['control-plane'] + '@sha256:' + 'a' * 64
+    tf.update(edge_domain='d111aaa.cloudfront.net', edge_api_node_port=30081,
+              operator_login_domain='https://login.example.invalid',
+              operator_oidc_binding={**runtime['oidc'], 'audience_claim': 'client_id',
+                                     'audience': 'operator-client', 'approval_scope': 'sentinelops/remediation.approve'},
+              demo_alerts_topic_arn='arn:aws:sns:ap-southeast-1:123456789012:demo-alerts',
+              workspace_binding=dict(education_domain='d222bbb.cloudfront.net', education_node_port=30083,
+                                     education_audience='education-client'))
+    runtime.update(early_warning=True, model_claim='model-artifacts',
+                   model_release_ref='artifact://manifests/' + 'f' * 64 + '.json')
+    return images, tf, runtime
+
+
+@pytest.mark.parametrize('change', [
+    {'education_domain': 'd111aaa.cloudfront.net'}, {'education_domain': 'example.invalid'},
+    {'education_node_port': 30081}, {'education_audience': 'operator-client'},
+    {'education_node_port': 30300, 'grafana_node_port': 30300},
+])
+def test_eks_rejects_shared_workspace_bindings(change):
+    images, tf, runtime = workspace_inputs()
+    tf['workspace_binding'].update(change)
+    with pytest.raises(ValueError):
+        pipeline.render(images, tf, runtime)
+
+
+def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from sentinelops.eks_workspace import create_eks_app
+
+    groups = pipeline.render(*workspace_inputs())
+    docs = groups['25-workspaces.yaml']
+    shop = next(d for d in groups['40-workers.yaml'] if d['kind'] == 'Deployment'
+                and d['metadata']['name'] == 'remediation-controller')
+    pod = shop['spec']['template']['spec']
+    ui = next(c for c in pod['containers'] if c['name'] == 'operator-ui')
+    assert any(i.get('value') == 'ecommerce' for i in ui['env'])
+    assert 'create_eks_app' in ui['command'][2]
+    from scripts.aws_demo.education import _sha256
+    assert shop['spec']['template']['metadata']['annotations']['sentinelops.io/workspace-config-sha256'] == (
+        _sha256(groups['30-api.yaml'][0]['data'])
+    )
+    assert any(v.get('persistentVolumeClaim', {}).get('claimName') == 'ecommerce-workspace' for v in pod['volumes'])
+    school = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'education-ui')
+    assert school['spec']['strategy']['type'] == 'Recreate' and school['spec']['replicas'] == 1
+    assert 'secretKeyRef' not in str(school) and 'ecommerce-workspace' not in str(school)
+    assert school['metadata']['namespace'] != shop['metadata']['namespace']
+    assert any(d['kind'] == 'Service' and d['spec']['ports'][0].get('nodePort') == 30083 for d in docs)
+    for name in list(os.environ):
+        if name.startswith('SENTINELOPS_') or name == 'CONTROL_DATABASE_URL':
+            monkeypatch.delenv(name)
+    for item in school['spec']['template']['spec']['containers'][0]['env']:
+        monkeypatch.setenv(item['name'], item['value'])
+    # Interrupt first boot before SQLite can publish the pair. Retry should
+    # bootstrap normally, while loss after activation must still fail closed.
+    with monkeypatch.context() as patch:
+        def interrupted(path):
+            raise OSError("interrupted bootstrap")
+
+        patch.setattr("sentinelops.eks_workspace.prepare_pair", interrupted)
+        with pytest.raises(OSError, match="interrupted bootstrap"):
+            create_eks_app(root=tmp_path)
+    assert not (tmp_path / 'directory.db').exists()
+    app = create_eks_app(root=tmp_path)
+    with TestClient(app, base_url='https://d222bbb.cloudfront.net') as client:
+        assert client.get('/health').status_code == 200
+        assert client.get('/ui/admin/').status_code == 200
+        cfg = client.get('/ui/auth-config').json()
+        assert cfg['mode'] == 'oidc' and cfg['client_id'] == 'education-client'
+        assert cfg['external_only'] and cfg['external_incidents_enabled'] and cfg['endpoints_enabled']
+        assert cfg['workspace']['origin'] == 'https://d222bbb.cloudfront.net'
+        assert cfg['admin_scope'] in cfg['scopes'] and 'sentinelops/remediation.approve' not in cfg['scopes']
+        assert client.get('/v1/admin/endpoints').status_code == 401
+        assert client.get('/v1/incidents').status_code == 404
+        assert client.get('/ui/auth-config', headers={'Host': 'd111aaa.cloudfront.net'}).status_code == 421
+        rows = app.state.admin_registry.list_endpoints()['items']
+        assert len(rows) == 4
+        row = next(r for r in rows if r['name'] == 'tuition-service')
+        assert row['route'] == '/v1/tuition/estimate'
+        row.pop('endpoint_id')
+        app.state.admin_registry.save_endpoint({**row, 'enabled': False}, actor='fixture')
+    again = create_eks_app(root=tmp_path)
+    with TestClient(again):
+        rows = again.state.admin_registry.list_endpoints()['items']
+        assert len(rows) == 4 and not next(r for r in rows if r['name'] == 'tuition-service')['enabled']
+    (tmp_path / 'admin.db').rename(tmp_path / 'offline.db')
+    with pytest.raises(ValueError, match='missing'):
+        create_eks_app(root=tmp_path)
+    assert not (tmp_path / 'admin.db').exists()
+    monkeypatch.setenv('CONTROL_DATABASE_URL', 'postgresql://unwanted')
+    with pytest.raises(ValueError, match='commerce adapters'):
+        create_eks_app(root=tmp_path)

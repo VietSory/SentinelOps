@@ -157,6 +157,17 @@ variable "pod_identity_addon_version" {
   }
 }
 
+variable "vpc_cni_addon_version" {
+  description = "Optional explicit vpc-cni addon version (vX.Y.Z-eksbuild.N). Leave null to keep the running cluster version when workspaces_enabled enables NetworkPolicy."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_cni_addon_version == null || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+-eksbuild\\.[0-9]+$", var.vpc_cni_addon_version))
+    error_message = "vpc_cni_addon_version must be null or an explicit vX.Y.Z-eksbuild.N version."
+  }
+}
+
 variable "database_engine_version" {
   description = "Explicit PostgreSQL major.minor version; the local baseline is PostgreSQL 16."
   type        = string
@@ -354,6 +365,35 @@ variable "edge_grafana_node_port" {
   validation {
     condition     = floor(var.edge_grafana_node_port) == var.edge_grafana_node_port && var.edge_grafana_node_port >= 30000 && var.edge_grafana_node_port <= 32767 && var.edge_grafana_node_port != var.edge_api_node_port
     error_message = "Grafana NodePort must be an integer in 30000-32767, different from the API NodePort."
+  }
+}
+
+variable "workspaces_enabled" {
+  description = "Opt-in isolated Education workspace CloudFront distribution, NodePort, Cognito client, and workspace groups; requires edge_enabled and operator_identity_enabled."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.workspaces_enabled || (var.edge_enabled && var.operator_identity_enabled)
+    error_message = "workspaces_enabled requires both edge_enabled and operator_identity_enabled."
+  }
+}
+
+variable "edge_education_node_port" {
+  description = "Dedicated NodePort Service for the Education workspace API/UI when workspaces_enabled is true."
+  type        = number
+  default     = 30083
+  validation {
+    condition = (
+      floor(var.edge_education_node_port) == var.edge_education_node_port &&
+      var.edge_education_node_port >= 30000 &&
+      var.edge_education_node_port <= 32767 &&
+      (!var.workspaces_enabled || (
+        var.edge_education_node_port != var.edge_api_node_port &&
+        var.edge_education_node_port != var.edge_grafana_node_port
+      ))
+    )
+    error_message = "Education NodePort must be an integer in 30000-32767 and, when workspaces_enabled is true, differ from the API and Grafana NodePorts."
   }
 }
 

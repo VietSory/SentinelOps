@@ -30,7 +30,7 @@ export interface DashboardViewProps {
   incidents: Incident[];
   remediations: RemediationProposal[];
   services: ServiceHealthOverview[];
-  live?: {trend:{slot:string;incidents:number;latencyMs:number|null}[]};
+  live?: {proposalsReady?:boolean;trend:{slot:string;incidents:number;latencyMs:number|null}[]};
   onOpenIncident: (incidentId: string) => void;
   onNavigate: (section: NavSection, incidentId?: string) => void;
 }
@@ -88,7 +88,7 @@ export function DashboardView({
   const hasErrorBreach = services.some((s) => Number.isFinite(s.errorRatePct) && s.errorRatePct > 5);
 
   const focusServices = Array.from(
-    new Set(highOrCriticalOpen.map((i) => i.primaryService)),
+    new Set(highOrCriticalOpen.map((i) => i.primaryService).filter((name) => name !== 'Unknown')),
   );
   const telemetryKnown=services.length>0&&services.every(s=>Number.isFinite(s.p95LatencyMs)&&Number.isFinite(s.errorRatePct));
   const breachedServices = services
@@ -130,8 +130,8 @@ export function DashboardView({
                   : 'Toàn bộ hệ thống đang vận hành ổn định, không còn sự cố mức cao.'
                 : highOrCriticalOpen.length > 0
                   ? isEn
-                    ? `${highOrCriticalOpen.length} high-priority incidents active across ${focusServices.join(' & ')}.`
-                    : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao, tập trung ở ${focusServices.join(' và ')}.`
+                    ? `${highOrCriticalOpen.length} active high-priority incident${highOrCriticalOpen.length === 1 ? '' : 's'}${focusServices.length ? ' (' + focusServices.join(' & ') + ')' : ''}.`
+                    : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao${focusServices.length ? ' (' + focusServices.join(' và ') + ')' : ''}.`
                   : breachedServices.length > 0 && live && !telemetryKnown
                     ? isEn
                       ? `Core service metrics exceed SLO thresholds (${breachedServices.join(' & ')}); telemetry is incomplete for other services.`
@@ -146,7 +146,7 @@ export function DashboardView({
             </h2>
 
             <p className="text-sm leading-relaxed text-slate-600">
-              {live ? (isEn ? 'Measured service telemetry and incidents in the loaded feed. Approval and verification are recorded separately.' : 'Telemetry đo từ nguồn thật và incident trong danh sách đã tải. Quyết định duyệt và xác minh hồi phục được ghi riêng.') : systemHealthy ? (
+              {live ? (isEn ? 'This summary uses the loaded incidents and available service metrics.' : 'Tổng quan dựa trên các sự cố đã tải và số liệu dịch vụ hiện có.') : systemHealthy ? (
                 isEn ? (
                   <>
                     All <Keyword>Latency</Keyword> and <Keyword>Error Rate</Keyword> indicators are within{' '}
@@ -336,32 +336,40 @@ export function DashboardView({
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
             Remediation Success
           </p>
-          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span
-              className={cn(
-                'text-3xl font-bold',
-                Number.isFinite(remediationSuccessRate) ? 'text-emerald-700' : 'text-slate-500',
-              )}
-            >
-              {Number.isFinite(remediationSuccessRate) ? `${formatNumber(remediationSuccessRate, 0, locale)}%` : '—'}
-            </span>
-            <span className="text-xs font-medium text-slate-500">
-              ({executionSummary.successful}/{executionSummary.completed})
-            </span>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            {pendingRemediations.length > 0 ? (
-              <span className="text-orange-700 font-semibold">
-                {isEn
-                  ? `${pendingRemediations.length} awaiting approval`
-                  : `${pendingRemediations.length} đề xuất chờ duyệt`}
-              </span>
-            ) : isEn ? (
-              'No pending approvals'
-            ) : (
-              'Không có đề xuất tồn đọng'
-            )}
-          </p>
+          {live?.proposalsReady === false ? (
+            <p className="mt-2 text-sm text-slate-500">
+              {isEn ? 'Proposal data unavailable' : 'Chưa có dữ liệu đề xuất'}
+            </p>
+          ) : (
+            <>
+              <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+                <span
+                  className={cn(
+                    'text-3xl font-bold',
+                    Number.isFinite(remediationSuccessRate) ? 'text-emerald-700' : 'text-slate-500',
+                  )}
+                >
+                  {Number.isFinite(remediationSuccessRate) ? `${formatNumber(remediationSuccessRate, 0, locale)}%` : '—'}
+                </span>
+                <span className="text-xs font-medium text-slate-500">
+                  ({executionSummary.successful}/{executionSummary.completed})
+                </span>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                {pendingRemediations.length > 0 ? (
+                  <span className="text-orange-700 font-semibold">
+                    {isEn
+                      ? `${pendingRemediations.length} awaiting approval`
+                      : `${pendingRemediations.length} đề xuất chờ duyệt`}
+                  </span>
+                ) : isEn ? (
+                  'No pending approvals'
+                ) : (
+                  'Không có đề xuất tồn đọng'
+                )}
+              </p>
+            </>
+          )}
         </Card>
       </section>
 

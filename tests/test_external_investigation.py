@@ -125,6 +125,25 @@ def test_failed_source_abstains(failure,reason):
     assert "PRIVATE_TEST_VALUE" not in json.dumps(result)
 
 
+def test_oversized_second_window_ranks_partial_traces_off_event_loop(monkeypatch):
+    def respond(request):
+        if request.url.params["query.start_time_min"].endswith("01:00Z"):
+            return httpx.Response(200, headers={"Content-Length": str(4 * 1024**2 + 1)})
+        spans = [ROOT, *call(2, 20, 800)]
+        return httpx.Response(200, content=b"\n".join(frame(replace(s, trace=t*32)) for s in spans for t in "ab"))
+
+    def rank_off_loop(*args):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return rank(*args)
+
+    monkeypatch.setattr("sentinelops.admin.investigation.rank", rank_off_loop)
+    result = asyncio.run(investigate(ROW, "http://example.test", asyncio.Semaphore(1),
+                                     transport=httpx.MockTransport(respond)))
+    assert result["status"] == "abstained" and result["qualified_root"] is None
+    assert result["trace_count"] == 2 and result["abstention_reasons"] == ["truncated"]
+
+
 def test_server_only_urls_and_absent_source():
     with pytest.raises(ValueError):
         Settings(admin_jaeger_url="https://user:pw@example.test")

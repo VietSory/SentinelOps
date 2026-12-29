@@ -1,5 +1,7 @@
 # Phase 2 — Giám sát từng endpoint và điều tra sự cố
 
+Xem [cách chạy hai workspace Ecommerce và Education](WORKSPACES.md).
+
 Xem [kịch bản demo đăng ký học phần và bàn giao ca](PHASE2_DEMO.md).
 
 Xem [cách bật phát hiện bất thường bằng model trong Operations](EXTERNAL_LATENCY_ML.md#bật-trong-operations).
@@ -18,7 +20,7 @@ python -m scripts.admin_demo.check_investigation --bin-dir "$BIN_DIR"
 python -m scripts.admin_demo.check_investigation --bin-dir "$BIN_DIR" --slow
 ```
 
-Lệnh đầu kiểm sáu tình huống ngắn. Hai lệnh sau chạy riêng lỗi 503 và độ trễ 320 ms. Mỗi lượt dài cần khoảng 5–7 phút. Biến OTEL_TRACES_EXPORTER chỉ tắt tự đo của Jaeger trong bài thử. Ba ứng dụng gửi OTLP trực tiếp. Bài thử dài gọi FastAPI qua TestClient, đăng ký hai endpoint, giữ chức năng xem điểm hoạt động, kiểm quyền đọc và xác nhận cùng sự cố phục hồi tự nhiên.
+Lệnh đầu kiểm sáu tình huống ngắn. Hai lệnh sau chạy riêng lỗi 503 và độ trễ 320 ms. Mỗi lượt dài cần khoảng 5–7 phút. Biến OTEL_TRACES_EXPORTER chỉ tắt tự đo của Jaeger trong bài thử. Bộ demo gồm Student, Grade, Course và Tuition. Các dịch vụ gửi OTLP trực tiếp khi có yêu cầu nghiệp vụ. Bài thử dài gọi FastAPI qua TestClient, đăng ký hai endpoint, giữ chức năng xem điểm hoạt động, kiểm quyền đọc và xác nhận cùng sự cố phục hồi tự nhiên.
 
 ## 2. Chuẩn bị dữ liệu để dùng giao diện
 

@@ -110,7 +110,8 @@ def _reject_direct_inference(registry):
 
 def create_app(settings: Settings | None = None,*,repository=None,model_registry=None,action_reader=None,
                explanation_provider: ExplanationProvider | None = None, identity_verifier=None,
-               admin_registry: AdminServiceRegistry | None = None, admin_provider=None) -> FastAPI:
+               admin_registry: AdminServiceRegistry | None = None, admin_provider=None,
+               workspace=None) -> FastAPI:
     settings = settings or Settings.from_env()
     if explanation_provider is not None and not isinstance(explanation_provider, ExplanationProvider):
         raise ValueError("explanation provider must use the bounded backend adapter")
@@ -261,25 +262,42 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             if settings.admin_enabled:
                 scopes.append(oidc.admin_scope)
                 payload['admin_scope'] = oidc.admin_scope
-            if settings.admin_enabled and getattr(resolved_admin_registry, 'endpoints_enabled', False):
-                payload['endpoints_enabled'] = True
-            if dynamic_slo_runtime is not None:
-                payload['external_incidents_enabled'] = True
-            if signals_enabled:
-                payload['latency_signals_enabled'] = True
-            return payload
-        if settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
+            if workspace is not None and workspace.kind == "education":
+                scopes.remove(oidc.approval_scope)
+                del payload["approval_scope"]
+        elif settings.environment in LOCAL_ENVIRONMENTS and oidc is None:
             payload = {'mode': 'manual'}
             if settings.admin_enabled and settings.admin_token:
                 payload['admin_scope'] = 'sentinelops/admin.write'
-            if settings.admin_enabled and getattr(resolved_admin_registry, 'endpoints_enabled', False):
-                payload['endpoints_enabled'] = True
-            if dynamic_slo_runtime is not None:
-                payload['external_incidents_enabled'] = True
-            if signals_enabled:
-                payload['latency_signals_enabled'] = True
-            return payload
-        return {'mode': 'unavailable'}
+        else:
+            return {'mode': 'unavailable'}
+        if settings.admin_enabled and getattr(resolved_admin_registry, 'endpoints_enabled', False):
+            payload['endpoints_enabled'] = True
+        if dynamic_slo_runtime is not None:
+            payload['external_incidents_enabled'] = True
+        if signals_enabled:
+            payload['latency_signals_enabled'] = True
+        if workspace is not None:
+            payload.update(await run_in_threadpool(workspace.public_config))
+            if workspace.kind == "ecommerce":
+                payload.update(
+                    commerce_feed_configured=repository is not None or bool(settings.control_database_url),
+                    commerce_observability_configured=any(
+                        route.path == "/v1/observability/overview" for route in app.routes
+                    ),
+                    commerce_actions_configured=action_reader is not None or bool(settings.action_database_url),
+                    commerce_proposals_configured=bool(settings.runbook_proposal_store),
+                )
+            else:
+                payload['external_only'] = True
+        # A standalone endpoint demo has no internal incident or observability feeds.
+        # A configured but unhealthy store must still surface its errors.
+        if (dynamic_slo_runtime is not None and payload.get('endpoints_enabled')
+                and repository is None and not settings.control_database_url
+                and not settings.runbook_proposal_store
+                and not any(route.path.startswith('/v1/observability/') for route in app.routes)):
+            payload['external_only'] = True
+        return payload
 
     @app.exception_handler(ApiError)
     async def api_error(request,exc):
@@ -652,8 +670,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.admin_registry = resolved_admin_registry
     app.state.admin_provider = resolved_admin_provider
     app.state.dynamic_slo_runtime = dynamic_slo_runtime
-    install_admin_routes(app, settings, authorize_admin=authorize_admin,
-                         registry=resolved_admin_registry, provider=resolved_admin_provider)
+    if workspace is not None:
+        workspace.install(app, authorize_admin, authorize_operator)
+    if workspace is None or workspace.kind != "ecommerce":
+        install_admin_routes(app, settings, authorize_admin=authorize_admin,
+                             registry=resolved_admin_registry, provider=resolved_admin_provider)
     if dynamic_slo_runtime is not None:
         from sentinelops.admin.runtime import install_operations_routes
 

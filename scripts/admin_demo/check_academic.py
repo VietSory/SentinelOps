@@ -32,13 +32,13 @@ def _stop(process: subprocess.Popen) -> None:
 
 @contextmanager
 def academic_stack(bin_dir: str | Path):
-    """Start six temporary processes, yield loopback base URLs, then stop them."""
+    """Start academic services and telemetry, yield loopback base URLs, then stop them."""
     with ExitStack() as stack:
         work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="academic-")))
         client = stack.enter_context(httpx.Client(trust_env=False, timeout=2))
         with ExitStack() as sockets:
             ports = {}
-            for name in ("jaeger", "ingest", "query", "otel", "metrics", "prometheus", "student", "course", "grade"):
+            for name in ("jaeger", "ingest", "query", "otel", "metrics", "prometheus", "student", "course", "grade", "tuition"):
                 sock = sockets.enter_context(socket.socket())
                 sock.bind(("127.0.0.1", 0))
                 ports[name] = str(sock.getsockname()[1])
@@ -111,6 +111,7 @@ def academic_stack(bin_dir: str | Path):
         for role, service, options in (
             ("course", "course-service", ["--database", str(work / "courses.db")]),
             ("grade", "grade-service", []),
+            ("tuition", "tuition-service", ["--course-port", ports["course"]]),
             ("student", "student-api", ["--course-port", ports["course"], "--grade-port", ports["grade"]]),
         ):
             launch(role, [
@@ -189,7 +190,7 @@ def check(urls: dict[str, str]) -> dict:
                     assert res.status_code == 200 and res.json()["course"]["seats_used"] == 39
                 client.get(urls["student"] + grades["route"]).raise_for_status()
             windows[case] = start, time.time_ns()
-            for role in ("student", "course", "grade"):
+            for role in ("student", "course", "grade", "tuition"):
                 flushed = client.get(urls[role] + "/_demo/flush").raise_for_status().json()
                 assert not flushed["metric_errors"] and not flushed["trace_errors"], flushed
 

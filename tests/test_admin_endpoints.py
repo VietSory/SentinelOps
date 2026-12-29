@@ -35,6 +35,18 @@ def bucket(minute, fail=False):
     return {"end_at": at(minute), "requests": 60, "errors": 20 if fail else 0, "p95_ms": 50}
 
 
+def test_external_only_requires_standalone_endpoint_runtime(tmp_path):
+    target = tmp_path / "admin.db"
+    prepare_pair(target)
+    settings = Settings(admin_enabled=True, admin_endpoints_enabled=True, operator_token=OPERATOR,
+                        admin_database_path=str(target), admin_prometheus_url="http://127.0.0.1:9090")
+    for repository in (None, object()):
+        with TestClient(create_app(settings, repository=repository)) as api:
+            config = api.get("/ui/auth-config").json()
+            assert config["external_incidents_enabled"]
+            assert config.get("external_only", False) is (repository is None)
+
+
 def test_api_isolation_revision_history_and_legacy_guard(tmp_path):
     target = tmp_path / "admin.db"
     prepare_pair(target)

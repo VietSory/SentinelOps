@@ -709,9 +709,21 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                                    duration_ms=910, http_status=503)]))
 
         page.route(ORIGIN + path + "**", investigation_handler)
+        # Internal outages must not turn into a zero-incident or zero-approval claim.
+        def unavailable(route):
+            route.fulfill(status=503, json={"code": "incident_store_unavailable"})
+
+        page.route(ORIGIN + "/v1/incidents*", unavailable, times=1)
+        page.route(ORIGIN + "/v1/runbook-proposals*", unavailable)
         page.goto(ORIGIN + "/ui/?lang=en", wait_until="networkidle")
         page.get_by_label("API access token").fill(operator_token)
         page.locator('button[type="submit"]').click()
+        page.get_by_text("Internal incident feed unavailable", exact=False).wait_for()
+        assert not page.get_by_text("Remediation Success", exact=True).count()
+        page.get_by_role("button", name="Refresh live data").click()
+        page.get_by_text("Proposal data unavailable", exact=True).wait_for()
+        assert "No pending approvals" not in page.locator("body").inner_text()
+        page.unroute(ORIGIN + "/v1/runbook-proposals*", unavailable)
         page.get_by_role("button", name=re.compile(r"^Incidents")).first.click()
         page.get_by_role("button", name="Evidence (1)").click()
         investigate = page.get_by_role("button", name="Investigate", exact=True)
@@ -737,6 +749,18 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         offline.set_content(html)
         offline.get_by_text("Leading suspect · course-service").wait_for()
         assert not requests
+
+        panel = page.get_by_test_id("external-incidents-section")
+        page.route(ORIGIN + path + "**", lambda route: route.fulfill(status=503, json={}), times=1)
+        panel.get_by_role("button", name="Refresh external incidents").click()
+        panel.get_by_test_id("external-incidents-error").wait_for()
+        assert all(not re.search(r"\d", label) for label in panel.get_by_role("tab").all_inner_texts())
+        recovered = "2026-12-27T04:05:00Z"
+        summary.update(status="recovered", state="recovered", recovered_at=recovered,
+                       updated_at=recovered, recovery_buckets=2, recovery_source="natural", recovered_revision=2)
+        panel.get_by_role("button", name="Retry", exact=True).click()
+        for stamp in (end, recovered):
+            panel.locator(f'time[datetime="{stamp}"]').wait_for()
         ctx.close()
         return {
             "label": "manual-local-direct-admin",

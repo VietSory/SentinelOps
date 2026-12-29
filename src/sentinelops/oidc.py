@@ -60,6 +60,7 @@ class OidcConfig:
     approval_scope: str = "sentinelops/remediation.approve"
     login_domain: str | None = None
     admin_scope: str = "sentinelops/admin.write"
+    workspace_id: str | None = None
 
     def __post_init__(self):
         _https(self.issuer, "OIDC issuer")
@@ -69,6 +70,10 @@ class OidcConfig:
         # Cognito access tokens carry the app client in client_id instead of aud.
         if self.audience_claim not in ("aud", "client_id"):
             raise ValueError("OIDC audience claim must be aud or client_id")
+        if self.workspace_id is not None and (
+            self.workspace_id not in ("ecommerce", "education") or not self.login_domain
+        ):
+            raise ValueError("Hosted workspaces require a known ID and Cognito login")
         scopes = (self.producer_scope, self.operator_scope, self.approval_scope, self.admin_scope)
         if any(not isinstance(s, str) or not s or any(c.isspace() for c in s) for s in scopes) or len(set(scopes)) != 4:
             raise ValueError("OIDC producer, operator, approval and admin scopes must be distinct single tokens")
@@ -211,6 +216,19 @@ class OidcVerifier:
             scopes = set(raw)
         else:
             raise TokenRejected("token scope claim has an invalid shape")
+        if config.workspace_id:
+            # Cognito client scopes are available to every pool user. Membership
+            # must come from signed claims, including on reads without a scope override.
+            groups = claims.get("cognito:groups")
+            if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+                raise ScopeMissing("Workspace membership required")
+            admin = config.workspace_id + "-admins" in groups
+            if not admin and (required_scope == config.admin_scope or config.workspace_id + "-operators" not in groups):
+                raise ScopeMissing("Workspace role required")
+            if config.producer_scope in scopes or (
+                config.workspace_id == "education" and config.approval_scope in scopes
+            ):
+                raise ScopeMissing("Unexpected workspace scope")
         if required_scope is not None:
             roles = {config.producer_scope: PRODUCER, config.operator_scope: OPERATOR,
                      config.approval_scope: APPROVER, config.admin_scope: ADMIN}

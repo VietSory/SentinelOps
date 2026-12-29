@@ -170,6 +170,33 @@ class AdminDemoTest(unittest.TestCase):
         self.assertEqual(_http_get(urls[0] + "/v1/student/grades")[0], 200)
         flush()
 
+    def test_tuition_tracks_course_enrollment_and_outages(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        def serve(**kwargs):
+            server, _, _ = student_api.create_server(port=0, **kwargs)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server.server_port
+
+        directory = self.enterContext(TemporaryDirectory())
+        course = serve(service="course-service", database=f"{directory}/course.db")
+        tuition = serve(service="tuition-service", course_port=course)
+        url = f"http://127.0.0.1:{tuition}/v1/tuition/estimate"
+        origin = f"http://127.0.0.1:{course}"
+        for action, credits in [(None, 5), ("enroll", 8), ("drop", 5)]:
+            if action:
+                result = _http_post_json(origin + "/v1/courses/enroll", {"code": "INT312", "action": action})
+                self.assertEqual(result[0], 200)
+            with urlopen(url, timeout=3) as response:
+                body = response.read()
+                self.assertEqual(int(response.headers["Content-Length"]), len(body))
+                self.assertEqual(json.loads(body), {"service": "tuition-service", "credits": credits,
+                                                    "amount_vnd": credits * 450_000})
+        _http_post_json(origin + "/_demo/fault", {"enabled": True})
+        self.assertEqual(_http_get(url)[0], 503)
+
     def test_balanced_academic_traffic(self) -> None:
         summary = traffic.run_traffic(target="academic", count=9, student_url=self.student_url)
         self.assertEqual(summary["statuses"], {"200": 9})
