@@ -57,7 +57,7 @@ def _fake_aws(
                 "clusterVersion": "1.36",
                 "clusterType": "eks",
                 "versionStatus": "STANDARD_SUPPORT",
-                "status": "STANDARD_SUPPORT",
+                "status": "standard-support",
                 "endOfStandardSupportDate": "2027-07-01T00:00:00+00:00",
             }
             return json.dumps({"clusterVersions": [entry] if entry else []})
@@ -118,7 +118,9 @@ def test_preflight_skips_vpc_cni_when_workspaces_disabled_and_reads_tf_defaults(
     ({"clusterVersion": "1.36", "clusterType": "eks", "versionStatus": "EXTENDED_SUPPORT"}, "STANDARD_SUPPORT"),
     ({"clusterVersion": "1.36", "clusterType": "eks", "versionStatus": "UNSUPPORTED"}, "STANDARD_SUPPORT"),
     ({"clusterVersion": "1.36", "clusterType": "eks"}, "missing"),
-    ({"clusterVersion": "1.36", "clusterType": "eks", "status": "STANDARD_SUPPORT", "versionStatus": "EXTENDED_SUPPORT"}, "STANDARD_SUPPORT"),
+    ({"clusterVersion": "1.36", "clusterType": "eks", "status": "standard-support", "versionStatus": "EXTENDED_SUPPORT"}, "STANDARD_SUPPORT"),
+    ({"clusterVersion": "1.36", "clusterType": "eks", "status": "extended-support", "versionStatus": "STANDARD_SUPPORT"}, "STANDARD_SUPPORT"),
+    ({"clusterVersion": "1.36", "clusterType": "eks", "status": "   ", "versionStatus": "STANDARD_SUPPORT"}, "invalid support status"),
     ({"clusterVersion": "1.36", "clusterType": "eks", "versionStatus": "STANDARD_SUPPORT", "endOfStandardSupportDate": "2026-12-28T00:00:00+00:00"}, "passed standard support"),
 ])
 def test_preflight_rejects_non_standard_or_expired_cluster_version(cluster_entry, match):
@@ -133,6 +135,8 @@ def test_preflight_rejects_non_standard_or_expired_cluster_version(cluster_entry
     ({"aws-ebs-csi-driver": [{"addonVersion": "v1.68.0-eksbuild.1", "compatibilities": [{"clusterVersion": "1.35", "defaultVersion": True}]}]}, "aws-ebs-csi-driver.*not supported"),
     ({"eks-pod-identity-agent": [{"addonVersion": "v9.9.9-eksbuild.1", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]}, "eks-pod-identity-agent.*not supported"),
     ({"vpc-cni": [{"addonVersion": "v1.21.0-eksbuild.1", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": False}]}]}, "vpc-cni has no default"),
+    ({"vpc-cni": [{"compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]}, "missing addonVersion"),
+    ({"coredns": [{"addonVersion": "   ", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": True}]}]}, "missing addonVersion"),
     ({"kube-proxy": [{"addonVersion": "v1.36.0-eksbuild.2", "compatibilities": [{"clusterVersion": "1.36", "defaultVersion": False}]}]}, "kube-proxy has no default"),
     ({"coredns": []}, "coredns has no default"),
 ])

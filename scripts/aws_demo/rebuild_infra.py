@@ -61,7 +61,12 @@ def check_eks_preflight(inputs: dict, env: dict, aws: list[str], *, now: datetim
     )
     if match is None:
         raise ValueError(f"EKS version {k8s_version} is not available in {region}")
-    statuses = {s for s in (match.get("versionStatus"), match.get("status")) if s is not None}
+    raw_statuses = [s for s in (match.get("versionStatus"), match.get("status")) if s is not None]
+    statuses = set()
+    for raw in raw_statuses:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"EKS version {k8s_version} returned invalid support status: {raw!r}")
+        statuses.add(raw.strip().upper().replace("-", "_"))
     if not statuses or statuses != {"STANDARD_SUPPORT"}:
         raise ValueError(f"EKS version {k8s_version} is not in STANDARD_SUPPORT (got {sorted(statuses) or ['missing']})")
     end_std = match.get("endOfStandardSupportDate")
@@ -104,6 +109,8 @@ def check_eks_preflight(inputs: dict, env: dict, aws: list[str], *, now: datetim
             if selected is None:
                 raise ValueError(f"addon {addon_name} has no default version for EKS {k8s_version}")
             selected_version = selected.get("addonVersion")
+            if not isinstance(selected_version, str) or not selected_version.strip():
+                raise ValueError(f"addon {addon_name} default version for EKS {k8s_version} is missing addonVersion")
         addons_report.append({"addon": addon_name, "version": selected_version, "pinned": pinned is not None})
 
     return {
