@@ -8,6 +8,7 @@ import {
   ECOMMERCE_CORE_SERVICES,
   EDUCATION_SUGGESTED_SERVICES,
   WORKSPACE_NAME_MAX_LENGTH,
+  formatWorkspaceOrigin,
   validateWorkspaceName,
   workspaceKindLabel,
   type WorkspaceInfo,
@@ -73,7 +74,7 @@ export function WorkspaceSettingsCard({
         <form onSubmit={onSave} className="flex flex-wrap items-center gap-3" noValidate>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Badge tone="orange">{workspaceKindLabel(workspace.kind, isEn)}</Badge>
-            <span className="font-mono text-xs text-slate-500">127.0.0.1:{workspace.port}</span>
+            <span className="font-mono text-xs text-slate-500 break-all">{formatWorkspaceOrigin(workspace)}</span>
             <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">
               r{workspace.revision}
             </Badge>
