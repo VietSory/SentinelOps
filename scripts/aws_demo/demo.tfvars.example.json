@@ -27,6 +27,8 @@
   "operator_identity_enabled": true,
   "operator_deletion_protection": true,
   "edge_enabled": true,
+  "workspaces_enabled": true,
+  "edge_education_node_port": 30083,
   "edge_vpc_origin_bootstrap": true,
   "edge_waf_enabled": false,
   "ebs_csi_addon_version": "v1.68.0-eksbuild.1",

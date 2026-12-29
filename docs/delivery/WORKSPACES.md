@@ -1,5 +1,7 @@
 # Chạy hai workspace trên laptop
 
+Để dựng trên EKS với Cognito và hai miền HTTPS, xem [hướng dẫn AWS dev](../../scripts/aws_demo/REBUILD.md#hai-workspace-trên-eks).
+
 Mỗi workspace có một địa chỉ loopback, một ứng dụng API và hai token riêng. Chuyển workspace ở màn hình đăng nhập, Admin hoặc Operations sẽ kết thúc phiên hiện tại. Đăng nhập lại bằng token đúng vai trò ở đích.
 
 | Workspace | Admin | Operations | Nguồn dữ liệu |

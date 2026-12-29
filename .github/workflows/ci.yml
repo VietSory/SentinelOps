@@ -699,6 +699,7 @@ jobs:
           python web/scripts/check-admin-local.py --dist web/dist
           python web/scripts/check-admin-local.py --dist web/dist --endpoints
           python web/scripts/check-admin-ui.py --dist web/dist --out artifacts/ui-browser/admin
+          python web/scripts/check-eks-oidc-workspaces.py --dist web/dist --out artifacts/ui-browser/workspaces
           python web/scripts/check-live-ui.py --output-dir artifacts/ui-browser/operations
       - name: Verify operator UI in a real browser using explicit software fixtures
         run: |
@@ -755,6 +756,7 @@ jobs:
       - run: python -m scripts.check_aws_iac --output artifacts/iac/ci-aws.json
       # Both AWS/TLS providers are mocked in these tests.
       - run: terraform -chdir=infra/aws test -no-color
+      - run: node --test infra/aws/tests/*.test.cjs
       - name: Validate AWS collector configuration offline with the pinned real binary
         run: python -m scripts.check_collector_config --pull
       # Resolve schemas once so validation never fetches individual files from master.
@@ -785,10 +787,15 @@ jobs:
               commerce_secret='commerce-runtime', export_logs=True)
           with target.with_name('business-logs.yaml').open('x') as stream:
               yaml.safe_dump_all(business, stream, sort_keys=False)
+          from tests.test_aws_demo_render import workspace_inputs
+          from scripts.aws_demo.render_all import render as render_all
+          groups = render_all(*workspace_inputs())
+          with target.with_name('workspaces.yaml').open('x') as stream:
+              yaml.safe_dump_all([doc for group in groups.values() for doc in group], stream, sort_keys=False)
           PY
           go run github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0 \
             -strict -summary -kubernetes-version 1.34.0 -schema-location artifacts/kubernetes-schemas \
-            artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml
+            artifacts/deployment/collector.yaml artifacts/deployment/business-logs.yaml artifacts/deployment/workspaces.yaml
       - name: Confirm no AWS credentials were available
         if: always()
         run: |
