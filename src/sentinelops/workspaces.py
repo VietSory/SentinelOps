@@ -33,7 +33,11 @@ class Workspace:
         catalog = {item["id"]: item for item in self.directory.list()}
         return {"workspace": catalog[self.id], "workspaces": [catalog[key] for key in self.active]}
 
-    def install(self, app, authorize_admin):
+    def install(self, app, authorize_admin, authorize_operator):
+        @app.get("/v1/operations/workspace")
+        def operations_workspace(actor=Depends(authorize_operator)):
+            return self.directory.get(self.id)
+
         @app.get("/v1/admin/workspace")
         def current(actor=Depends(authorize_admin)):
             return self.directory.get(self.id)

@@ -86,6 +86,13 @@ def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
         # Auth config and ecommerce/external route boundaries.
         shop_cfg = shop.get("/ui/auth-config").json()
         assert shop_cfg["workspace"]["id"] == "ecommerce" and "external_only" not in shop_cfg
+        assert all(shop_cfg[key] is False for key in (
+            "commerce_feed_configured", "commerce_observability_configured", "commerce_proposals_configured",
+        ))
+        ops = "/v1/operations/workspace"
+        assert shop.get(ops, headers=_bearer(env, "ecommerce", "operator")).json() == shop_cfg["workspace"]
+        assert shop.get(ops, headers=_bearer(env, "ecommerce", "admin")).status_code == 401
+        assert shop.get(ops, headers=_bearer(env, "education", "operator")).status_code == 401
         assert shop.get("/v1/admin/endpoints", headers=_bearer(env, "ecommerce", "admin")).status_code == 404
         assert edu.get("/ui/auth-config").json()["external_only"] is True
         assert labs.get("/v1/incidents", headers=_bearer(env, "labs", "operator")).status_code == 404

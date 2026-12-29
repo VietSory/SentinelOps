@@ -281,7 +281,15 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['latency_signals_enabled'] = True
             if workspace is not None:
                 payload.update(await run_in_threadpool(workspace.public_config))
-                if workspace.kind != "ecommerce":
+                if workspace.kind == "ecommerce":
+                    payload.update(
+                        commerce_feed_configured=repository is not None or bool(settings.control_database_url),
+                        commerce_observability_configured=any(
+                            route.path == "/v1/observability/overview" for route in app.routes
+                        ),
+                        commerce_proposals_configured=bool(settings.runbook_proposal_store),
+                    )
+                else:
                     payload['external_only'] = True
             # A standalone endpoint demo has no internal incident or observability feeds.
             # A configured but unhealthy store must still surface its errors.
@@ -665,7 +673,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.admin_provider = resolved_admin_provider
     app.state.dynamic_slo_runtime = dynamic_slo_runtime
     if workspace is not None:
-        workspace.install(app, authorize_admin)
+        workspace.install(app, authorize_admin, authorize_operator)
     if workspace is None or workspace.kind != "ecommerce":
         install_admin_routes(app, settings, authorize_admin=authorize_admin,
                              registry=resolved_admin_registry, provider=resolved_admin_provider)
