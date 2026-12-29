@@ -88,6 +88,7 @@ def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
         assert shop_cfg["workspace"]["id"] == "ecommerce" and "external_only" not in shop_cfg
         assert all(shop_cfg[key] is False for key in (
             "commerce_feed_configured", "commerce_observability_configured", "commerce_proposals_configured",
+            "commerce_actions_configured",
         ))
         ops = "/v1/operations/workspace"
         assert shop.get(ops, headers=_bearer(env, "ecommerce", "operator")).json() == shop_cfg["workspace"]

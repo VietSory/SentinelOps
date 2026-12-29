@@ -287,6 +287,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                         commerce_observability_configured=any(
                             route.path == "/v1/observability/overview" for route in app.routes
                         ),
+                        commerce_actions_configured=action_reader is not None or bool(settings.action_database_url),
                         commerce_proposals_configured=bool(settings.runbook_proposal_store),
                     )
                 else:
