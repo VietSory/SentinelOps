@@ -198,17 +198,29 @@ def _convert_slo(path: Path, pair: str, latest: dict, revisions: dict, now: str)
                 evaluator._persist_state(state)
             evaluator.evaluate_buckets(config, [], evaluated_at=now)
             if active and not config["enabled"]:
-                db.execute("UPDATE episodes SET last_revision=?, recovery_buckets=0, state='incident' WHERE incident_id=?",
-                           (config["revision"], active["incident_id"]))
-                if not db.execute(
-                    "SELECT 1 FROM episode_evidence WHERE incident_id=? AND kind='service_disabled' AND config_revision=?",
+                reason = "migration_pause" if (config["name"], config["revision"]) not in revisions else "service_disabled"
+                db.execute(
+                    "UPDATE episodes SET last_revision=MAX(last_revision, ?), recovery_buckets=0, state='incident' WHERE incident_id=?",
+                    (config["revision"], active["incident_id"]),
+                )
+                existing = db.execute(
+                    "SELECT seq, payload_json FROM episode_evidence WHERE incident_id=? AND kind='service_disabled' AND config_revision=?",
                     (active["incident_id"], config["revision"]),
-                ).fetchone():
+                ).fetchone()
+                if not existing:
                     evaluator._append_evidence(
                         active["incident_id"], kind="service_disabled", event_at=now,
                         bucket_end=active["last_bucket_end"], config_revision=config["revision"],
-                        outcome="disabled", payload={"reason": "migration_pause", "incident_remains_open": True},
+                        outcome="disabled", payload={"reason": reason, "incident_remains_open": True},
                     )
+                elif reason == "migration_pause":
+                    existing_payload = json.loads(existing["payload_json"])
+                    if existing_payload.get("reason") != reason:
+                        db.execute(
+                            "UPDATE episode_evidence SET payload_json=? WHERE incident_id=? AND seq=?",
+                            (json.dumps({**existing_payload, "reason": reason}, sort_keys=True),
+                             active["incident_id"], existing["seq"]),
+                        )
                 db.commit()
 
 
