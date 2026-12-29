@@ -59,7 +59,8 @@ Không chạy các bước dưới đây trong tác vụ render này.
    cần `database-url` không chứa credential và `password` riêng);
    API action reader Secret riêng trong `sentinelops`; CA ConfigMap
    (`ca-bundle.crt`), các PVC `health-artifacts`, `incident-artifacts`,
-   `remediation-artifacts`, `review-artifacts` trong `sentinelops-b-actions`.
+   `deployment-change-artifacts`, `model-artifacts`, `remediation-artifacts` và
+   `review-artifacts` trong `sentinelops-b-actions`.
    Renderer worker hiện cũng xuất remediation-controller (policy tắt mặc định):
    controller còn cần Secret `remediation-runtime` với `action-database-url`,
    `known-good-ledger-ref`, `approved-by` được cấp riêng. Pipeline không bật policy.
@@ -72,6 +73,12 @@ Không chạy các bước dưới đây trong tác vụ render này.
    `-kms` và không bao gồm PVC model. Không tạo PVC trống thay dữ liệu hiện có.
    Worker đã đặt `SSL_CERT_FILE`; API cần runtime TLS DSN/CA hợp lệ riêng.
 3. `10-testbed.yaml`, chờ PostgreSQL và ba service, Prometheus/Jaeger sẵn sàng;
+   Đợi `GET /ready` của Checkout trả 200 trước khi gửi giao dịch thử, kể cả
+   khi port-forward đã kết nối. Port-forward có thể vào pod trước khi Payment
+   và Inventory sẵn sàng. Xác minh một trace đi qua cả ba dịch vụ và metric
+   tương ứng trong Prometheus trước khi mở demo. Dùng image Jaeger chính thức
+   có `JAEGER_LISTEN_HOST=0.0.0.0` để Collector truy cập cổng 4317 nội bộ.
+
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
    Nếu có `workspace_binding`, dùng cấu hình demo đầy đủ ở [REBUILD.md](REBUILD.md#hai-workspace-trên-eks).
    Kiểm tra StorageClass và tạo `25-workspaces.yaml` trước `40-workers.yaml`.
