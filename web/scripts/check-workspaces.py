@@ -19,7 +19,7 @@ import time
 from typing import Any
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 from playwright.sync_api import Page, expect, sync_playwright
 
@@ -114,13 +114,13 @@ def _fetch_auth_config(origin: str, expected_id: str, expected_port: int) -> dic
     return data
 
 
-def _has_edu_endpoint(origin: str, expected_port: int, token: str) -> bool:
+def _has_edu_endpoint(page: Page, origin: str, expected_port: int, token: str) -> bool:
     _assert_local_origin(origin, expected_port)
-    req = Request(f"{origin}/v1/admin/endpoints?limit=100", headers={"Authorization": f"Bearer {token}"})
-    with urlopen(req, timeout=10) as resp:
-        if resp.status != 200:
-            raise AssertionError(f"GET /v1/admin/endpoints returned HTTP {resp.status}")
-        items = json.loads(resp.read().decode("utf-8")).get("items", [])
+    resp = page.request.get(f"{origin}/v1/admin/endpoints?limit=100", max_redirects=0, timeout=10000,
+                            headers={"Authorization": f"Bearer {token}"})
+    if resp.status != 200:
+        raise AssertionError(f"GET /v1/admin/endpoints returned HTTP {resp.status}")
+    items = resp.json().get("items", [])
     return any(
         i.get("name") == EDU_SERVICE and i.get("method") == "GET" and i.get("route") == EDU_ROUTE
         for i in items
@@ -134,10 +134,11 @@ def _check_no_overflow(page: Page, label: str) -> None:
         raise AssertionError(f"Horizontal overflow at {label} ({overflow}px)")
 
 
-def _login(page: Page, token: str) -> None:
+def _login(page: Page, token: str, expected_port: int) -> None:
     inp = page.locator(LOGIN_INPUT)
     inp.wait_for(state="visible", timeout=10000)
     form = inp.locator("xpath=ancestor::form[1]")
+    _assert_local_origin(page.url, expected_port)
     inp.fill(token)
     form.locator('button[type="submit"]').click()
     inp.wait_for(state="hidden", timeout=10000)
@@ -213,13 +214,14 @@ def _rename_workspace(page: Page, expected_port: int, new_name: str, expected_re
 
 def _ensure_edu_endpoint(page: Page, origin: str, expected_port: int, token: str) -> None:
     _assert_local_origin(page.url, expected_port)
-    if not _has_edu_endpoint(origin, expected_port, token):
-        page.get_by_role("button", name=re.compile(r"^(thêm endpoint|add endpoint|thêm dịch vụ|add service)$", re.I)).click()
+    if not _has_edu_endpoint(page, origin, expected_port, token):
+        card = page.get_by_test_id("education-suggested-services").get_by_text(EDU_SERVICE, exact=True).locator("../..")
+        card.get_by_role("button", name=re.compile(r"^(thêm|add)$", re.I)).click()
         dialog = page.get_by_role("dialog")
         dialog.wait_for(state="visible", timeout=5000)
-        dialog.get_by_label(re.compile(r"^(tên service|service name)\b", re.I)).fill(EDU_SERVICE)
-        dialog.get_by_label(re.compile(r"^(phương thức|method)\b", re.I)).select_option("GET")
-        dialog.get_by_label(re.compile(r"^(đường dẫn route|route)\b", re.I)).fill(EDU_ROUTE)
+        expect(dialog.get_by_label(re.compile(r"^(tên service|service name)\b", re.I))).to_have_value(EDU_SERVICE)
+        expect(dialog.get_by_label(re.compile(r"^(phương thức|method)\b", re.I))).to_have_value("GET")
+        expect(dialog.get_by_label(re.compile(r"^(đường dẫn route|route)\b", re.I))).to_have_value(EDU_ROUTE)
         dialog.get_by_label(re.compile(r"p95", re.I)).fill("300")
         dialog.get_by_label(re.compile(r"(tỷ lệ lỗi|error rate)", re.I)).fill("1")
         with page.expect_response(
@@ -229,7 +231,7 @@ def _ensure_edu_endpoint(page: Page, origin: str, expected_port: int, token: str
         if info.value.status not in (200, 201):
             raise AssertionError(f"POST /v1/admin/endpoints returned HTTP {info.value.status}")
         dialog.wait_for(state="hidden", timeout=10000)
-    if not _has_edu_endpoint(origin, expected_port, token):
+    if not _has_edu_endpoint(page, origin, expected_port, token):
         raise AssertionError(f"Endpoint GET {EDU_SERVICE} {EDU_ROUTE} not persisted in /v1/admin/endpoints")
     row = page.locator("table tbody tr", has_text=EDU_SERVICE).filter(has_text=EDU_ROUTE)
     expect(row.first).to_be_visible(timeout=10000)
@@ -272,7 +274,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             label = ["ecommerce-admin"]
             track(page, label)
             page.goto(f"{ecom['origin']}/ui/admin/?lang=vi", wait_until="networkidle")
-            _login(page, ecom["admin"])
+            _login(page, ecom["admin"], ecom["port"])
             for svc in CORE_SERVICES:
                 expect(page.get_by_text(svc).first).to_be_visible(timeout=10000)
             _check_no_overflow(page, "ecommerce-admin")
@@ -284,7 +286,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             renamed = _rename_workspace(page, ecom["port"], target_name, ecom_ws["revision"])
             page.reload(wait_until="networkidle")
             if page.locator(LOGIN_INPUT).is_visible():
-                _login(page, ecom["admin"])
+                _login(page, ecom["admin"], ecom["port"])
             expect(page.get_by_text(target_name).first).to_be_visible(timeout=10000)
             persisted = _fetch_auth_config(ecom["origin"], "ecommerce", ecom["port"])["workspace"]
             if persisted["name"] != target_name or persisted["revision"] != renamed["revision"]:
@@ -300,7 +302,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             label[0] = "education-admin"
             if not urlsplit(page.url).path.startswith("/ui/admin"):
                 page.goto(f"{edu['origin']}/ui/admin/?lang=vi", wait_until="networkidle")
-            _login(page, edu["admin"])
+            _login(page, edu["admin"], edu["port"])
             _ensure_edu_endpoint(page, edu["origin"], edu["port"], edu["admin"])
             edu_text = page.locator("main").inner_text()
             if any(svc in edu_text for svc in CORE_SERVICES):
@@ -332,7 +334,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             ops.on("request", on_ecom_ops_req)
             ops.on("response", on_ecom_ops_resp)
             ops.goto(f"{ecom['origin']}/ui/", wait_until="networkidle")
-            _login(ops, ecom["op"])
+            _login(ops, ecom["op"], ecom["port"])
             ecom_ops_text = ops.locator("main").inner_text()
             if EDU_SERVICE in ecom_ops_text or EDU_ROUTE in ecom_ops_text:
                 raise AssertionError("Education endpoint leaked into Ecommerce Operations")
@@ -352,7 +354,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             results["checks"]["ops_switch_isolated"] = True
 
             ops_label[0] = "education-ops"
-            _login(ops, edu["op"])
+            _login(ops, edu["op"], edu["port"])
             edu_ops_text = ops.locator("main").inner_text()
             if any(svc in edu_ops_text for svc in CORE_SERVICES):
                 raise AssertionError("Ecommerce core service leaked into Education Operations")

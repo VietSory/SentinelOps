@@ -194,7 +194,7 @@ export function EducationSuggestedCard({
               (s) => s.method.toUpperCase() === preset.method && s.route === preset.route,
             );
             const editTarget = exact ?? (!endpointsEnabled ? matching[0] : undefined);
-            const configured = matching.length > 0;
+            const configured = Boolean(editTarget);
             return (
               <div
                 key={name}
@@ -215,7 +215,7 @@ export function EducationSuggestedCard({
                 <div className="flex items-center justify-between gap-1.5">
                   <Badge tone={configured ? 'success' : 'neutral'} dot={configured} className="text-[11px]">
                     {configured
-                      ? isEn ? `Configured (${matching.length})` : `Đã cấu hình (${matching.length})`
+                      ? isEn ? 'Configured' : 'Đã cấu hình'
                       : isEn ? 'Suggested' : 'Gợi ý'}
                   </Badge>
                   {editTarget ? (

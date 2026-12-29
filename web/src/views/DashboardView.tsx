@@ -88,7 +88,7 @@ export function DashboardView({
   const hasErrorBreach = services.some((s) => Number.isFinite(s.errorRatePct) && s.errorRatePct > 5);
 
   const focusServices = Array.from(
-    new Set(highOrCriticalOpen.map((i) => i.primaryService)),
+    new Set(highOrCriticalOpen.map((i) => i.primaryService).filter((name) => name !== 'Unknown')),
   );
   const telemetryKnown=services.length>0&&services.every(s=>Number.isFinite(s.p95LatencyMs)&&Number.isFinite(s.errorRatePct));
   const breachedServices = services
@@ -130,8 +130,8 @@ export function DashboardView({
                   : 'Toàn bộ hệ thống đang vận hành ổn định, không còn sự cố mức cao.'
                 : highOrCriticalOpen.length > 0
                   ? isEn
-                    ? `${highOrCriticalOpen.length} high-priority incidents active across ${focusServices.join(' & ')}.`
-                    : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao, tập trung ở ${focusServices.join(' và ')}.`
+                    ? `${highOrCriticalOpen.length} active high-priority incident${highOrCriticalOpen.length === 1 ? '' : 's'}${focusServices.length ? ' (' + focusServices.join(' & ') + ')' : ''}.`
+                    : `Hệ thống hiện có ${highOrCriticalOpen.length} sự cố mức cao${focusServices.length ? ' (' + focusServices.join(' và ') + ')' : ''}.`
                   : breachedServices.length > 0 && live && !telemetryKnown
                     ? isEn
                       ? `Core service metrics exceed SLO thresholds (${breachedServices.join(' & ')}); telemetry is incomplete for other services.`
@@ -146,7 +146,7 @@ export function DashboardView({
             </h2>
 
             <p className="text-sm leading-relaxed text-slate-600">
-              {live ? (isEn ? 'Measured service telemetry and incidents in the loaded feed. Approval and verification are recorded separately.' : 'Telemetry đo từ nguồn thật và incident trong danh sách đã tải. Quyết định duyệt và xác minh hồi phục được ghi riêng.') : systemHealthy ? (
+              {live ? (isEn ? 'This summary uses the loaded incidents and available service metrics.' : 'Tổng quan dựa trên các sự cố đã tải và số liệu dịch vụ hiện có.') : systemHealthy ? (
                 isEn ? (
                   <>
                     All <Keyword>Latency</Keyword> and <Keyword>Error Rate</Keyword> indicators are within{' '}
