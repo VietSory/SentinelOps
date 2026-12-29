@@ -450,6 +450,19 @@ def test_workspaces_edge_guards_fail_closed(copied, monkeypatch):
     out_path.write_text(orig_out)
 
 
+@pytest.mark.parametrize(('old', 'new', 'message'), [
+    ('count = var.workspaces_enabled ? 1 : 0', 'count = 1', 'count'),
+    ('resolve_conflicts_on_create = "NONE"', 'resolve_conflicts_on_create = "OVERWRITE"', 'resolve_conflicts_on_create'),
+    ('resolve_conflicts_on_update = "PRESERVE"', 'resolve_conflicts_on_update = "OVERWRITE"', 'resolve_conflicts_on_update'),
+    ('preserve = true', 'preserve = false', 'preserve'),
+    ('enableNetworkPolicy = "true"', 'enableNetworkPolicy = "false"', 'NetworkPolicy'),
+    ('enableNetworkPolicy = "true"', 'enableNetworkPolicy = true', 'NetworkPolicy'),
+])
+def test_vpc_cni_network_policy_guard_fails_closed(old, new, message):
+    with pytest.raises(ValueError, match=message):
+        assert_edge(mutate('aws_eks_addon.vpc_cni', old, new))
+
+
 @pytest.mark.parametrize('scope', ['sentinelops/incidents.read', 'sentinelops/remediation.approve'])
 def test_grafana_client_cannot_acquire_operator_scopes(scope):
     with pytest.raises(ValueError, match='only identity scopes'):

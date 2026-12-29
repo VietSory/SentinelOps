@@ -84,6 +84,25 @@ resource "aws_eks_addon" "pod_identity" {
   depends_on = [aws_eks_node_group.main]
 }
 
+# Opt-in only: Education relies on Kubernetes NetworkPolicy enforcement from AWS VPC CNI.
+# On existing clusters, inspect `aws eks describe-addon --addon-name vpc-cni` and import/merge
+# any custom configurationValues before apply; NONE/PRESERVE prevent silent overwrites, and
+# preserve = true prevents removing pod networking if workspaces_enabled is later turned off.
+resource "aws_eks_addon" "vpc_cni" {
+  count                       = var.workspaces_enabled ? 1 : 0
+  cluster_name                = aws_eks_cluster.main.name
+  addon_name                  = "vpc-cni"
+  addon_version               = var.vpc_cni_addon_version
+  resolve_conflicts_on_create = "NONE"
+  resolve_conflicts_on_update = "PRESERVE"
+  preserve                    = true
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+  })
+
+  depends_on = [aws_eks_node_group.main]
+}
+
 resource "aws_kms_key" "main" {
   description             = "${var.name_prefix} control plane envelope encryption"
   enable_key_rotation     = true

@@ -157,6 +157,17 @@ variable "pod_identity_addon_version" {
   }
 }
 
+variable "vpc_cni_addon_version" {
+  description = "Optional explicit vpc-cni addon version (vX.Y.Z-eksbuild.N). Leave null to keep the running cluster version when workspaces_enabled enables NetworkPolicy."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_cni_addon_version == null || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+-eksbuild\\.[0-9]+$", var.vpc_cni_addon_version))
+    error_message = "vpc_cni_addon_version must be null or an explicit vX.Y.Z-eksbuild.N version."
+  }
+}
+
 variable "database_engine_version" {
   description = "Explicit PostgreSQL major.minor version; the local baseline is PostgreSQL 16."
   type        = string
