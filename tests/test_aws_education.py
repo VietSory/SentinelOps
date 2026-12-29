@@ -38,19 +38,32 @@ def test_render_namespace_services_storage_and_no_ui():
         assert doc['kind'] not in {'Ingress', 'Secret', 'ServiceAccount', 'Role', 'ClusterRole'}
 
     services = _by_kind(docs, 'Service')
-    assert set(services) == {'student-api', 'otel-collector', 'prometheus', 'jaeger'}
+    assert set(services) == {'otel-collector', 'prometheus', 'jaeger'}
     for svc in services.values():
         assert svc['spec']['type'] == 'ClusterIP'
-    assert [p['port'] for p in services['student-api']['spec']['ports']] == [8101]
     assert {p['port'] for p in services['otel-collector']['spec']['ports']} == {4318, 8889}
     assert [p['port'] for p in services['prometheus']['spec']['ports']] == [9090]
     assert {p['port'] for p in services['jaeger']['spec']['ports']} == {16686, 4317}
 
+    policies = _by_kind(docs, 'NetworkPolicy')
+    assert set(policies) == {'jaeger-ingress', 'otel-collector-ingress', 'prometheus-ingress'}
+    for name, expected_ports in (
+        ('jaeger-ingress', {16686, 4317}),
+        ('otel-collector-ingress', {4318, 8889}),
+        ('prometheus-ingress', {9090}),
+    ):
+        spec = policies[name]['spec']
+        assert spec['policyTypes'] == ['Ingress']
+        assert spec['ingress'][0]['from'] == [
+            {'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'sentinelops-education'}}}
+        ]
+        assert {p['port'] for p in spec['ingress'][0]['ports']} == expected_ports
+
     pvcs = _by_kind(docs, 'PersistentVolumeClaim')
-    assert list(pvcs) == ['education-courses']
-    pvc_spec = pvcs['education-courses']['spec']
-    assert pvc_spec['storageClassName'] == 'sentinelops-gp3-kms'
-    assert pvc_spec['accessModes'] == ['ReadWriteOnce']
+    assert set(pvcs) == {'education-courses', 'education-prometheus'}
+    for pvc in pvcs.values():
+        assert pvc['spec']['storageClassName'] == 'sentinelops-gp3-kms'
+        assert pvc['spec']['accessModes'] == ['ReadWriteOnce']
 
 
 def test_student_pod_hardening_loopback_and_configs():
@@ -75,8 +88,13 @@ def test_student_pod_hardening_loopback_and_configs():
 
     student_dep = deployments['student-api']
     assert student_dep['spec']['strategy'] == {'type': 'Recreate'}
+    prom_dep = deployments['prometheus']
+    assert prom_dep['spec']['strategy'] == {'type': 'Recreate'}
+    assert {'name': 'data', 'persistentVolumeClaim': {'claimName': 'education-prometheus'}} in prom_dep['spec']['template']['spec']['volumes']
     containers = {c['name']: c for c in student_dep['spec']['template']['spec']['containers']}
     assert set(containers) == {'student-api', 'course-service', 'grade-service', 'tuition-service'}
+    port_names = [p['name'] for c in containers.values() for p in c['ports']]
+    assert len(port_names) == len(set(port_names)) == 4
     for c in containers.values():
         assert c['image'] == IMAGES['operator-ui']
         assert '--host' in c['command'] and '127.0.0.1' in c['command']

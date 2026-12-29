@@ -13,6 +13,7 @@ NAMESPACE = 'sentinelops-education'
 IMAGE_KEYS = frozenset({'operator-ui', 'otel-collector', 'prometheus', 'jaeger'})
 STORAGE_CLASS = 'sentinelops-gp3-kms'
 COURSES_PVC = 'education-courses'
+PROMETHEUS_PVC = 'education-prometheus'
 DEMO_DIR = Path(__file__).resolve().parents[1] / 'admin_demo'
 COMMON_LABELS = {'app.kubernetes.io/part-of': 'sentinelops', 'sentinelops.dev/workspace': 'education'}
 
@@ -64,6 +65,22 @@ def _service(name: str, ports: list[tuple[str, int]]) -> dict:
             'type': 'ClusterIP',
             'selector': {'app': name},
             'ports': [{'name': pname, 'port': port, 'protocol': 'TCP', 'targetPort': port} for pname, port in ports],
+        },
+    }
+
+
+def _network_policy(name: str, ports: list[tuple[str, int]]) -> dict:
+    return {
+        'apiVersion': 'networking.k8s.io/v1',
+        'kind': 'NetworkPolicy',
+        'metadata': _meta(f'{name}-ingress', app=name),
+        'spec': {
+            'podSelector': {'matchLabels': {'app': name}},
+            'policyTypes': ['Ingress'],
+            'ingress': [{
+                'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': NAMESPACE}}}],
+                'ports': [{'protocol': 'TCP', 'port': port} for _, port in ports],
+            }],
         },
     }
 
@@ -164,7 +181,7 @@ def render(images: dict[str, str]) -> list[dict]:
         {'name': 'OTEL_EXPORTER_OTLP_ENDPOINT', 'value': 'http://otel-collector:4318'},
     ]
 
-    def academic_container(name: str, port: int, extra_args: list[str], extra_mounts: list[dict] = ()) -> dict:
+    def academic_container(name: str, port_name: str, port: int, extra_args: list[str], extra_mounts: list[dict] = ()) -> dict:
         return {
             'name': name,
             'image': images['operator-ui'],
@@ -172,7 +189,7 @@ def render(images: dict[str, str]) -> list[dict]:
             'command': ['python', '-u', '-m', 'scripts.admin_demo.student_api',
                         '--service', name, '--host', '127.0.0.1', '--port', str(port), *extra_args],
             'env': student_env,
-            'ports': [{'name': 'http', 'containerPort': port}],
+            'ports': [{'name': port_name, 'containerPort': port}],
             'readinessProbe': _loopback_probe(port),
             'livenessProbe': _loopback_probe(port),
             'resources': _resources('25m', '64Mi', '250m', '256Mi'),
@@ -185,14 +202,15 @@ def render(images: dict[str, str]) -> list[dict]:
         }
 
     student_containers = [
-        academic_container('course-service', 8103, ['--database', '/data/courses.db'],
+        academic_container('course-service', 'course-http', 8103, ['--database', '/data/courses.db'],
                            [{'name': 'courses', 'mountPath': '/data'}]),
-        academic_container('grade-service', 8102, []),
-        academic_container('tuition-service', 8104, ['--course-port', '8103']),
-        academic_container('student-api', 8101, ['--course-port', '8103', '--grade-port', '8102']),
+        academic_container('grade-service', 'grade-http', 8102, []),
+        academic_container('tuition-service', 'tuition-http', 8104, ['--course-port', '8103']),
+        academic_container('student-api', 'student-http', 8101, ['--course-port', '8103', '--grade-port', '8102']),
     ]
-    student_service = _service('student-api', [('http', 8101)])
-    student_service['metadata']['annotations'] = {'sentinelops.io/access': 'port-forward-only'}
+    jaeger_ports = [('http', 16686), ('otlp-grpc', 4317)]
+    otel_ports = [('otlp-http', 4318), ('metrics', 8889)]
+    prom_ports = [('http', 9090)]
 
     return [
         {'apiVersion': 'v1', 'kind': 'Namespace',
@@ -203,6 +221,13 @@ def render(images: dict[str, str]) -> list[dict]:
              'accessModes': ['ReadWriteOnce'],
              'storageClassName': STORAGE_CLASS,
              'resources': {'requests': {'storage': '1Gi'}},
+         }},
+        {'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim',
+         'metadata': _meta(PROMETHEUS_PVC, app='prometheus'),
+         'spec': {
+             'accessModes': ['ReadWriteOnce'],
+             'storageClassName': STORAGE_CLASS,
+             'resources': {'requests': {'storage': '2Gi'}},
          }},
         configmap('education-scripts', scripts_data),
         configmap('education-jaeger-config', {'config.yaml': jaeger_cfg}),
@@ -228,7 +253,8 @@ def render(images: dict[str, str]) -> list[dict]:
             volumes=[{'name': 'config', 'configMap': {'name': 'education-jaeger-config'}}],
             annotations={'sentinelops.io/config-sha256': _sha256({'config.yaml': jaeger_cfg})},
         ),
-        _service('jaeger', [('http', 16686), ('otlp-grpc', 4317)]),
+        _service('jaeger', jaeger_ports),
+        _network_policy('jaeger', jaeger_ports),
         _deployment(
             'otel-collector',
             [{
@@ -248,7 +274,8 @@ def render(images: dict[str, str]) -> list[dict]:
             volumes=[{'name': 'config', 'configMap': {'name': 'education-otel-config'}}],
             annotations={'sentinelops.io/config-sha256': _sha256({'config.yaml': otel_cfg})},
         ),
-        _service('otel-collector', [('otlp-http', 4318), ('metrics', 8889)]),
+        _service('otel-collector', otel_ports),
+        _network_policy('otel-collector', otel_ports),
         _deployment(
             'prometheus',
             [{
@@ -267,11 +294,13 @@ def render(images: dict[str, str]) -> list[dict]:
                                  {'name': 'data', 'mountPath': '/prometheus'}],
             }],
             uid=65534,
+            strategy='Recreate',
             volumes=[{'name': 'config', 'configMap': {'name': 'education-prometheus-config'}},
-                     {'name': 'data', 'emptyDir': {'sizeLimit': '2Gi'}}],
+                     {'name': 'data', 'persistentVolumeClaim': {'claimName': PROMETHEUS_PVC}}],
             annotations={'sentinelops.io/config-sha256': _sha256({'prometheus.yml': prom_cfg})},
         ),
-        _service('prometheus', [('http', 9090)]),
+        _service('prometheus', prom_ports),
+        _network_policy('prometheus', prom_ports),
         _deployment(
             'student-api',
             student_containers,
@@ -287,5 +316,4 @@ def render(images: dict[str, str]) -> list[dict]:
                 'sentinelops.io/access': 'port-forward-only',
             },
         ),
-        student_service,
     ]
