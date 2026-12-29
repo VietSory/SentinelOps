@@ -3,12 +3,14 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 
 import yaml
 
 from scripts.aws_demo.operator_tools.common import kube_args, namespace, repo_root, runtime_dir
+from scripts.aws_demo.validate_k8s import SPEC_ENV, validate_files
 from sentinelops.remediation.domain import image_digest
 
 
@@ -73,6 +75,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--name', default=os.environ.get('SENTINELOPS_CONSOLE_RUNNER_NAME'),
                         help='new explicit runner Deployment name; an existing one is never replaced')
+    parser.add_argument('--k8s-schema', type=Path,
+                        help=f'Path to pinned Kubernetes 1.36.0 swagger.json (or set {SPEC_ENV})')
     args = parser.parse_args()
     if not args.name:
         parser.error('--name or SENTINELOPS_CONSOLE_RUNNER_NAME is required')
@@ -87,7 +91,7 @@ def main():
         assert actual['metadata']['uid'] == expected, 'runner target cluster/namespace UID differs'
     path = work / 'console-runner.yaml'
     path.write_text(yaml.safe_dump_all(documents, sort_keys=False))
-    subprocess.run(['kubeconform', '-strict', '-summary', '-kubernetes-version', '1.34.0', str(path)], check=True)
+    validate_files([path], spec_path=args.k8s_schema)
     kube = kube_args()
     subprocess.run(kube + ['create', '-f', str(path)], check=True)
     subprocess.run(kube + ['rollout', 'status', 'deployment/' + args.name, '--timeout=300s'], check=True)
