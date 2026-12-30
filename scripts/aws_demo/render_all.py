@@ -171,7 +171,7 @@ def render(images, tf, runtime):
         health_store_claim=runtime['health_store_claim'], incident_store_claim=runtime['incident_store_claim'],
         health_stream=runtime['health_stream'], kubernetes_server=endpoint_with_port(tf['cluster_endpoint']),
         cluster_uid=runtime['cluster_uid'], namespace_uid=runtime['namespace_uid'],
-        deployment_uids=runtime['deployment_uids'], observer_secret=runtime['observer_secret'], **worker_options)
+        deployment_uids=runtime['deployment_uids'], observer_secret=None, **worker_options)
     groups = {'10-testbed.yaml': business, '20-collector.yaml': aws,
               '30-api.yaml': api_docs, '35-traces.yaml': jaeger_compat(images['control-plane']),
               '40-workers.yaml': worker_docs, '50-traffic.yaml': traffic(images['application'])}

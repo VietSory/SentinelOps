@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+import stat
 from urllib.parse import urlsplit
 
 import httpx
@@ -70,21 +71,68 @@ def _owner(body, uid, kind):
                for item in body.get('metadata', {}).get('ownerReferences', []))
 
 
+# Only these read-only kubelet mounts may use the ..data symlink layout.
+PROJECTED_ROOTS = (Path('/credentials'), Path('/run/secrets/kubernetes.io/serviceaccount'))
+
+
+def _validate_token(token):
+    if len(token) < 32 or re.search(r'\s', token):
+        raise ValueError('invalid Kubernetes bearer token')
+    return token
+
+
+class _ProjectedBearer(httpx.Auth):
+    def __init__(self, root):
+        self.root = root
+        self._read()  # Reject invalid credentials before starting the worker.
+
+    def _read(self):
+        # Kubelet may unlink the previous generation between resolution and open.
+        # Only retry the local read. Never replay a Kubernetes API request.
+        for _ in range(2):
+            try:
+                token = self.root / 'token'
+                path = token.resolve(strict=True)
+                if (token.readlink() != Path('..data/token') or path.name != 'token'
+                        or path.parent.parent != self.root or not path.parent.name.startswith('..')):
+                    break
+                with path.open('r', encoding='ascii') as stream:
+                    meta = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid not in (0, os.getuid())
+                            or meta.st_gid != os.getgid() or stat.S_IMODE(meta.st_mode) not in (0o440, 0o640)):
+                        break
+                    return _validate_token(stream.read().strip())
+            except FileNotFoundError:
+                continue
+            except (OSError, RuntimeError, ValueError):
+                break
+        raise KubernetesUnavailable('kubernetes-projected-token-unavailable')
+
+    def auth_flow(self, request):
+        request.headers['Authorization'] = 'Bearer ' + self._read()
+        yield request
+
+
 class LocalKubernetes:
     def __init__(self, endpoint: str, target: Target, *, token_file: Path, ca_file: Path,
                  transport=None, clock=lambda: datetime.now(timezone.utc)):
         endpoint = configured_server(endpoint)
-        metadata = token_file.lstat()
-        if (not token_file.is_file() or token_file.is_symlink() or metadata.st_mode & 0o077
-            or metadata.st_uid != os.getuid()):
-            raise ValueError('Kubernetes token must be an owned private regular file')
-        token = token_file.read_text().strip()
-        if len(token) < 32 or re.search(r'\s', token):
-            raise ValueError('invalid Kubernetes bearer token')
+        auth = None
+        headers = {}
+        if (token_file.parent in PROJECTED_ROOTS and token_file.name == 'token'
+                and token_file.is_symlink() and ca_file == token_file.with_name('ca.crt')
+                and os.environ.get('SENTINELOPS_KUBERNETES_REMOTE_SERVER') == endpoint):
+            auth = _ProjectedBearer(token_file.parent)
+        else:
+            metadata = token_file.lstat()
+            if (not token_file.is_file() or token_file.is_symlink() or metadata.st_mode & 0o077
+                or metadata.st_uid != os.getuid()):
+                raise ValueError('Kubernetes token must be an owned private regular file')
+            headers['Authorization'] = 'Bearer ' + _validate_token(token_file.read_text().strip())
         tls = ssl.create_default_context(cafile=str(ca_file))
         self.target, self.clock = target, clock
         self.client = httpx.AsyncClient(base_url=endpoint, verify=tls, transport=transport,
-            headers={'Authorization': 'Bearer ' + token}, timeout=5, follow_redirects=False, trust_env=False)
+            headers=headers, auth=auth, timeout=5, follow_redirects=False, trust_env=False)
 
     async def close(self):
         await self.client.aclose()

@@ -1,7 +1,7 @@
 """Render offline EKS workers and the opt-in Payment remediation controller.
 
 Operator prerequisites: control-runtime (credential-free database-url and password),
-an observer token/CA Secret, a public RDS CA bundle ConfigMap (ca-bundle.crt),
+a public RDS CA bundle ConfigMap (ca-bundle.crt),
 durable artifact PVCs, and the selected accepted health stream/Deployment UIDs.
 Model PVC/release selection is optional read-only wiring, never model approval.
 Secret contents are neither read nor hashed. Rotate their bytes with an explicit
@@ -37,6 +37,7 @@ OBSERVER = 'sentinelops-incident-observer'
 HEALTH_ROOT = '/artifacts/health'
 INCIDENT_ROOT = '/artifacts/incidents'
 CREDENTIAL_ROOT = '/credentials'
+OBSERVER_MOUNT = '/run/secrets/kubernetes.io/serviceaccount'
 COPY_CREDENTIALS = (
     'import os, shutil, sys; from pathlib import Path; os.umask(0o077); '
     '[shutil.copyfile(p, Path(sys.argv[1]) / Path(p).name) for p in sys.argv[2:]]'
@@ -48,6 +49,12 @@ STATUS_EXEC = (
     '*[os.environ[a[2:-1]] if a.startswith("$(") and a.endswith(")") else a '
     'for a in sys.argv[1:]]])'
 )
+
+
+def _service_account_volume(name):
+    return {'name': name, 'projected': {'defaultMode': 0o440, 'sources': [
+        {'serviceAccountToken': {'path': 'token', 'expirationSeconds': 3600}},
+        {'configMap': {'name': 'kube-root-ca.crt', 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}}]}}
 
 
 def _server(value):
@@ -95,7 +102,7 @@ def _validate_metrics(environment, endpoint, health_instance, incident_instance)
 def render(image: str, *, environment: str, control_database: str, database_ca_config: str,
            health_store_claim: str, incident_store_claim: str, health_stream: str,
            kubernetes_server: str, cluster_uid: str, namespace_uid: str,
-           deployment_uids: dict, observer_secret: str,
+           deployment_uids: dict, observer_secret: str | None,
            prometheus: str = PROMETHEUS, jaeger: str = JAEGER,
            prometheus_secret: str | None = None, prometheus_token_key: str | None = None,
            model_claim: str | None = None, model_release_ref: str | None = None,
@@ -158,9 +165,10 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
         raise ValueError('cloud workers require an explicit non-local environment')
     for value, name in ((database_ca_config, 'database CA ConfigMap'),
                         (health_store_claim, 'health artifact claim'),
-                        (incident_store_claim, 'incident artifact claim'),
-                        (observer_secret, 'observer Secret')):
+                        (incident_store_claim, 'incident artifact claim')):
         _label(value, name)
+    if observer_secret is not None:
+        _label(observer_secret, 'observer Secret')
     if observer_secret == 'control-runtime':
         raise ValueError('observer credentials require a separate Secret from control-runtime')
     if not isinstance(control_database, str):
@@ -208,9 +216,10 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
         'SENTINELOPS_HEALTH_STREAM': health_stream}
     if model_claim:
         data.update(SENTINELOPS_MODEL_STORE='/models', SENTINELOPS_MODEL_RELEASE_REF=model_release_ref)
+    observer_prefix = OBSERVER_MOUNT + '/' if observer_secret is None else CREDENTIAL_ROOT + '/observer-'
     kube_data = {'kubernetes.json': json.dumps({'server': server, 'target': asdict(target),
-        'deployment_uids': deployment_uids, 'token_file': CREDENTIAL_ROOT + '/observer-token',
-        'ca_file': CREDENTIAL_ROOT + '/observer-ca.crt'}, sort_keys=True, separators=(',', ':'))}
+        'deployment_uids': deployment_uids, 'token_file': observer_prefix + 'token',
+        'ca_file': observer_prefix + 'ca.crt'}, sort_keys=True, separators=(',', ':'))}
     config_sha256 = hashlib.sha256(json.dumps({'runtime': data, 'kubernetes': kube_data},
         sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     hardening = {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
@@ -263,17 +272,21 @@ def render(image: str, *, environment: str, control_database: str, database_ca_c
                 'items': [{'key': prometheus_token_key, 'path': 'prometheus-token'}]}})
             init_mounts.append({'name': 'prometheus-token', 'mountPath': '/secret-prometheus', 'readOnly': True})
         if incident:
-            sources += ['/secret-observer/observer-token', '/secret-observer/observer-ca.crt']
-            volumes += [
-                {'name': 'observer-credentials', 'secret': {'secretName': observer_secret,
+            if observer_secret is None:
+                volumes.append(_service_account_volume('observer-credentials'))
+                mounts.append({'name': 'observer-credentials', 'mountPath': OBSERVER_MOUNT, 'readOnly': True})
+            else:
+                sources += ['/secret-observer/observer-token', '/secret-observer/observer-ca.crt']
+                volumes.append({'name': 'observer-credentials', 'secret': {'secretName': observer_secret,
                     'optional': False, 'defaultMode': 0o440, 'items': [
-                        {'key': 'token', 'path': 'observer-token'}, {'key': 'ca.crt', 'path': 'observer-ca.crt'}]}},
+                        {'key': 'token', 'path': 'observer-token'}, {'key': 'ca.crt', 'path': 'observer-ca.crt'}]}})
+                init_mounts.append({'name': 'observer-credentials', 'mountPath': '/secret-observer', 'readOnly': True})
+            volumes += [
                 {'name': 'kubernetes-config', 'configMap': {'name': KUBE_CONFIG, 'optional': False}},
                 {'name': 'incident-artifacts', 'persistentVolumeClaim': {'claimName': incident_store_claim}},
                 {'name': 'deployment-changes', 'persistentVolumeClaim': {
                     'claimName': deployment_change_store_claim, 'readOnly': True}},
             ]
-            init_mounts.append({'name': 'observer-credentials', 'mountPath': '/secret-observer', 'readOnly': True})
             mounts += [{'name': 'kubernetes-config', 'mountPath': '/etc/sentinelops/kubernetes', 'readOnly': True},
                        {'name': 'incident-artifacts', 'mountPath': INCIDENT_ROOT},
                        {'name': 'deployment-changes', 'mountPath': '/artifacts/deployment-changes', 'readOnly': True}]
@@ -396,8 +409,7 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
     remediation-runtime is provisioned separately by the operator: action-database-url
     (dedicated action writer), known-good-ledger-ref and approved-by. The catalog is
     part of the control-plane image. A KILL_SWITCH in the durable store disables it.
-    Projected tokens must be renewed by replacing the Pod before their 24h expiry;
-    LocalKubernetes deliberately snapshots the bearer token on construction.
+    The controller reads its dedicated projected token on each Kubernetes request.
     """
     name, config = 'remediation-controller', 'sentinelops-remediation-kubernetes'
     server = 'https://kubernetes.default.svc'
@@ -416,10 +428,7 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
         args += ['--model-store', '/models', '--model-release-ref', model_release_ref]
     volumes = [
         {'name': 'tmp', 'emptyDir': {'sizeLimit': '64Mi'}},
-        {'name': 'credentials', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '128Ki'}},
-        {'name': 'service-account', 'projected': {'defaultMode': 0o440, 'sources': [
-            {'serviceAccountToken': {'path': 'token', 'expirationSeconds': 86400}},
-            {'configMap': {'name': 'kube-root-ca.crt', 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}}]}},
+        _service_account_volume('credentials'),
         {'name': 'target', 'configMap': {'name': config}},
         {'name': 'database-ca', 'configMap': {'name': database_ca_config,
             'items': [{'key': 'ca-bundle.crt', 'path': 'ca-bundle.crt'}]}},
@@ -540,14 +549,6 @@ def _controller(image, target, metadata, labels, hardening, health_claim, incide
                 'spec': {'serviceAccountName': 'payment-rollback', 'automountServiceAccountToken': False,
                     'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001, 'runAsGroup': 10001,
                         'fsGroup': 10001, 'seccompProfile': {'type': 'RuntimeDefault'}},
-                    'initContainers': [{'name': 'private-credentials', 'image': image,
-                        'command': ['python', '-c', COPY_CREDENTIALS],
-                        'args': ['/credentials', '/service-account/token', '/service-account/ca.crt'],
-                        'securityContext': dict(hardening), 'volumeMounts': [
-                            {'name': 'credentials', 'mountPath': '/credentials'},
-                            {'name': 'service-account', 'mountPath': '/service-account', 'readOnly': True}],
-                        'resources': {'requests': {'cpu': '10m', 'memory': '32Mi'},
-                            'limits': {'cpu': '100m', 'memory': '64Mi'}}}],
                     'containers': [{'name': name, 'image': image,
                         'command': ['python', 'scripts/run_remediation_controller.py'], 'args': args,
                         'env': env, 'securityContext': dict(hardening), 'volumeMounts': mounts,

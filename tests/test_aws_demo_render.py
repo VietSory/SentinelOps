@@ -32,6 +32,8 @@ def test_namespace_and_observed_uid_composition():
     kube = next(doc for doc in docs if doc['kind'] == 'ConfigMap' and doc['metadata']['name'] == pipeline.workers.KUBE_CONFIG)
     data = json.loads(kube['data']['kubernetes.json'])
     assert data['server'] == 'https://eks.example.invalid:443'
+    assert data['token_file'] == pipeline.workers.OBSERVER_MOUNT + '/token'
+    assert data['ca_file'] == pipeline.workers.OBSERVER_MOUNT + '/ca.crt'
     assert data['deployment_uids'] == runtime['deployment_uids']
     assert data['target']['cluster_uid'] == runtime['cluster_uid']
     assert not any(doc['kind'] == 'Secret' for doc in docs)
@@ -50,6 +52,23 @@ def test_early_warning_manifest_uses_live_ui_on_the_controller_pvc():
                    model_release_ref='artifact://manifests/' + 'f' * 64 + '.json')
 
     groups = pipeline.render(images, tf, runtime)
+    consumers = {}
+    for doc in groups['40-workers.yaml']:
+        if doc['kind'] != 'Deployment':
+            continue
+        pod = doc['spec']['template']['spec']
+        assert pod['automountServiceAccountToken'] is False
+        assert 'incident-observer-credentials' not in str(pod)
+        for volume in pod['volumes']:
+            if 'projected' not in volume:
+                continue
+            assert volume['projected']['sources'][0]['serviceAccountToken']['expirationSeconds'] == 3600
+            for container in pod['containers'] + pod.get('initContainers', []):
+                for mount in container['volumeMounts']:
+                    if mount['name'] == volume['name']:
+                        assert mount['readOnly'] and 'subPath' not in mount
+                        consumers[container['name']] = pod['serviceAccountName']
+    assert consumers == {'incident-worker': 'incident-worker', 'remediation-controller': 'payment-rollback'}
     config, service = groups['30-api.yaml']
     assert config['kind'] == 'ConfigMap'
     assert config['data']['SENTINELOPS_OIDC_LOGIN_DOMAIN'] == tf['operator_login_domain']
