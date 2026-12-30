@@ -96,13 +96,17 @@ Không chạy các bước dưới đây trong tác vụ render này.
 5. Ghi nhận UID thật sau bước 3. Render lại vào thư mục mới nếu UID thay đổi.
    Worker file chứa health, incident và remediation-controller: ở lần bootstrap đầu, operator tách
    resources health worker cùng shared ConfigMaps/RBAC từ `40-workers.yaml`,
-   provision observer credentials, chạy health trước, lấy accepted stream, rồi
+   chạy health trước, lấy accepted stream, rồi
    render lại bằng stream/UID thật và apply đủ `40-workers.yaml`. Controller
    có RBAC patch đúng Payment Deployment nhưng policy vẫn tắt; không cấp ledger
    giả hay tự coi kết quả render là quyền hành động. Khi đã có
    accepted stream, apply nguyên file sau dependencies. Không dùng stream giả.
-   Observer Secret cần token/CA của **incident-worker** SA đúng RBAC; token hết
-   hạn cần rotate/restart. Không render nội dung Secret trong pipeline này.
+   Trên EKS, kubelet cấp token riêng cho `incident-worker` và `payment-rollback`
+   qua projected volume chỉ đọc, thời hạn yêu cầu 1 giờ. Client đọc lại token cho
+   mỗi yêu cầu, kể cả khi mở luồng log. Không cần tạo Secret quan sát thủ công.
+   Khi nâng cấp, dùng image control-plane có client mới cùng manifest mới.
+   Kiểm tra cả hai pod tiếp tục đọc được API sau khi kubelet đổi token.
+   Thời hạn tài khoản PostgreSQL và phiên đăng nhập AWS vẫn độc lập.
 
 ## Giới hạn cần kiểm chứng sau deployment
 

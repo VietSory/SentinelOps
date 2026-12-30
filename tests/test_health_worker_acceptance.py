@@ -29,6 +29,7 @@ def test_destructive_live_acceptance_requires_exact_project_service_and_loopback
 @pytest.mark.parametrize("error,retry,stall_close", [(PermissionError("immutable store denied"), False, False),
     (ConnectionRefusedError("local database unavailable"), True, False),
     (asyncpg.AdminShutdownError("server stopping"), True, False),
+    (asyncpg.InternalClientError("protocol is in the failed state"), True, False),
     (PermissionError("immutable store denied"), False, True),
     (None, False, True)])
 def test_worker_retries_database_transport_but_fails_on_artifact_io(monkeypatch, tmp_path, capsys, error, retry, stall_close):

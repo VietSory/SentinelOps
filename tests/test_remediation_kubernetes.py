@@ -55,6 +55,81 @@ def client(tmp_path, handler):
                            transport=httpx.MockTransport(handler))
 
 
+def test_kubelet_rotates_bearer_for_requests_and_log_streams(tmp_path, monkeypatch):
+    from sentinelops.remediation import kubernetes
+    root = tmp_path / 'projection'
+    root.mkdir()
+    token, ca = root / 'token', root / 'ca.crt'
+    token.symlink_to('..data/token')
+    ca.symlink_to('..data/ca.crt')
+    server = 'https://kubernetes.default.svc'
+    monkeypatch.setenv('SENTINELOPS_KUBERNETES_REMOTE_SERVER', server)
+
+    def rotate(number, value):
+        generation = root / f'..2026_12_30_00_00_00.{number}'
+        generation.mkdir()
+        (generation / 'ca.crt').write_bytes(Path(certifi.where()).read_bytes())
+        current = generation / 'token'
+        current.write_text(value)
+        current.chmod(0o440)
+        (root / '..new').symlink_to(generation.name)
+        (root / '..new').replace(root / '..data')
+        return current
+
+    seen = []
+    def handler(request):
+        seen.append(request.headers['Authorization'])
+        return httpx.Response(200, json={})
+
+    async def run():
+        rotate(1, 'a' * 64).chmod(0o640)
+        # Symlinks outside the designated mount remain invalid.
+        with pytest.raises(ValueError, match='owned private regular file'):
+            LocalKubernetes(server, TARGET, token_file=token, ca_file=ca)
+        monkeypatch.setattr(kubernetes, 'PROJECTED_ROOTS', (root,))
+        kube = LocalKubernetes(server, TARGET, token_file=token, ca_file=ca,
+                               transport=httpx.MockTransport(handler))
+        try:
+            await kube._request('GET', kube.path)
+            rotate(2, 'b' * 64)
+            async with kube.client.stream('GET', '/logs') as response:
+                assert response.status_code == 200
+            rotate(3, 'invalid')
+            with pytest.raises(KubernetesUnavailable):
+                await kube._request('GET', kube.path)
+            current = rotate(4, 'c' * 64)
+            current.chmod(0o444)
+            with pytest.raises(KubernetesUnavailable):
+                await kube._request('GET', kube.path)
+            current.chmod(0o440)
+            await kube._request('GET', kube.path)
+            assert seen == ['Bearer ' + ch * 64 for ch in 'abc']
+
+            # A concurrent kubelet switch can remove the resolved generation.
+            original_open = Path.open
+            def replace_before_open(path, *args, **kwargs):
+                if path == current:
+                    rotate(5, 'd' * 64)
+                    raise FileNotFoundError
+                return original_open(path, *args, **kwargs)
+            monkeypatch.setattr(Path, 'open', replace_before_open)
+            await kube._request('GET', kube.path)
+            assert seen == ['Bearer ' + ch * 64 for ch in 'abcd']
+
+            outside = tmp_path / '..outside'
+            outside.mkdir()
+            (outside / 'token').write_text('e' * 64)
+            (outside / 'token').chmod(0o440)
+            (root / '..new').symlink_to(outside)
+            (root / '..new').replace(root / '..data')
+            with pytest.raises(KubernetesUnavailable):
+                await kube._request('GET', kube.path)
+            assert len(seen) == 4
+        finally:
+            await kube.close()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('status',[{'allowed':True},{},{'allowed':False,'evaluationError':'unverified'}])
 def test_quarantine_observer_rejects_mutation_or_unverified_authorization(tmp_path,status):
     def handler(request):

@@ -191,8 +191,9 @@ def test_asyncpg_detached_proxy_keeps_database_disconnect_retryable(tmp_path, du
         asyncio.run(worker.tick())
 
 
+@pytest.mark.parametrize("error", [asyncpg.AdminShutdownError, asyncpg.InternalClientError])
 @pytest.mark.parametrize("during", ["lock", "capture", "unlock"])
-def test_database_shutdown_retires_session_without_discarding_committed_result(tmp_path, during):
+def test_database_failure_retires_session_without_discarding_committed_result(tmp_path, during, error):
     class Connection:
         closed = False
         def is_closed(self): return self.closed
@@ -200,7 +201,7 @@ def test_database_shutdown_retires_session_without_discarding_committed_result(t
         async def fetchval(self, query, *args):
             step = "unlock" if "pg_advisory_unlock" in query else "lock"
             if during == step:
-                raise asyncpg.AdminShutdownError("server stopping")
+                raise error("session failed")
             return True
 
     conn = Connection()
@@ -215,11 +216,11 @@ def test_database_shutdown_retires_session_without_discarding_committed_result(t
     worker = HealthWorker(Pool(), ArtifactStore(tmp_path), POLICY, endpoint="http://localhost:9090",
                           environment="fixture-shutdown", configuration_hash="a" * 64)
     worker._locked_tick = AsyncMock(return_value={"status": "COMMITTED"},
-                                    side_effect=asyncpg.AdminShutdownError() if during == "capture" else None)
+                                    side_effect=error() if during == "capture" else None)
     if during == "unlock":
         assert asyncio.run(worker.tick())["status"] == "COMMITTED"
     else:
-        with pytest.raises(asyncpg.AdminShutdownError):
+        with pytest.raises(error):
             asyncio.run(worker.tick())
     assert conn.closed
 

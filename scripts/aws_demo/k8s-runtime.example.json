@@ -13,7 +13,6 @@
   "remediation_store_claim": "remediation-artifacts",
   "deployment_change_store_claim": "deployment-change-artifacts",
   "known_good_store_claim": "review-artifacts",
-  "observer_secret": "incident-observer-credentials",
   "api_control_secret": "control-runtime",
   "api_action_read_secret": "control-action-reader",
   "oidc": {

@@ -20,7 +20,9 @@ from sentinelops.telemetry.store import ArtifactStore
 from sentinelops.workers.source_policy import SourcePolicy, local_endpoint
 
 DATABASE_TIMEOUT_SECONDS = 10
-DATABASE_SHUTDOWN_ERRORS = (asyncpg.AdminShutdownError, asyncpg.CrashShutdownError, asyncpg.CannotConnectNowError)
+# A disconnect can leave asyncpg's protocol failed before is_closed() changes.
+DATABASE_SESSION_ERRORS = (asyncpg.AdminShutdownError, asyncpg.CrashShutdownError,
+                           asyncpg.CannotConnectNowError, asyncpg.InternalClientError)
 
 
 def _connection_closed(conn) -> bool:
@@ -116,7 +118,7 @@ class HealthWorker:
                 if _connection_closed(conn):
                     raise ConnectionError("health database connection closed during tick") from None
                 raise
-            except DATABASE_SHUTDOWN_ERRORS:
+            except DATABASE_SESSION_ERRORS:
                 if not _connection_closed(conn):
                     conn.terminate()
                 raise
@@ -124,7 +126,7 @@ class HealthWorker:
                 if locked and not _connection_closed(conn):
                     try:
                         await conn.fetchval("SELECT pg_advisory_unlock($1)", self.lock_id)
-                    except DATABASE_SHUTDOWN_ERRORS:
+                    except DATABASE_SESSION_ERRORS:
                         # The server releases the session's lock. Preserve any
                         # bucket that committed before the unlock was interrupted.
                         if not _connection_closed(conn):

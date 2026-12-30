@@ -152,22 +152,20 @@ def test_controller_private_sa_token_and_exact_payment_rbac(enabled):
     assert pod['serviceAccountName'] == 'payment-rollback'
     assert pod['automountServiceAccountToken'] is False
     main, = pod['containers']
-    init, = pod['initContainers']
-    assert main['image'] == init['image'] == IMAGE
+    assert 'initContainers' not in pod
+    assert main['image'] == IMAGE
     assert main['command'] == ['python', 'scripts/run_remediation_controller.py']
     assert ('--policy-enabled' in main['args']) is enabled
     assert {'name': 'SENTINELOPS_KUBERNETES_REMOTE_SERVER',
             'value': 'https://kubernetes.default.svc'} in main['env']
     volumes = {v['name']: v for v in pod['volumes']}
-    assert volumes['service-account']['projected']['sources'] == [
-        {'serviceAccountToken': {'path': 'token', 'expirationSeconds': 86400}},
+    assert volumes['credentials']['projected']['sources'] == [
+        {'serviceAccountToken': {'path': 'token', 'expirationSeconds': 3600}},
         {'configMap': {'name': 'kube-root-ca.crt', 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}}]
-    assert init['command'] == ['python', '-c', worker.COPY_CREDENTIALS]
-    assert init['args'] == ['/credentials', '/service-account/token', '/service-account/ca.crt']
-    assert all(m['name'] != 'service-account' for m in main['volumeMounts'])
-    assert next(m for m in main['volumeMounts'] if m['name'] == 'credentials')['readOnly']
+    assert volumes['credentials']['projected']['defaultMode'] == 0o440
+    assert next(m for m in main['volumeMounts'] if m['name'] == 'credentials') == {
+        'name': 'credentials', 'mountPath': '/credentials', 'readOnly': True}
     assert pod['securityContext']['runAsUser'] == 10001
-    assert volumes['credentials']['emptyDir']['medium'] == 'Memory'
     for name in ('health-artifacts', 'incident-artifacts', 'review-artifacts'):
         assert volumes[name]['persistentVolumeClaim']['readOnly'] is True
     for role in (d for d in documents if d['kind'] in ('Role', 'ClusterRole')):
@@ -180,36 +178,6 @@ def test_controller_private_sa_token_and_exact_payment_rbac(enabled):
                 and d['metadata']['name'] != worker.OBSERVER]
     assert all(d['subjects'] == [{'kind': 'ServiceAccount', 'name': 'payment-rollback',
                                  'namespace': worker.NAMESPACE}] for d in bindings)
-
-
-def test_controller_projected_token_copy_passes_actual_adapter_validation(tmp_path, monkeypatch):
-    from sentinelops.remediation.kubernetes import LocalKubernetes
-    import ssl
-    source, private = tmp_path / 'projected', tmp_path / 'private'
-    source.mkdir(); private.mkdir()
-    token = source / '..token'; token.write_text('x' * 64)
-    (source / 'token').symlink_to(token)
-    ca = source / '..ca'; ca.write_text('test CA')
-    (source / 'ca.crt').symlink_to(ca)
-    pod = controller(worker.render(IMAGE, **PARAMETERS))['spec']['template']['spec']
-    init, = pod['initContainers']
-    subprocess.run([sys.executable, '-c', init['command'][2], str(private),
-                    str(source / 'token'), str(source / 'ca.crt')], check=True)
-    copied = private / 'token'
-    assert not copied.is_symlink() and copied.stat().st_uid == os.getuid()
-    assert stat.S_IMODE(copied.stat().st_mode) == 0o600
-    monkeypatch.setenv('SENTINELOPS_KUBERNETES_REMOTE_SERVER', 'https://kubernetes.default.svc')
-    real_context = ssl.create_default_context()
-    monkeypatch.setattr(ssl, 'create_default_context', lambda **kwargs: real_context)
-    async def verify():
-        with pytest.raises(ValueError, match='owned private regular file'):
-            LocalKubernetes('https://kubernetes.default.svc', TARGET,
-                token_file=source / 'token', ca_file=source / 'ca.crt')
-        adapter = LocalKubernetes('https://kubernetes.default.svc', TARGET,
-            token_file=copied, ca_file=private / 'ca.crt', transport=httpx.MockTransport(lambda r: httpx.Response(200)))
-        assert adapter.client.headers['Authorization'] == 'Bearer ' + 'x' * 64
-        await adapter.close()
-    asyncio.run(verify())
 
 
 def test_controller_args_parse_in_controller_cli_and_preserve_model_wiring():
