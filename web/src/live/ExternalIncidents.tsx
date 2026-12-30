@@ -195,10 +195,13 @@ export function createExternalIncidentsRequester({
         cache: 'no-store',
         redirect: 'error',
       });
-      if (response.status === 401) onUnauthorized?.(401);
+      if (response.status === 401 && token === getToken()) onUnauthorized?.(401);
       if (response.status === 403) {
         const body = await response.clone().json().catch(() => null);
-        if (body?.code === 'insufficient_scope' || body?.detail === 'insufficient_scope') onUnauthorized?.(403);
+        const code = body?.code ?? body?.detail;
+        if (token === getToken() && (code === 'insufficient_scope' || code === 'operator_required')) {
+          onUnauthorized?.(403);
+        }
       }
       return response;
     } finally {

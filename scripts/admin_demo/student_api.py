@@ -824,7 +824,6 @@ PORTAL_HTML = """<!doctype html>
         if (results[1].status === "rejected") {
           const msg = friendlyFetchError(results[1].reason, "Không tải được học phần.");
           if (pending) {
-            pending.message = "Chưa tải lại được học phần " + pending.code + " (" + msg + "). Vui lòng bấm Thử lại.";
             setPanelError("courses", pending.message);
             showBanner("warning", pending.message, true);
             return;
@@ -833,13 +832,16 @@ PORTAL_HTML = """<!doctype html>
         } else if (pending) {
           const matched = matchesPending(pending);
           state.pending = null;
-          showBanner(
-            matched ? "success" : "warning",
-            matched
-              ? pending.doneVerb + " học phần " + pending.code + "."
-              : "Đã tải lại trạng thái mới nhất: chưa ghi nhận " + pending.verb + " học phần " + pending.code + ".",
-            false
-          );
+          const result = matched
+            ? pending.doneVerb + " học phần " + pending.code + "."
+            : "Chưa ghi nhận " + pending.verb + " học phần " + pending.code + ".";
+          const gradesError = loadErrors.get("grades");
+          if (gradesError) {
+            showBanner("warning", result + " " + gradesError, true);
+          } else {
+            showBanner(matched ? "success" : "warning", result, false);
+          }
+          return;
         }
 
         if (loadErrors.size) {

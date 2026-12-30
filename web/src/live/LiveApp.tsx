@@ -441,6 +441,7 @@ export default function LiveApp() {
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
     onUnauthorized:status=>{
+      if (!accessTokenRef.current) return;
       disconnect();
       setOpsAuthError(status===403?'forbidden':'expired');
     },

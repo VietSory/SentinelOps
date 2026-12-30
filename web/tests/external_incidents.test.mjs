@@ -288,6 +288,21 @@ test('createExternalIncidentsRequester passes 401 vs 403 insufficient_scope stat
   await requester('/v1/operations/external-incidents');
   assert.deepEqual(statuses, [401, 403, 403]);
 
+  // An older response must not revoke the next session or overwrite a 403.
+  for (const status of [401, 403]) {
+    let token = 'earlier-session';
+    const stale = createExternalIncidentsRequester({
+      origin,
+      getToken: () => token,
+      onUnauthorized: () => assert.fail('stale response changed current session'),
+      fetcher: async () => {
+        token = 'new-session';
+        return new Response(JSON.stringify({ code: 'insufficient_scope' }), { status });
+      },
+    });
+    await stale('/v1/operations/external-incidents');
+  }
+
   const missingStatuses = [];
   const noToken = createExternalIncidentsRequester({
     origin,
