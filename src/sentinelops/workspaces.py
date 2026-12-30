@@ -20,6 +20,55 @@ from sentinelops.api_http import ApiError
 from sentinelops.api_settings import Settings
 from sentinelops.workspace_directory import WorkspaceConflict, WorkspaceDirectory
 
+EDUCATION_PROXY_PREFIX = "/v1/workspaces/education"
+_UNSAFE_PROXY_RAW = re.compile(rb"(?:%2e|%2f|%5c|\\|[\x00-\x1f\x7f\s])", re.IGNORECASE)
+
+
+def is_education_proxy_path(path: str, raw_path: bytes | None = None) -> bool:
+    if path == EDUCATION_PROXY_PREFIX or path.startswith(EDUCATION_PROXY_PREFIX + "/"):
+        return True
+    if raw_path:
+        raw_text = raw_path.decode("latin-1")
+        prefix_bytes = EDUCATION_PROXY_PREFIX.encode("ascii")
+        if raw_path == prefix_bytes or raw_text.startswith(EDUCATION_PROXY_PREFIX + "/"):
+            return True
+        if raw_text.startswith(EDUCATION_PROXY_PREFIX + "%"):
+            return True
+    return False
+
+
+def strip_education_proxy_prefix(method: str, path: str, raw_path: bytes | None = None) -> tuple[str, bytes] | None:
+    """Validate and strip /v1/workspaces/education from ASGI path and raw_path.
+
+    Returns (stripped_path, stripped_raw_path) when allowed, else None.
+    """
+    prefix_slash = EDUCATION_PROXY_PREFIX + "/"
+    if not path.startswith(prefix_slash):
+        return None
+    if re.search(r"[\x00-\x1f\x7f\s\\]|%2e|%2f|%5c", path, re.IGNORECASE):
+        return None
+    suffix = path[len(EDUCATION_PROXY_PREFIX):]
+    if "//" in suffix or "/./" in suffix or suffix.endswith("/.") or ".." in suffix.split("/"):
+        return None
+
+    allowed = (
+        (suffix == "/ui/auth-config" and method.upper() == "GET")
+        or suffix.startswith("/v1/admin/")
+        or suffix.startswith("/v1/operations/")
+    )
+    if not allowed:
+        return None
+
+    if raw_path is None:
+        return suffix, suffix.encode("latin-1")
+    prefix_bytes = prefix_slash.encode("ascii")
+    if not raw_path.startswith(prefix_bytes) or _UNSAFE_PROXY_RAW.search(raw_path):
+        return None
+    raw_suffix = raw_path[len(EDUCATION_PROXY_PREFIX.encode("ascii")):]
+    if b"//" in raw_suffix or b"/./" in raw_suffix or raw_suffix.endswith(b"/.") or b".." in raw_suffix.split(b"/"):
+        return None
+    return suffix, raw_suffix
+
 
 @dataclass(frozen=True)
 class Workspace:
@@ -164,6 +213,8 @@ class WorkspaceServer:
         self.apps = {port: create_app(settings, workspace=workspace)
                      for port, (workspace, settings) in bindings.items()}
         self.kinds = {port: workspace.kind for port, (workspace, _) in bindings.items()}
+        self.education_port = next((port for port, (workspace, _) in bindings.items()
+                                    if workspace.kind == "education"), None)
 
         @asynccontextmanager
         async def lifespan(_):
@@ -183,7 +234,18 @@ class WorkspaceServer:
         hosts = [v for k, v in scope["headers"] if k == b"host"]
         if port not in self.apps or hosts != [f"127.0.0.1:{port}".encode()]:
             return await JSONResponse({"code": "wrong_origin"}, 421)(scope, receive, send)
-        if self.kinds[port] != "ecommerce" and not scope["path"].startswith(
+        path = scope.get("path", "")
+        raw_path = scope.get("raw_path")
+        if is_education_proxy_path(path, raw_path):
+            if self.kinds[port] != "ecommerce" or self.education_port is None:
+                return await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
+            stripped = strip_education_proxy_prefix(scope.get("method", ""), path, raw_path)
+            if stripped is None:
+                return await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
+            new_path, new_raw_path = stripped
+            next_scope = {**scope, "path": new_path, "raw_path": new_raw_path}
+            return await self.apps[self.education_port](next_scope, receive, send)
+        if self.kinds[port] != "ecommerce" and not path.startswith(
             ("/ui", "/health", "/v1/admin/", "/v1/operations/")
         ):
             return await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
