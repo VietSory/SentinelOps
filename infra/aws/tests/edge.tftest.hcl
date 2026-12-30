@@ -61,6 +61,9 @@ mock_provider "aws" {
   mock_resource "aws_cognito_user_pool" {
     defaults = { endpoint = "cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_FIXTURE" }
   }
+  mock_resource "aws_cognito_user_pool_client" {
+    defaults = { logout_urls = [] }
+  }
 }
 mock_provider "tls" {
   override_during = plan
