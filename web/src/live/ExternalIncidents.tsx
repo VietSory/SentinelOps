@@ -144,7 +144,7 @@ export interface ExternalIncidentsRequesterOptions {
   getToken: () => string | null;
   fetcher?: typeof globalThis.fetch;
   origin?: string;
-  onUnauthorized?: () => void;
+  onUnauthorized?: (status?: number) => void;
   timeoutMs?: number;
 }
 
@@ -165,7 +165,7 @@ export function createExternalIncidentsRequester({
     if (!token) {
       const error = new Error('Authentication required') as Error & { status?: number };
       error.status = 401;
-      onUnauthorized?.();
+      onUnauthorized?.(401);
       throw error;
     }
 
@@ -195,10 +195,10 @@ export function createExternalIncidentsRequester({
         cache: 'no-store',
         redirect: 'error',
       });
-      if (response.status === 401) onUnauthorized?.();
+      if (response.status === 401) onUnauthorized?.(401);
       if (response.status === 403) {
         const body = await response.clone().json().catch(() => null);
-        if (body?.code === 'insufficient_scope' || body?.detail === 'insufficient_scope') onUnauthorized?.();
+        if (body?.code === 'insufficient_scope' || body?.detail === 'insufficient_scope') onUnauthorized?.(403);
       }
       return response;
     } finally {

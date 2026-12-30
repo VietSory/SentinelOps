@@ -179,7 +179,6 @@ export default function LiveApp() {
   const [adminSessionActive,setAdminSessionActive]=React.useState(false);
   const [tokenHasAdmin,setTokenHasAdmin]=React.useState<boolean|null>(null);
   const [adminForbidden,setAdminForbidden]=React.useState(false);
-  const [adminRetryKey,setAdminRetryKey]=React.useState(0);
   const accessTokenRef=React.useRef<string|null>(null);
   const pendingOpsSessionRef=React.useRef<{token:string;canApprove:boolean;canUseOperations:boolean}|null>(null);
   const adminHeadingRef=React.useRef<HTMLHeadingElement|null>(null);
@@ -206,6 +205,7 @@ export default function LiveApp() {
   externalOnlyRef.current=externalOnly;
   const [externalSessionActive,setExternalSessionActive]=React.useState(false);
   const [authSwitchNotice,setAuthSwitchNotice]=React.useState('');
+  const [opsAuthError,setOpsAuthError]=React.useState<'expired'|'forbidden'|null>(null);
   const hasSession=Boolean(state.session||adminSessionActive||externalSessionActive||commerceAuthState==='verified');
   const routeRef=React.useRef<AppRoute>(route);
   const modeRef=React.useRef<string>(mode);
@@ -265,6 +265,7 @@ export default function LiveApp() {
     setTokenHasAdmin(null);
     setAdminForbidden(false);
     setAuthSwitchNotice('');
+    setOpsAuthError(null);
     client.current=null; login.current?.clear();engine.current?.disconnect();
     setLoadedRows([]);setFeedReady(false);setFeedUpdatedAt(null);setPagesLoading(false);setPagesError('');setRemainingCursor(null);
     setContexts({});setEpisodes(null);
@@ -272,6 +273,14 @@ export default function LiveApp() {
     actionFeedRef.current={};setProposalActions([]);
     exportAbortRef.current?.abort();exportAbortRef.current=null;
   },[]);
+  const switchAccount=React.useCallback((returnPath?:string)=>{
+    const target=returnPath??(routeRef.current==='admin'?ADMIN_PATH:OPERATIONS_PATH);
+    const logoutUrl=modeRef.current==='oidc'&&typeof login.current?.logoutUrl==='function'
+      ? login.current.logoutUrl(target)
+      : null;
+    disconnect();
+    if(logoutUrl)window.location.assign(logoutUrl);
+  },[disconnect]);
   const startDeferredOpsSession=React.useCallback(()=>{
     const pending=pendingOpsSessionRef.current;
     if(!pending||!engine.current)return;
@@ -432,11 +441,9 @@ export default function LiveApp() {
   }),[disconnect,isEn]);
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
-    onUnauthorized:()=>{
+    onUnauthorized:status=>{
       disconnect();
-      setError(document.documentElement.lang==='en'
-        ? 'Operations session expired or invalid. Sign in again.'
-        : 'Phiên Operations đã hết hạn hoặc không hợp lệ. Hãy đăng nhập lại.');
+      setOpsAuthError(status===403?'forbidden':'expired');
     },
   }),[disconnect]);
   React.useEffect(()=>{
@@ -945,6 +952,7 @@ export default function LiveApp() {
     try{
       setLocale(locale);
       setAuthSwitchNotice('');
+      setOpsAuthError(null);
       savePendingReturnPath(returnPath);
       window.location.assign(await login.current.begin(incidentId));
     }catch(e:any){
@@ -991,7 +999,7 @@ export default function LiveApp() {
       :isEcommerceWorkspace&&!commerceFeedEnabled
         ?tr('Nhập token Operations để xác thực workspace E-commerce này.','Enter an Operations token to verify this E-commerce workspace.')
         :tr('Đăng nhập để xem dashboard, trace waterfall và service map bằng dữ liệu thật.','Sign in for live dashboards, trace waterfalls and the service map.');
-  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{workspace&&<div className="flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="gate-workspace-info"><Badge tone="orange">{workspaceKindLabel(workspace.kind,isEn)}</Badge><span className="font-semibold text-slate-900">{workspace.name}</span><span className="font-mono text-slate-500 break-all">{formatWorkspaceOrigin(workspace)}</span></div>}{authSwitchNotice?<Notice>{authSwitchNotice}</Notice>:<p className="text-sm text-slate-500">{gateDescription}</p>}{mode==='oidc'&&<Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="min-w-0 flex-1 rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:showDemoLink&&<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
+  const gate=<Card className="p-6 sm:p-10 max-w-2xl mx-auto mt-8 space-y-5"><h2 className="text-xl font-semibold">{isAdmin?tr('Đăng nhập khu vực Admin','Sign in to Admin'):tr('Kết nối workspace vận hành','Connect to your operator workspace')}</h2>{workspace&&<div className="flex flex-wrap items-center gap-2 text-xs text-slate-600" data-testid="gate-workspace-info"><Badge tone="orange">{workspaceKindLabel(workspace.kind,isEn)}</Badge><span className="font-semibold text-slate-900">{workspace.name}</span><span className="font-mono text-slate-500 break-all">{formatWorkspaceOrigin(workspace)}</span></div>}{authSwitchNotice?<Notice>{authSwitchNotice}</Notice>:<p className="text-sm text-slate-500">{gateDescription}</p>}{mode==='oidc'&&<div className="flex flex-wrap gap-3"><Button onClick={()=>void beginOidc(isAdmin?ADMIN_PATH:OPERATIONS_PATH,isAdmin?null:requestedIncidentId)}><LogIn className="h-4 w-4" aria-hidden="true"/>{tr('Đăng nhập Cognito','Sign in with Cognito')}</Button>{!isAdmin&&opsAuthError==='forbidden'&&<Button variant="secondary" onClick={()=>switchAccount(OPERATIONS_PATH)}><LogOut className="h-4 w-4" aria-hidden="true"/>{tr('Đổi tài khoản','Switch account')}</Button>}</div>}{mode==='manual'&&<div className="space-y-2"><form className="flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const input=tokenInput.current;if(!input?.value)return;const value=input.value;input.value='';await connectManual(value,isAdmin?null:requestedIncidentId);}}><input ref={tokenInput} type="password" autoComplete="off" aria-label="API access token" className="min-w-0 flex-1 rounded-lg border px-3 py-2"/><Button type="submit">{tr('Kết nối','Connect')}</Button></form>{isAdmin&&<p className="text-xs text-slate-500">{tr('Token local chỉ dùng cho Admin. Khi quay lại Operations cần đăng nhập lại bằng token Operations.','Local Admin tokens stay scoped to Admin only. Returning to Operations requires signing in again with an Operations token.')}</p>}</div>}{mode==='loading'&&<p role="status">{tr('Đang kiểm tra đăng nhập…','Checking sign-in…')}</p>}{mode==='unavailable'&&<Notice error>{tr('Đăng nhập chưa được cấu hình.','Sign-in is not configured.')}</Notice>}{isAdmin?<Button variant="secondary" size="sm" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>:showDemoLink&&<a href="/ui/demo/" className="text-sm text-orange-700 underline block">{tr('Mở giao diện mô phỏng gốc','Open the original simulation')}</a>}</Card>;
   const review=<div className="min-w-0 space-y-4"><div className="flex flex-wrap gap-3 justify-between"><h2 className="font-semibold">{tr('Duyệt proposal theo revision thật','Review the actual revision-bound proposal')}</h2><Button size="sm" variant="secondary" disabled={!commerceProposalsEnabled||state.proposalsLoading||state.decisionLoading||!detail} onClick={()=>void engine.current.loadProposals()}>{tr('Tải lại đề xuất','Reload proposals')}</Button></div>{!commerceProposalsEnabled?<Notice>{tr('Chưa kết nối nguồn đề xuất khắc phục.','Remediation proposals source is not configured.')}</Notice>:<>{state.proposalsError&&<Notice error>{state.proposalsError.message} · {tr('Tải lại để xác minh kết quả trước khi quyết định tiếp.','Reload to verify the outcome before another decision.')}</Notice>}{state.proposalsLoading&&<p>{tr('Đang tải…','Loading…')}</p>}{state.proposals?.length===0&&<Notice>{tr('Revision này không có proposal để duyệt.','No proposal for this revision.')}</Notice>}{state.proposals?.map((row:Row)=><Proposal key={row.proposal.proposal_id} row={row} state={state} engine={engine.current} now={now} isEn={isEn} memoryReview={memoryReview.current} memoryRecoveryReview={memoryRecoveryReview.current} onDecided={()=>void readProposals()}/>)}</>}</div>;
   const journal=<Card className="p-5 space-y-3"><h3 className="font-semibold">{tr('Nhật ký thực thi / Giải thích','Execution journal / Explanation')}</h3>{!commerceActionsEnabled?<Notice>{tr('Chưa kết nối nguồn nhật ký thực thi.','Execution journal source is not configured.')}</Notice>:<>{state.actionsError&&<Notice error>{state.actionsError.message}</Notice>}{state.actions?.items.map((item:Row)=><details key={item.action_id}><summary className="min-w-0 cursor-pointer text-sm break-all">{item.phase} · {item.action_id}</summary><Raw value={item}/></details>)}</>}{selectedExplanation?.aiExplanationStatus==='ready'&&<p className="min-w-0 whitespace-pre-wrap text-sm break-words [overflow-wrap:anywhere]">{selectedExplanation.aiExplanation.summary}</p>}{selectedExplanation?.aiExplanationStatus==='error'&&<Notice error>{selectedExplanation.aiExplanationError}</Notice>}</Card>;
   const lead=episodeKey&&episodes?.key===episodeKey&&onsetRecord?warningLead(episodes.values,onsetRecord.observedAt):null;
@@ -999,7 +1007,7 @@ export default function LiveApp() {
   const approvedAt=(state.proposals??[]).map((r:Row)=>r.approval?.decision==='approve'?r.approval.approved_at:null).find(Boolean)??null;
   const steps=state.detail&&lead!==null&&onsetRecord?incidentTimeline({warning:new Date(Date.parse(onsetRecord.observedAt)-lead*1000).toISOString().replace('.000Z','Z'),
     breach:onsetRecord.observedAt,incident:detailPayload?.detected_at??null,approved:approvedAt,recovered:recoveredAt}):[];
-  const notices=<div className="space-y-3 mb-5">{state.session&&(commerceObservabilityEnabled?<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>:<Notice>{tr('Chưa kết nối nguồn observability và dự báo.','Observability and forecast sources are not configured.')}</Notice>)}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{
+  const notices=<div className="space-y-3 mb-5">{state.session&&(commerceObservabilityEnabled?<RiskBanner cards={riskCards(risk,now)} isEn={isEn} loading={risk===null&&!riskError} unavailable={riskError}/>:<Notice>{tr('Chưa kết nối nguồn observability và dự báo.','Observability and forecast sources are not configured.')}</Notice>)}{state.detail&&<WarningLead lead={lead} steps={steps} service={onsetRecord?.service} isEn={isEn}/>}{opsAuthError&&<Notice error>{opsAuthError==='forbidden'?tr('Tài khoản hiện tại không có quyền truy cập Operations (403). Hãy đổi sang tài khoản được cấp quyền.','Your account does not have permission to access Operations (403). Switch to an authorized account.'):tr('Phiên Operations đã hết hạn hoặc không hợp lệ. Hãy đăng nhập lại.','Operations session expired or invalid. Sign in again.')}</Notice>}{error&&<Notice error>{error}</Notice>}{state.notice&&<Notice error>{state.notice}</Notice>}{
     state.listError ? <Notice error>{tr('Không đọc được danh sách sự cố nội bộ. Dữ liệu đã tải có thể đã cũ.','Internal incident feed unavailable. Previously loaded data may be stale.')}</Notice>
       : state.session&&!feedReady&&<p role="status">{tr('Đang tải sự cố nội bộ…','Loading internal incidents…')}</p>
   }{pagesError&&<Notice error>{pagesError}</Notice>}{
@@ -1090,7 +1098,6 @@ export default function LiveApp() {
               onSwitchWorkspace={switchWorkspace}
               onWorkspaceUpdated={handleWorkspaceUpdated}
               onReloadWorkspace={reloadWorkspace}
-              key={adminRetryKey}
               request={adminRequest}
               onExit={exitAdmin}
             />
@@ -1145,13 +1152,12 @@ export default function LiveApp() {
                     <h1 ref={adminHeadingRef} tabIndex={-1} className="text-lg font-semibold text-red-900 focus:outline-none">{tr('Không có quyền truy cập Admin (403)','Admin access denied (403)')}</h1>
                     <Badge tone="critical">HTTP 403</Badge>
                   </div>
-                  <p className="text-sm text-red-800 break-words [overflow-wrap:anywhere]">{tr(`Phiên hiện tại thiếu quyền quản trị (${adminScope}). Phiên Operations vẫn được giữ nguyên.`,`The current session lacks the required admin permission (${adminScope}). Your Operations session remains active.`)}</p>
+                  <p className="text-sm text-red-800 break-words [overflow-wrap:anywhere]">{tr(`Phiên hiện tại không có quyền quản trị (${adminScope}). Phiên Operations vẫn được giữ nguyên. Quay lại Operations hoặc đổi tài khoản.`,`The current session does not have admin access (${adminScope}). Your Operations session remains active. Return to Operations or switch accounts.`)}</p>
                 </div>
               </div>
               <div className="flex flex-wrap gap-3">
-                <Button variant="secondary" onClick={exitAdmin}><ArrowLeft className="h-4 w-4"/>{tr('Quay lại Operations','Back to Operations')}</Button>
-                {tokenHasAdmin !== false && <Button variant="secondary" onClick={()=>{setAdminForbidden(false);setAdminRetryKey((k)=>k+1);}}>{tr('Thử lại','Retry')}</Button>}
-                <Button variant="ghost" onClick={disconnect}><LogOut className="h-4 w-4"/>{tr('Đổi tài khoản','Switch account')}</Button>
+                <Button variant="secondary" onClick={exitAdmin}><ArrowLeft className="h-4 w-4" aria-hidden="true"/>{tr('Quay lại Operations','Back to Operations')}</Button>
+                <Button variant="secondary" onClick={()=>switchAccount(ADMIN_PATH)}><LogOut className="h-4 w-4" aria-hidden="true"/>{tr('Đổi tài khoản','Switch account')}</Button>
               </div>
             </Card>
           )}
