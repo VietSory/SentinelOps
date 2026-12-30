@@ -176,3 +176,39 @@ test('education external-only OIDC uses its own client without approval scope an
   assert.equal(values.size,0);
 });
 
+test('logoutUrl builds exact Cognito logout href for /ui/ and /ui/admin/ without tokens, query or hash',async () => {
+  const f = fixture(), {callback} = await f.begin();
+  const session = await f.login.complete(callback);
+  f.login.clear();
+  assert.equal(f.values.size,0);
+  for (const [input,expectedPath] of [[undefined,'/ui/'],['/ui/','/ui/'],['/ui/admin/','/ui/admin/']]) {
+    const url = new URL(f.login.logoutUrl(input));
+    assert.equal(url.origin,config.domain);
+    assert.equal(url.pathname,'/logout');
+    assert.equal(url.hash,'');
+    assert.deepEqual([...url.searchParams.keys()].sort(),['client_id','logout_uri']);
+    assert.equal(url.searchParams.get('client_id'),config.client_id);
+    assert.equal(url.searchParams.get('logout_uri'),origin + expectedPath);
+    assert.equal(url.href.includes(session.accessToken),false);
+    assert.equal(url.href.includes('NEVER-PERSIST-REFRESH'),false);
+  }
+  const eduConfig = {
+    mode:'oidc', issuer:config.issuer, client_id:'education-client', domain:config.domain,
+    jwks_url:config.jwks_url, callback_path:'/ui/callback',
+    scopes:['openid',config.read_scope,'sentinelops/admin.write'],
+    read_scope:config.read_scope, admin_scope:'sentinelops/admin.write',
+    external_only:true, external_incidents_enabled:true,
+    workspace:{id:'education',kind:'education',name:'Education Prod',port:443,origin:'https://edu.cloudfront.example',revision:1},
+  };
+  const eduLogin = new CognitoLogin(eduConfig,{storage:f.storage,crypto:webcrypto,fetcher:() => {throw new Error('unexpected fetch');},
+    origin:eduConfig.workspace.origin,now:() => now});
+  const eduUrl = new URL(eduLogin.logoutUrl('/ui/admin/'));
+  assert.equal(eduUrl.searchParams.get('client_id'),'education-client');
+  assert.equal(eduUrl.searchParams.get('logout_uri'),eduConfig.workspace.origin + '/ui/admin/');
+  for (const bad of ['/ui','/ui/admin','/','',null,123,{},'/ui/callback','/ui/?next=/',
+    '/ui/?token=secret','/ui/#fragment','/ui/admin/?x=1','/ui/admin/#x','/ui/../admin/',
+    '//evil.example/ui/','https://evil.example/ui/',' /ui/','/ui/ ','/ui//']) {
+    assert.throws(() => f.login.logoutUrl(bad),/sign-out redirect path/);
+  }
+});
+

@@ -188,6 +188,14 @@ export class CognitoLogin {
   }
   suspend() { clearTimeout(this.#expiry); this.#expiry = null; }
   clear() { this.suspend(); this.#storage.removeItem(pkceKey); }
+  logoutUrl(path = '/ui/') {
+    if (path !== '/ui/' && path !== '/ui/admin/') {
+      throw new Error('The sign-out redirect path is invalid.');
+    }
+    const url = new URL(this.#config.domain + '/logout');
+    url.search = new URLSearchParams({client_id:this.#config.client_id,logout_uri:this.#origin + path});
+    return url.href;
+  }
 }
 
 export class IncidentClient {
