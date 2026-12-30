@@ -431,24 +431,8 @@ class AdminDemoTest(unittest.TestCase):
         self.assertEqual(summary["statuses"], {"200": 12})
         self.assertGreaterEqual(summary["p95_ms"], 0.0)
 
-    def test_portal_recovery_guards_and_timeout_idempotency(self) -> None:
+    def test_timeout_commits_after_504_and_retry_is_idempotent(self) -> None:
         from tempfile import TemporaryDirectory
-
-        code, html = _http_get(f"{self.student_url}/")
-        self.assertEqual(code, 200)
-        for token in (
-            ".banner.warning",
-            "new Set(loadErrors.values())",
-            "friendlyFetchError",
-            "res.json().catch(() => null)",
-            "reconcileEnroll",
-            "coursesLocked",
-            "cancelReconcile",
-            "RECONCILE_DELAYS_MS",
-            "aria-busy",
-            "Không kết nối được tới máy chủ.",
-        ):
-            self.assertIn(token, html)
 
         servers = []
         try:

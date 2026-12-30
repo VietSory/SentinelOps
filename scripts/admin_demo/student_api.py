@@ -546,26 +546,20 @@ PORTAL_HTML = """<!doctype html>
       grades: [],
       courses: [],
       maxCredits: 18,
-      mutating: false,
+      busy: false,
       coursesLocked: false,
-      pendingEnroll: null,
-      activeButtonCode: null,
+      pending: null,
       bannerType: "",
-      bannerMessage: "",
     };
     const loadErrors = new Map();
     const RECONCILE_DELAYS_MS = [400, 700, 1000, 1500, 2000];
-    let gradesSeq = 0;
-    let coursesSeq = 0;
-    let reconcileToken = 0;
-    let reconcileTimer = null;
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const banner = document.getElementById("status-banner");
     const statusText = document.getElementById("status-text");
     const retryBtn = document.getElementById("retry-btn");
 
     function showBanner(type, message, showRetry) {
       state.bannerType = type;
-      state.bannerMessage = message;
       banner.setAttribute("role", type === "error" || type === "warning" ? "alert" : "status");
       banner.className = "banner show " + type;
       statusText.textContent = message;
@@ -573,31 +567,16 @@ PORTAL_HTML = """<!doctype html>
     }
     function clearBanner() {
       state.bannerType = "";
-      state.bannerMessage = "";
       banner.setAttribute("role", "status");
       banner.className = "banner";
       statusText.textContent = "";
     }
 
-    function cancelReconcile() {
-      reconcileToken += 1;
-      if (reconcileTimer !== null) {
-        clearTimeout(reconcileTimer);
-        reconcileTimer = null;
-      }
-    }
-
-    function waitMs(ms, token) {
-      return new Promise(resolve => {
-        reconcileTimer = setTimeout(() => {
-          reconcileTimer = null;
-          resolve(token === reconcileToken);
-        }, ms);
-      });
-    }
-
     function friendlyFetchError(err, fallback) {
       const msg = err && typeof err.message === "string" ? err.message : "";
+      if (err && err.name === "AbortError") {
+        return "Hết thời gian chờ phản hồi từ máy chủ.";
+      }
       if ((err && err.name === "TypeError") || /failed to fetch|networkerror|load failed/i.test(msg)) {
         return "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.";
       }
@@ -607,10 +586,22 @@ PORTAL_HTML = """<!doctype html>
       return msg || fallback;
     }
 
-    function setCourseButtonsDisabled(disabled) {
+    async function fetchJson(url, options = {}, timeoutMs = 5000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        const data = await res.json().catch(() => null);
+        return { res, data };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function setCourseButtonsDisabled(disabled, busyCode = null) {
       document.querySelectorAll("#courses-tbody button[data-code]").forEach(btn => {
         btn.disabled = disabled;
-        if (disabled && state.activeButtonCode === btn.dataset.code) {
+        if (disabled && busyCode === btn.dataset.code) {
           btn.setAttribute("aria-busy", "true");
         } else {
           btn.removeAttribute("aria-busy");
@@ -631,8 +622,8 @@ PORTAL_HTML = """<!doctype html>
 
     function setTab(name) {
       const isGrades = name === "grades";
-      if (!isGrades && state.pendingEnroll) {
-        showBanner("warning", state.pendingEnroll.message || "", true);
+      if (!isGrades && state.pending) {
+        showBanner("warning", state.pending.message, true);
       } else if (loadErrors.has(name)) {
         showBanner("error", loadErrors.get(name), true);
       } else if (state.bannerType === "error" || state.bannerType === "warning") {
@@ -665,7 +656,7 @@ PORTAL_HTML = """<!doctype html>
 
     function renderCourses() {
       const tbody = document.getElementById("courses-tbody");
-      const locked = state.mutating || state.coursesLocked;
+      const locked = state.busy || state.coursesLocked;
       tbody.innerHTML = state.courses.map(c => {
         const statusBadge = c.enrolled
           ? '<span class="badge badge-ok">Đã đăng ký</span>'
@@ -673,8 +664,6 @@ PORTAL_HTML = """<!doctype html>
         const btnClass = c.enrolled ? "btn btn-outline" : "btn btn-primary";
         const btnText = c.enrolled ? "Hủy đăng ký" : "Đăng ký";
         const action = c.enrolled ? "drop" : "enroll";
-        const disabledAttr = locked ? " disabled" : "";
-        const busyAttr = locked && state.activeButtonCode === c.code ? ' aria-busy="true"' : "";
         return `
           <tr>
             <td><strong>${c.code}</strong></td>
@@ -684,7 +673,7 @@ PORTAL_HTML = """<!doctype html>
             <td class="num">${c.credits}</td>
             <td class="num">${c.seats_used}/${c.seats_max}</td>
             <td>${statusBadge}</td>
-            <td><button type="button" class="${btnClass}" data-code="${c.code}" data-action="${action}"${disabledAttr}${busyAttr}>${btnText}</button></td>
+            <td><button type="button" class="${btnClass}" data-code="${c.code}" data-action="${action}"${locked ? " disabled" : ""}>${btnText}</button></td>
           </tr>`;
       }).join("");
       tbody.querySelectorAll("button[data-code]").forEach(btn => {
@@ -693,11 +682,9 @@ PORTAL_HTML = """<!doctype html>
     }
 
     async function loadGrades() {
-      const seq = ++gradesSeq;
-      const res = await fetch("/v1/student/grades");
+      const { res, data } = await fetchJson("/v1/student/grades");
       if (!res.ok) throw new Error("Không tải được bảng điểm (HTTP " + res.status + ").");
-      const data = await res.json();
-      if (seq !== gradesSeq) return false;
+      if (!data) throw new SyntaxError("invalid JSON");
       state.grades = data.items;
       document.getElementById("student-chip").textContent =
         data.student.student_id + " · " + data.student.full_name + " (" + data.student.program + ")";
@@ -711,223 +698,164 @@ PORTAL_HTML = """<!doctype html>
         semesters.map(s => `<option value="${s}">${s}</option>`).join("");
       renderGrades();
       loadErrors.delete("grades");
-      return true;
     }
 
     async function loadCourses() {
-      const seq = ++coursesSeq;
-      const res = await fetch("/v1/student/courses");
+      const { res, data } = await fetchJson("/v1/student/courses");
       if (!res.ok) throw new Error("Không tải được học phần (HTTP " + res.status + ").");
-      const data = await res.json();
-      if (seq !== coursesSeq) return false;
+      if (!data) throw new SyntaxError("invalid JSON");
       state.courses = data.items;
       state.maxCredits = data.max_credits;
       document.getElementById("semester-label").textContent = data.semester;
       document.getElementById("kpi-enrolled").textContent = data.enrolled_credits + "/" + data.max_credits;
       renderCourses();
       loadErrors.delete("courses");
-      return true;
     }
 
-    function matchesPending(pending) {
-      const course = state.courses.find(c => c.code === pending.code);
-      return Boolean(course && course.enrolled === pending.expectedEnrolled);
-    }
+    const matchesPending = p => state.courses.some(c => c.code === p.code && c.enrolled === p.expected);
 
-    function showPendingWarning(pending, message) {
-      pending.message = message;
-      showBanner("warning", message, true);
-    }
-
-    async function reconcileEnroll(pending, token) {
+    async function reconcileEnroll(pending) {
       let sawFreshGet = false;
-      let lastMessage = "";
+      let lastDetail = "";
       for (const delay of RECONCILE_DELAYS_MS) {
-        if (!(await waitMs(delay, token))) return;
+        await sleep(delay);
         try {
-          const applied = await loadCourses();
-          if (token !== reconcileToken) return;
-          if (!applied) continue;
+          await loadCourses();
           sawFreshGet = true;
           if (matchesPending(pending)) {
-            state.pendingEnroll = null;
+            state.pending = null;
             state.coursesLocked = false;
-            state.activeButtonCode = null;
-            renderCourses();
-            showBanner("success", "Đã xác nhận " + pending.verb + " học phần " + pending.code + ".", false);
+            showBanner("success", pending.doneVerb + " học phần " + pending.code + ".", false);
             return;
           }
         } catch (err) {
-          if (token !== reconcileToken) return;
-          lastMessage = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
+          lastDetail = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
         }
       }
-      if (token !== reconcileToken) return;
-      state.activeButtonCode = null;
-      setCourseButtonsDisabled(true);
-      retryBtn.disabled = false;
-      if (sawFreshGet) {
-        showPendingWarning(
-          pending,
-          "Chưa ghi nhận thay đổi cho học phần " + pending.code + " sau khi đối soát. Không tự gửi lại yêu cầu; vui lòng bấm Thử lại để kiểm tra trước khi thao tác tiếp."
-        );
-      } else {
-        const detail = lastMessage || "Chưa tải lại được danh sách học phần.";
-        showPendingWarning(
-          pending,
-          "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + " (" + detail + "). Không tự gửi lại yêu cầu; vui lòng bấm Thử lại."
-        );
-      }
+      pending.message = sawFreshGet
+        ? "Chưa ghi nhận thay đổi cho học phần " + pending.code + " sau khi đối soát. Không tự gửi lại yêu cầu; vui lòng bấm Thử lại trước khi thao tác tiếp."
+        : "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + " (" + lastDetail + "). Không tự gửi lại yêu cầu; vui lòng bấm Thử lại.";
+      showBanner("warning", pending.message, true);
     }
 
     async function handleEnroll(btn) {
-      if (state.mutating || state.coursesLocked) return;
-      cancelReconcile();
+      if (state.busy || state.coursesLocked) return;
       const code = btn.dataset.code;
       const action = btn.dataset.action;
-      const expectedEnrolled = action === "enroll";
-      const verb = expectedEnrolled ? "đăng ký" : "hủy đăng ký";
-      const doneVerb = expectedEnrolled ? "Đã đăng ký" : "Đã hủy đăng ký";
-      const pending = { code, action, expectedEnrolled, verb, doneVerb, mode: "uncertain" };
+      const expected = action === "enroll";
+      const verb = expected ? "đăng ký" : "hủy đăng ký";
+      const doneVerb = expected ? "Đã đăng ký" : "Đã hủy đăng ký";
+      const pending = { code, expected, verb, doneVerb, message: "" };
 
-      state.mutating = true;
-      state.activeButtonCode = code;
+      state.busy = true;
+      retryBtn.disabled = true;
+      setCourseButtonsDisabled(true, code);
+      clearBanner();
+
+      try {
+        let postOk = false;
+        let uncertain = false;
+        let errorMessage = "";
+        try {
+          const { res, data } = await fetchJson("/v1/student/enroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code, action }),
+          });
+          if (res.ok) {
+            postOk = true;
+          } else if (res.status >= 500) {
+            uncertain = true;
+            errorMessage = res.status === 504 ? "hết thời gian chờ phản hồi" : "lỗi máy chủ (HTTP " + res.status + ")";
+          } else {
+            errorMessage = (data && data.message) || ("Yêu cầu thất bại (HTTP " + res.status + ").");
+          }
+        } catch (err) {
+          uncertain = true;
+          errorMessage = friendlyFetchError(err, "mất kết nối khi gửi yêu cầu");
+        }
+
+        if (postOk) {
+          try {
+            await loadCourses();
+            state.pending = null;
+            state.coursesLocked = false;
+            showBanner("success", doneVerb + " học phần " + code + ".", false);
+          } catch (err) {
+            const msg = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
+            pending.message = doneVerb + " học phần " + code + ", nhưng chưa tải lại được danh sách (" + msg + "). Vui lòng bấm Thử lại để cập nhật.";
+            state.pending = pending;
+            state.coursesLocked = true;
+            setPanelError("courses", pending.message);
+            showBanner("warning", pending.message, true);
+          }
+          return;
+        }
+
+        if (uncertain) {
+          pending.message = "Chưa xác định được kết quả " + verb + " học phần " + code + " (" + errorMessage + "). Đang kiểm tra lại trạng thái, không tự gửi lại yêu cầu.";
+          state.pending = pending;
+          state.coursesLocked = true;
+          showBanner("warning", pending.message, true);
+          await reconcileEnroll(pending);
+          return;
+        }
+
+        state.pending = null;
+        state.coursesLocked = false;
+        showBanner("error", errorMessage, true);
+      } finally {
+        state.busy = false;
+        retryBtn.disabled = false;
+        setCourseButtonsDisabled(state.coursesLocked);
+      }
+    }
+
+    async function loadAll() {
+      if (state.busy) return;
+      state.busy = true;
       retryBtn.disabled = true;
       setCourseButtonsDisabled(true);
       clearBanner();
 
-      let postOk = false;
-      let uncertain = false;
-      let errorMessage = "";
       try {
-        const res = await fetch("/v1/student/enroll", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, action }),
-        });
-        const data = await res.json().catch(() => null);
-        if (res.ok) {
-          postOk = true;
-        } else if (res.status === 504 || res.status === 502 || res.status >= 500) {
-          uncertain = true;
-          errorMessage = res.status === 504
-            ? "hết thời gian chờ phản hồi"
-            : "lỗi máy chủ (HTTP " + res.status + ")";
-        } else {
-          errorMessage = (data && data.message) || ("Yêu cầu thất bại (HTTP " + res.status + ").");
-        }
-      } catch (err) {
-        uncertain = true;
-        errorMessage = friendlyFetchError(err, "mất kết nối khi gửi yêu cầu");
-      } finally {
-        state.mutating = false;
-      }
-
-      if (postOk) {
-        pending.mode = "confirmed";
-        try {
-          const applied = await loadCourses();
-          if (applied) {
-            state.pendingEnroll = null;
-            state.coursesLocked = false;
-            state.activeButtonCode = null;
-            renderCourses();
-            showBanner("success", doneVerb + " học phần " + code + ".", false);
-          }
-        } catch (err) {
-          const msg = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
-          state.pendingEnroll = pending;
-          state.coursesLocked = true;
-          state.activeButtonCode = null;
-          setPanelError("courses", doneVerb + " học phần " + code + ", nhưng chưa tải lại được danh sách. " + msg);
-          showPendingWarning(
-            pending,
-            doneVerb + " học phần " + code + ", nhưng chưa tải lại được danh sách (" + msg + "). Vui lòng bấm Thử lại để cập nhật."
-          );
-        }
-        retryBtn.disabled = false;
-        return;
-      }
-
-      if (uncertain) {
-        const token = reconcileToken;
-        state.pendingEnroll = pending;
-        state.coursesLocked = true;
-        setCourseButtonsDisabled(true);
-        retryBtn.disabled = false;
-        showPendingWarning(
-          pending,
-          "Chưa xác định được kết quả " + verb + " học phần " + code + " (" + errorMessage + "). Đang kiểm tra lại trạng thái, không tự gửi lại yêu cầu."
-        );
-        await reconcileEnroll(pending, token);
-        return;
-      }
-
-      state.pendingEnroll = null;
-      state.coursesLocked = false;
-      state.activeButtonCode = null;
-      setCourseButtonsDisabled(false);
-      retryBtn.disabled = false;
-      showBanner("error", errorMessage, true);
-    }
-
-    async function loadAll() {
-      cancelReconcile();
-      const pending = state.pendingEnroll;
-      const gSeqBefore = gradesSeq + 1;
-      const cSeqBefore = coursesSeq + 1;
-      clearBanner();
-      retryBtn.disabled = true;
-      const results = await Promise.allSettled([loadGrades(), loadCourses()]);
-      const gradesCurrent = gradesSeq === gSeqBefore;
-      const coursesCurrent = coursesSeq === cSeqBefore;
-      if (!gradesCurrent && !coursesCurrent) return;
-
-      if (gradesCurrent) {
+        const pending = state.pending;
+        const results = await Promise.allSettled([loadGrades(), loadCourses()]);
         if (results[0].status === "rejected") {
           setPanelError("grades", friendlyFetchError(results[0].reason, "Không tải được bảng điểm."));
         }
         document.getElementById("semester-filter").disabled = results[0].status === "rejected";
-      }
 
-      if (coursesCurrent) {
         if (results[1].status === "rejected") {
           const msg = friendlyFetchError(results[1].reason, "Không tải được học phần.");
           if (pending) {
+            pending.message = "Chưa tải lại được học phần " + pending.code + " (" + msg + "). Vui lòng bấm Thử lại.";
             state.coursesLocked = true;
-            const prefix = pending.mode === "confirmed"
-              ? pending.doneVerb + " học phần " + pending.code + ", nhưng chưa tải lại được danh sách. "
-              : "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + ". ";
-            setPanelError("courses", prefix + msg);
-            showPendingWarning(pending, prefix + msg + " Vui lòng bấm Thử lại.");
-          } else {
-            setPanelError("courses", msg);
+            setPanelError("courses", pending.message);
+            showBanner("warning", pending.message, true);
+            return;
           }
+          setPanelError("courses", msg);
         } else if (pending) {
           const matched = matchesPending(pending);
-          state.pendingEnroll = null;
+          state.pending = null;
           state.coursesLocked = false;
-          state.activeButtonCode = null;
-          renderCourses();
-          if (matched) {
-            showBanner("success", pending.doneVerb + " học phần " + pending.code + ".", false);
-          } else {
-            showBanner(
-              "warning",
-              "Đã tải lại trạng thái mới nhất: chưa ghi nhận " + pending.verb + " học phần " + pending.code + ".",
-              false
-            );
-          }
+          showBanner(
+            matched ? "success" : "warning",
+            matched
+              ? pending.doneVerb + " học phần " + pending.code + "."
+              : "Đã tải lại trạng thái mới nhất: chưa ghi nhận " + pending.verb + " học phần " + pending.code + ".",
+            false
+          );
         }
-      }
 
-      retryBtn.disabled = false;
-      if (coursesCurrent && pending && results[1].status === "rejected") {
-        return;
-      }
-      if (loadErrors.size) {
-        const combined = [...new Set(loadErrors.values())].join(" ");
-        showBanner("error", combined, true);
+        if (loadErrors.size) {
+          showBanner("error", [...new Set(loadErrors.values())].join(" "), true);
+        }
+      } finally {
+        state.busy = false;
+        retryBtn.disabled = false;
+        setCourseButtonsDisabled(state.coursesLocked);
       }
     }
 
