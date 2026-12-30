@@ -118,6 +118,7 @@ export interface LiveVisualBinding {
   adminHref?: string | null;
   onOpenAdmin?: () => void;
   workspaceSelector?: React.ReactNode;
+  sidebarWorkspaceSelector?: React.ReactNode;
   showDemoLink?: boolean;
   externalIncidentsPanel?: React.ReactNode;
   externalOnly?: boolean;
@@ -361,27 +362,43 @@ export default function App({live}: {live?:LiveVisualBinding}) {
   const currentMeta =
     NAV_ITEMS.find((item) => item.id === activeNavId) ?? NAV_ITEMS[0];
 
-  const renderSidebarContent = () => (
+  const renderSidebarContent = (showWorkspaceFooter = true) => (
     <div className="flex h-full flex-col">
       {/* Brand */}
       <div className="px-5 py-5 border-b border-slate-200/80">
-        <button
-          type="button"
-          onClick={() => navigate('dashboard')}
-          className="flex items-center gap-3 text-left cursor-pointer group"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-white font-bold text-base shadow-sm group-hover:bg-orange-700 transition-colors">
-            S
-          </span>
-          <div>
-            <span className="block text-base font-bold tracking-tight text-slate-900">
-              SentinelOps
+        {live?.externalOnly ? (
+          <div className="flex items-center gap-3 text-left">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-white font-bold text-base shadow-sm">
+              S
             </span>
-            <span className="block text-[11px] font-medium text-slate-500">
-              Incident Intelligence
-            </span>
+            <div>
+              <span className="block text-base font-bold tracking-tight text-slate-900">
+                SentinelOps
+              </span>
+              <span className="block text-[11px] font-medium text-slate-500">
+                Incident Intelligence
+              </span>
+            </div>
           </div>
-        </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => navigate('dashboard')}
+            className="flex items-center gap-3 text-left cursor-pointer group"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-white font-bold text-base shadow-sm group-hover:bg-orange-700 transition-colors">
+              S
+            </span>
+            <div>
+              <span className="block text-base font-bold tracking-tight text-slate-900">
+                SentinelOps
+              </span>
+              <span className="block text-[11px] font-medium text-slate-500">
+                Incident Intelligence
+              </span>
+            </div>
+          </button>
+        )}
       </div>
 
       {/* Navigation */}
@@ -442,7 +459,11 @@ export default function App({live}: {live?:LiveVisualBinding}) {
         })}
       </nav>
 
-      {live?.adminHref && (
+      {showWorkspaceFooter && live?.sidebarWorkspaceSelector ? (
+        <div className="border-t border-slate-200/80 px-3 py-3">
+          {live.sidebarWorkspaceSelector}
+        </div>
+      ) : !live?.workspaceSelector && !live?.sidebarWorkspaceSelector && live?.adminHref ? (
         <div className="border-t border-slate-200/80 px-3 py-3">
           <a
             href={live.adminHref}
@@ -468,7 +489,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
             <span className="truncate">{isEn ? 'Admin Settings' : 'Cấu hình Admin'}</span>
           </a>
         </div>
-      )}
+      ) : null}
     </div>
   );
 
@@ -477,7 +498,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
       <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:block w-64 shrink-0 border-r border-slate-200/90 bg-white sticky top-0 h-screen">
-          {renderSidebarContent()}
+          {renderSidebarContent(true)}
         </aside>
 
         {/* Mobile Drawer */}
@@ -508,7 +529,7 @@ export default function App({live}: {live?:LiveVisualBinding}) {
                     <X className="h-5 w-5" />
                   </button>
                 </div>
-                {renderSidebarContent()}
+                {renderSidebarContent(false)}
               </motion.aside>
             </>
           )}
@@ -542,7 +563,11 @@ export default function App({live}: {live?:LiveVisualBinding}) {
               </div>
 
               <div className="flex items-center gap-2 shrink-0 min-w-0">
-                {live?.workspaceSelector}
+                {live?.workspaceSelector && (
+                  <div className={cn(live.sidebarWorkspaceSelector && 'lg:hidden')}>
+                    {live.workspaceSelector}
+                  </div>
+                )}
                 <span className={cn('rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700', live?.workspaceSelector && 'hidden md:inline-flex')}>
                   {live ? (live.connected ? (isEn?'Live data':'Dữ liệu trực tiếp') : (isEn?'Not connected':'Chưa kết nối')) : (isEn ? 'Demo data' : 'Dữ liệu mô phỏng')}
                 </span>
