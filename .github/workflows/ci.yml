@@ -700,6 +700,7 @@ jobs:
           python web/scripts/check-admin-local.py --dist web/dist --endpoints
           python web/scripts/check-admin-ui.py --dist web/dist --out artifacts/ui-browser/admin
           python web/scripts/check-eks-oidc-workspaces.py --dist web/dist --out artifacts/ui-browser/workspaces
+          PYTHONPATH=. python web/scripts/check-student-portal.py
           python web/scripts/check-live-ui.py --output-dir artifacts/ui-browser/operations
       - name: Verify operator UI in a real browser using explicit software fixtures
         run: |

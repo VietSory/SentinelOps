@@ -273,9 +273,8 @@ export default function LiveApp() {
     actionFeedRef.current={};setProposalActions([]);
     exportAbortRef.current?.abort();exportAbortRef.current=null;
   },[]);
-  const switchAccount=React.useCallback((returnPath?:string)=>{
-    const target=returnPath??(routeRef.current==='admin'?ADMIN_PATH:OPERATIONS_PATH);
-    const logoutUrl=modeRef.current==='oidc'&&typeof login.current?.logoutUrl==='function'
+  const switchAccount=React.useCallback((target:typeof ADMIN_PATH|typeof OPERATIONS_PATH)=>{
+    const logoutUrl=modeRef.current==='oidc'&&workspaceRef.current?.origin&&typeof login.current?.logoutUrl==='function'
       ? login.current.logoutUrl(target)
       : null;
     disconnect();

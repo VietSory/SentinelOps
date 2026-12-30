@@ -300,6 +300,9 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 if tok_client != expected_client:
                     state["token_client_mismatches"].append(f"{origin}{url.path}:{tok_client}")
 
+        if origin == DOMAIN and url.path == "/logout":
+            route.fulfill(content_type="text/html", body="<p>Fixture Cognito logout</p>")
+            return
         if req.url.startswith(DOMAIN + "/oauth2/authorize?"):
             client_id = (query.get("client_id") or [""])[0]
             state["authorize"][client_id] = query
@@ -361,6 +364,9 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 if ext_mode == "abort":
                     route.abort("failed")
                     return
+                if ext_mode == "forbidden":
+                    route.fulfill(status=403, json={"code": "insufficient_scope"})
+                    return
                 if ext_mode == "unauthorized":
                     if auth.startswith("Bearer "):
                         state["revoked_tokens"].add(auth[len("Bearer "):])
@@ -404,6 +410,9 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 return
             if p.startswith("/v1/admin/"):
                 state["ecom_admin_calls"].append(f"{req.method} {p}")
+                if state.get("deny_admin"):
+                    route.fulfill(status=403, json={"code": "admin_scope_required"})
+                    return
                 if p == "/v1/admin/workspace" and req.method == "GET":
                     route.fulfill(json=workspaces["ecommerce"])
                     return
@@ -422,6 +431,12 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             assert not any("remediation.approve" in s for s in scopes), f"Education requested approval scope: {scopes}"
         page.goto(f"{origin}/ui/callback?code=fixture&state={auth_q['state'][0]}", wait_until="networkidle")
         return state["last_token"][expected_client_id]
+
+    def switch_account(page, client_id: str, target: str) -> None:
+        page.get_by_role("button", name=re.compile("Switch account|Đổi tài khoản")).click()
+        page.wait_for_url(DOMAIN + "/logout?*")
+        assert parse_qs(urlsplit(page.url).query) == {"client_id": [client_id], "logout_uri": [target]}
+        _assert_no_token_leak(page, secrets, "switch_account")
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -522,6 +537,25 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             assert "GET /v1/admin/workspace" in state["ecom_admin_calls"], state["ecom_admin_calls"]
             _assert_no_token_leak(page, secrets, "ecom_admin")
             state["flows"].append("ecom_oidc_admin_readonly")
+
+            # A valid OAuth scope does not imply membership in the workspace admin group.
+            state["deny_admin"] = True
+            oidc_login(page, ECOM_ORIGIN, "/ui/admin/", ECOM_CLIENT_ID, "en")
+            page.get_by_role("alert").filter(has_text="403").wait_for()
+            assert not page.get_by_role("button", name="Retry").count()
+            assert page.get_by_role("button", name="Back to Operations").count()
+            switch_account(page, ECOM_CLIENT_ID, ECOM_ORIGIN + "/ui/admin/")
+            state["flows"].append("ecom_admin_denied_switch_account")
+
+            state["edu_ext_mode"] = "forbidden"
+            oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
+            page.get_by_role("alert").filter(has_text="403").wait_for()
+            assert not SESSION_EXPIRED_RE.search(page.locator("body").inner_text())
+            assert not panel.count()
+            page.get_by_role("button", name=re.compile("^en$", re.I)).click()
+            page.get_by_role("alert").filter(has_text="permission").wait_for()
+            switch_account(page, EDU_CLIENT_ID, EDU_ORIGIN + "/ui/")
+            state["flows"].append("edu_ops_denied_switch_account")
 
             assert not state["revoked_token_reused"], f"Revoked token reused: {state['revoked_token_reused']}"
             assert not state["token_client_mismatches"], f"Client/origin token mismatch: {state['token_client_mismatches']}"

@@ -547,12 +547,12 @@ PORTAL_HTML = """<!doctype html>
       courses: [],
       maxCredits: 18,
       busy: false,
-      coursesLocked: false,
       pending: null,
       bannerType: "",
     };
     const loadErrors = new Map();
-    const RECONCILE_DELAYS_MS = [400, 700, 1000, 1500, 2000];
+    // Cover the demo's maximum 10 s course delay after the 3 s proxy timeout.
+    const RECONCILE_DELAYS_MS = [400, 700, 1000, 1500, 2000, 2200];
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const banner = document.getElementById("status-banner");
     const statusText = document.getElementById("status-text");
@@ -656,7 +656,7 @@ PORTAL_HTML = """<!doctype html>
 
     function renderCourses() {
       const tbody = document.getElementById("courses-tbody");
-      const locked = state.busy || state.coursesLocked;
+      const locked = state.busy || Boolean(state.pending);
       tbody.innerHTML = state.courses.map(c => {
         const statusBadge = c.enrolled
           ? '<span class="badge badge-ok">Đã đăng ký</span>'
@@ -724,7 +724,6 @@ PORTAL_HTML = """<!doctype html>
           sawFreshGet = true;
           if (matchesPending(pending)) {
             state.pending = null;
-            state.coursesLocked = false;
             showBanner("success", pending.doneVerb + " học phần " + pending.code + ".", false);
             return;
           }
@@ -733,13 +732,13 @@ PORTAL_HTML = """<!doctype html>
         }
       }
       pending.message = sawFreshGet
-        ? "Chưa ghi nhận thay đổi cho học phần " + pending.code + " sau khi đối soát. Không tự gửi lại yêu cầu; vui lòng bấm Thử lại trước khi thao tác tiếp."
-        : "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + " (" + lastDetail + "). Không tự gửi lại yêu cầu; vui lòng bấm Thử lại.";
+        ? "Chưa ghi nhận thay đổi cho học phần " + pending.code + " sau khi đối soát. Bấm Thử lại để kiểm tra trước khi thao tác tiếp."
+        : "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + " (" + lastDetail + "). Bấm Thử lại để kiểm tra trạng thái.";
       showBanner("warning", pending.message, true);
     }
 
     async function handleEnroll(btn) {
-      if (state.busy || state.coursesLocked) return;
+      if (state.busy || Boolean(state.pending)) return;
       const code = btn.dataset.code;
       const action = btn.dataset.action;
       const expected = action === "enroll";
@@ -779,13 +778,11 @@ PORTAL_HTML = """<!doctype html>
           try {
             await loadCourses();
             state.pending = null;
-            state.coursesLocked = false;
             showBanner("success", doneVerb + " học phần " + code + ".", false);
           } catch (err) {
             const msg = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
             pending.message = doneVerb + " học phần " + code + ", nhưng chưa tải lại được danh sách (" + msg + "). Vui lòng bấm Thử lại để cập nhật.";
             state.pending = pending;
-            state.coursesLocked = true;
             setPanelError("courses", pending.message);
             showBanner("warning", pending.message, true);
           }
@@ -795,19 +792,17 @@ PORTAL_HTML = """<!doctype html>
         if (uncertain) {
           pending.message = "Chưa xác định được kết quả " + verb + " học phần " + code + " (" + errorMessage + "). Đang kiểm tra lại trạng thái, không tự gửi lại yêu cầu.";
           state.pending = pending;
-          state.coursesLocked = true;
           showBanner("warning", pending.message, true);
           await reconcileEnroll(pending);
           return;
         }
 
         state.pending = null;
-        state.coursesLocked = false;
         showBanner("error", errorMessage, true);
       } finally {
         state.busy = false;
         retryBtn.disabled = false;
-        setCourseButtonsDisabled(state.coursesLocked);
+        setCourseButtonsDisabled(Boolean(state.pending));
       }
     }
 
@@ -830,7 +825,6 @@ PORTAL_HTML = """<!doctype html>
           const msg = friendlyFetchError(results[1].reason, "Không tải được học phần.");
           if (pending) {
             pending.message = "Chưa tải lại được học phần " + pending.code + " (" + msg + "). Vui lòng bấm Thử lại.";
-            state.coursesLocked = true;
             setPanelError("courses", pending.message);
             showBanner("warning", pending.message, true);
             return;
@@ -839,7 +833,6 @@ PORTAL_HTML = """<!doctype html>
         } else if (pending) {
           const matched = matchesPending(pending);
           state.pending = null;
-          state.coursesLocked = false;
           showBanner(
             matched ? "success" : "warning",
             matched
@@ -855,7 +848,7 @@ PORTAL_HTML = """<!doctype html>
       } finally {
         state.busy = false;
         retryBtn.disabled = false;
-        setCourseButtonsDisabled(state.coursesLocked);
+        setCourseButtonsDisabled(Boolean(state.pending));
       }
     }
 
