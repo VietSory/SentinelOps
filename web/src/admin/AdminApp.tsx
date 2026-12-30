@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Search,
   ServerCog,
+  Settings2,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -363,6 +364,19 @@ export default function AdminApp({
   const [section, setSection] = React.useState<AdminSection>('services');
   const activeSection: AdminSection = isEcommerce ? 'services' : section;
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
+  const workspaceCardRef = React.useRef<HTMLDivElement | null>(null);
+  const focusWorkspaceSettings = React.useCallback(() => {
+    setMobileNavOpen(false);
+    const card = workspaceCardRef.current;
+    if (card) {
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    }
+    const input = document.getElementById('workspace-name-input');
+    if (input instanceof HTMLInputElement) {
+      input.focus({ preventScroll: true });
+    }
+  }, []);
 
   const [workspaceDraft, setWorkspaceDraft] = React.useState(workspace?.name ?? '');
   const [workspaceSaving, setWorkspaceSaving] = React.useState(false);
@@ -1044,33 +1058,51 @@ export default function AdminApp({
 
   const currentNav = navItems.find((item) => item.id === activeSection) ?? navItems[0];
 
-  const renderSidebarContent = () => (
+  const renderSidebarContent = (showSidebarWorkspace = false) => {
+    const brandContent = (
+      <>
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-600 text-white font-bold text-base shadow-sm',
+            !workspace && 'group-hover:bg-orange-700 transition-colors',
+          )}
+        >
+          S
+        </span>
+        <div className="min-w-0">
+          <span className="block text-base font-bold tracking-tight text-slate-900">
+            SentinelOps
+          </span>
+          <span className="block text-[11px] font-medium text-slate-500 truncate max-w-[160px]">
+            {workspace
+              ? `${isEn ? 'Admin' : 'Quản trị'} · ${workspace.name}`
+              : isEn
+                ? 'Admin Configuration'
+                : 'Cấu hình quản trị'}
+          </span>
+        </div>
+      </>
+    );
+
+    return (
     <div className="flex h-full flex-col">
       <div className="px-5 py-5 border-b border-slate-200/80">
-        <button
-          type="button"
-          onClick={() => {
-            setSection('services');
-            setMobileNavOpen(false);
-          }}
-          className="flex items-center gap-3 text-left cursor-pointer group"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-white font-bold text-base shadow-sm group-hover:bg-orange-700 transition-colors">
-            S
-          </span>
-          <div>
-            <span className="block text-base font-bold tracking-tight text-slate-900">
-              SentinelOps
-            </span>
-            <span className="block text-[11px] font-medium text-slate-500 truncate max-w-[160px]">
-              {workspace
-                ? `${isEn ? 'Admin' : 'Quản trị'} · ${workspace.name}`
-                : isEn
-                  ? 'Admin Configuration'
-                  : 'Cấu hình quản trị'}
-            </span>
+        {workspace ? (
+          <div className="flex items-center gap-3 text-left min-w-0" data-testid="admin-brand">
+            {brandContent}
           </div>
-        </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setSection('services');
+              setMobileNavOpen(false);
+            }}
+            className="flex items-center gap-3 text-left cursor-pointer group min-w-0"
+          >
+            {brandContent}
+          </button>
+        )}
       </div>
 
       <nav
@@ -1123,18 +1155,42 @@ export default function AdminApp({
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-200/80">
-        <Button
-          variant="secondary"
-          className="w-full justify-start"
-          onClick={onExit}
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          {isEn ? 'Back to Operations' : 'Quay lại Operations'}
-        </Button>
+      <div className="p-3 border-t border-slate-200/80 space-y-2">
+        {workspace ? (
+          <>
+            {showSidebarWorkspace && onSwitchWorkspace && (
+              <WorkspaceSelector
+                id="admin-workspace-selector-sidebar"
+                variant="sidebar"
+                workspace={workspace}
+                workspaces={workspaces}
+                hasSession
+                onSelect={onSwitchWorkspace}
+              />
+            )}
+            <Button
+              variant="secondary"
+              className="w-full justify-start"
+              onClick={focusWorkspaceSettings}
+            >
+              <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {isEn ? 'Manage workspace' : 'Quản lý workspace'}
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="secondary"
+            className="w-full justify-start"
+            onClick={onExit}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            {isEn ? 'Back to Operations' : 'Quay lại Operations'}
+          </Button>
+        )}
       </div>
     </div>
-  );
+    );
+  };
 
   if (isEcommerce && !ecommerceVerified) {
     return (
@@ -1142,17 +1198,27 @@ export default function AdminApp({
         <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex flex-col">
           <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/92 backdrop-blur-md">
             <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 h-15 flex items-center justify-between gap-3">
-              <span className="text-sm font-semibold text-orange-700 truncate">
-                {isEn ? 'Admin Settings' : 'Cấu hình Admin'}
-              </span>
+              <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0 truncate">
+                <span className="font-semibold text-slate-800 hidden sm:inline">SentinelOps</span>
+                <span className="hidden sm:inline">/</span>
+                <span className="text-sm font-semibold text-orange-700 truncate">
+                  {workspace
+                    ? `${isEn ? 'Admin' : 'Quản trị'} · ${workspace.name}`
+                    : isEn
+                      ? 'Admin Settings'
+                      : 'Cấu hình Admin'}
+                </span>
+              </div>
               <div className="flex items-center gap-2 shrink-0 min-w-0">
                 {workspace && onSwitchWorkspace && (
                   <WorkspaceSelector id="admin-workspace-selector" workspace={workspace} workspaces={workspaces} hasSession onSelect={onSwitchWorkspace} />
                 )}
-                <Button variant="secondary" size="sm" onClick={onExit}>
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">{isEn ? 'Back to Operations' : 'Quay lại Operations'}</span>
-                </Button>
+                {!workspace && (
+                  <Button variant="secondary" size="sm" onClick={onExit}>
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <span className="hidden sm:inline">{isEn ? 'Back to Operations' : 'Quay lại Operations'}</span>
+                  </Button>
+                )}
               </div>
             </div>
           </header>
@@ -1183,7 +1249,7 @@ export default function AdminApp({
       <div className="min-h-screen bg-[#FAFAFB] text-slate-900 flex">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:block w-64 shrink-0 border-r border-slate-200/90 bg-white sticky top-0 h-screen">
-          {renderSidebarContent()}
+          {renderSidebarContent(true)}
         </aside>
 
         {/* Mobile Drawer */}
@@ -1214,7 +1280,7 @@ export default function AdminApp({
                     <X className="h-5 w-5" aria-hidden="true" />
                   </button>
                 </div>
-                {renderSidebarContent()}
+                {renderSidebarContent(false)}
               </motion.aside>
             </>
           )}
@@ -1245,13 +1311,15 @@ export default function AdminApp({
 
               <div className="flex items-center gap-2 shrink-0 min-w-0">
                 {workspace && onSwitchWorkspace && (
-                  <WorkspaceSelector
-                    id="admin-workspace-selector"
-                    workspace={workspace}
-                    workspaces={workspaces}
-                    hasSession
-                    onSelect={onSwitchWorkspace}
-                  />
+                  <div className="lg:hidden min-w-0">
+                    <WorkspaceSelector
+                      id="admin-workspace-selector"
+                      workspace={workspace}
+                      workspaces={workspaces}
+                      hasSession
+                      onSelect={onSwitchWorkspace}
+                    />
+                  </div>
                 )}
                 <span className="hidden xl:inline-flex rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700">
                   {isEn ? 'Config only' : 'Chỉ cấu hình'}
@@ -1274,15 +1342,17 @@ export default function AdminApp({
                   <span className="hidden sm:inline">{isEn ? 'Refresh' : 'Làm mới'}</span>
                 </Button>
 
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onExit}
-                  className="lg:hidden"
-                  aria-label={isEn ? 'Back to Operations' : 'Quay lại Operations'}
-                >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                </Button>
+                {!workspace && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={onExit}
+                    className="lg:hidden"
+                    aria-label={isEn ? 'Back to Operations' : 'Quay lại Operations'}
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                )}
 
                 <div
                   role="group"
@@ -1363,32 +1433,34 @@ export default function AdminApp({
             )}
 
             {workspace && (
-              <WorkspaceSettingsCard
-                workspace={workspace}
-                draft={workspaceDraft}
-                saving={workspaceSaving}
-                reloading={workspaceReloading}
-                fieldError={workspaceFieldError}
-                apiError={workspaceError}
-                isEn={isEn}
-                hasReload={Boolean(onReloadWorkspace)}
-                onDraftChange={(value) => {
-                  setWorkspaceDraft(value);
-                  setWorkspaceFieldError(null);
-                }}
-                onSave={handleWorkspaceSave}
-                onReload={() => void handleWorkspaceReload()}
-                renderError={(err) => (
-                  <ErrorBanner
-                    error={err}
-                    isEn={isEn}
-                    onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                    onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                    onExit={onExit}
-                    onDismiss={() => setWorkspaceError(null)}
-                  />
-                )}
-              />
+              <div ref={workspaceCardRef}>
+                <WorkspaceSettingsCard
+                  workspace={workspace}
+                  draft={workspaceDraft}
+                  saving={workspaceSaving}
+                  reloading={workspaceReloading}
+                  fieldError={workspaceFieldError}
+                  apiError={workspaceError}
+                  isEn={isEn}
+                  hasReload={Boolean(onReloadWorkspace)}
+                  onDraftChange={(value) => {
+                    setWorkspaceDraft(value);
+                    setWorkspaceFieldError(null);
+                  }}
+                  onSave={handleWorkspaceSave}
+                  onReload={() => void handleWorkspaceReload()}
+                  renderError={(err) => (
+                    <ErrorBanner
+                      error={err}
+                      isEn={isEn}
+                      onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                      onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                      onExit={onExit}
+                      onDismiss={() => setWorkspaceError(null)}
+                    />
+                  )}
+                />
+              </div>
             )}
 
             {/* KPI Summary Cards (Config only — no incident/health) */}
