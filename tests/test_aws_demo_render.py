@@ -320,3 +320,51 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
     monkeypatch.setenv('CONTROL_DATABASE_URL', 'postgresql://unwanted')
     with pytest.raises(ValueError, match='commerce adapters'):
         create_eks_app(root=tmp_path)
+
+
+@pytest.mark.parametrize('workspace_id,host,canonical_services_status', [
+    ('education', 'd222bbb.cloudfront.net', 401),
+    ('ecommerce', 'd111aaa.cloudfront.net', 404),
+])
+def test_eks_workspace_does_not_emit_http_slash_redirects(
+    monkeypatch, tmp_path, workspace_id, host, canonical_services_status
+):
+    from fastapi.testclient import TestClient
+    from sentinelops.eks_workspace import create_eks_app
+
+    for name in list(os.environ):
+        if name.startswith('SENTINELOPS_') or name == 'CONTROL_DATABASE_URL':
+            monkeypatch.delenv(name)
+    monkeypatch.setenv('SENTINELOPS_ENV', 'dev')
+    monkeypatch.setenv('SENTINELOPS_WORKSPACE_ID', workspace_id)
+    monkeypatch.setenv('SENTINELOPS_ECOMMERCE_DOMAIN', 'd111aaa.cloudfront.net')
+    monkeypatch.setenv('SENTINELOPS_EDUCATION_DOMAIN', 'd222bbb.cloudfront.net')
+    monkeypatch.setenv('SENTINELOPS_OIDC_ISSUER', 'https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_Test')
+    monkeypatch.setenv('SENTINELOPS_OIDC_AUDIENCE', f'{workspace_id}-client')
+    monkeypatch.setenv(
+        'SENTINELOPS_OIDC_JWKS_URL',
+        'https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_Test/.well-known/jwks.json',
+    )
+    monkeypatch.setenv('SENTINELOPS_OIDC_AUDIENCE_CLAIM', 'client_id')
+    monkeypatch.setenv('SENTINELOPS_OIDC_LOGIN_DOMAIN', 'https://sentinelops-dev-operators.auth.ap-southeast-1.amazoncognito.com')
+    if workspace_id == 'ecommerce':
+        monkeypatch.setenv('CONTROL_DATABASE_URL', 'postgresql://user:pass@127.0.0.1:5432/sentinelops_control')
+
+    app = create_eks_app(root=tmp_path)
+    # Simulate internal ALB plain-HTTP origin traffic; spoofed forwarded headers must not be trusted.
+    with TestClient(app, base_url=f'http://{host}', follow_redirects=False) as client:
+        headers = {'X-Forwarded-Proto': 'http', 'X-Forwarded-Host': 'evil.example.invalid'}
+        for path in ('/v1/admin/workspace/', '/v1/admin/services/'):
+            response = client.get(path, headers=headers)
+            assert response.status_code == 404
+            assert 'location' not in response.headers
+        assert client.get('/v1/admin/workspace', headers=headers).status_code == 401
+        assert client.get('/v1/admin/services', headers=headers).status_code == canonical_services_status
+        ui_redirect = client.get('/ui', headers=headers)
+        assert ui_redirect.status_code == 307
+        assert ui_redirect.headers['location'] == '/ui/'
+        assert client.get('/ui/', headers=headers).status_code == 200
+        assert client.get('/ui/admin', headers=headers).status_code == 200
+        assert client.get('/ui/admin/', headers=headers).status_code == 200
+        other_host = 'd111aaa.cloudfront.net' if workspace_id == 'education' else 'd222bbb.cloudfront.net'
+        assert client.get('/ui/admin/', headers={'Host': other_host}).status_code == 421

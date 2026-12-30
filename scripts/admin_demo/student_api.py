@@ -327,6 +327,11 @@ PORTAL_HTML = """<!doctype html>
       border-color: #FCA5A5;
       color: #991B1B;
     }
+    .banner.warning {
+      background: #FFFBEB;
+      border-color: #FCD34D;
+      color: #92400E;
+    }
     .banner.success {
       background: var(--color-success-bg);
       border-color: #86EFAC;
@@ -537,25 +542,93 @@ PORTAL_HTML = """<!doctype html>
   </footer>
 
   <script>
-    const state = { grades: [], courses: [], maxCredits: 18 };
+    const state = {
+      grades: [],
+      courses: [],
+      maxCredits: 18,
+      busy: false,
+      pending: null,
+      bannerType: "",
+    };
     const loadErrors = new Map();
+    // Cover the demo's maximum 10 s course delay after the 3 s proxy timeout.
+    const RECONCILE_DELAYS_MS = [400, 700, 1000, 1500, 2000, 2200];
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const banner = document.getElementById("status-banner");
     const statusText = document.getElementById("status-text");
     const retryBtn = document.getElementById("retry-btn");
 
     function showBanner(type, message, showRetry) {
+      state.bannerType = type;
+      banner.setAttribute("role", type === "error" || type === "warning" ? "alert" : "status");
       banner.className = "banner show " + type;
       statusText.textContent = message;
       retryBtn.style.display = showRetry ? "inline-block" : "none";
     }
     function clearBanner() {
+      state.bannerType = "";
+      banner.setAttribute("role", "status");
       banner.className = "banner";
       statusText.textContent = "";
     }
 
+    function friendlyFetchError(err, fallback) {
+      const msg = err && typeof err.message === "string" ? err.message : "";
+      if (err && err.name === "AbortError") {
+        return "Hết thời gian chờ phản hồi từ máy chủ.";
+      }
+      if ((err && err.name === "TypeError") || /failed to fetch|networkerror|load failed/i.test(msg)) {
+        return "Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.";
+      }
+      if (err && err.name === "SyntaxError") {
+        return "Phản hồi máy chủ không hợp lệ. Vui lòng thử lại.";
+      }
+      return msg || fallback;
+    }
+
+    async function fetchJson(url, options = {}, timeoutMs = 5000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { ...options, signal: controller.signal });
+        const data = await res.json().catch(() => null);
+        return { res, data };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function setCourseButtonsDisabled(disabled, busyCode = null) {
+      document.querySelectorAll("#courses-tbody button[data-code]").forEach(btn => {
+        btn.disabled = disabled;
+        if (disabled && busyCode === btn.dataset.code) {
+          btn.setAttribute("aria-busy", "true");
+        } else {
+          btn.removeAttribute("aria-busy");
+        }
+      });
+    }
+
+    function setPanelError(panel, message) {
+      const body = document.getElementById(panel + "-tbody");
+      body.replaceChildren();
+      const cell = body.insertRow().insertCell();
+      cell.colSpan = panel === "grades" ? 6 : 8;
+      cell.textContent = message;
+      const counters = panel === "grades" ? ["gpa10", "gpa4", "credits"] : ["enrolled"];
+      counters.forEach(id => { document.getElementById("kpi-" + id).textContent = "--"; });
+      loadErrors.set(panel, message);
+    }
+
     function setTab(name) {
       const isGrades = name === "grades";
-      if (loadErrors.has(name)) showBanner("error", loadErrors.get(name), true);
+      if (!isGrades && state.pending) {
+        showBanner("warning", state.pending.message, true);
+      } else if (loadErrors.has(name)) {
+        showBanner("error", loadErrors.get(name), true);
+      } else if (state.bannerType === "error" || state.bannerType === "warning") {
+        clearBanner();
+      }
       document.getElementById("tab-grades").setAttribute("aria-selected", String(isGrades));
       document.getElementById("tab-courses").setAttribute("aria-selected", String(!isGrades));
       document.getElementById("panel-grades").classList.toggle("hidden", !isGrades);
@@ -583,6 +656,7 @@ PORTAL_HTML = """<!doctype html>
 
     function renderCourses() {
       const tbody = document.getElementById("courses-tbody");
+      const locked = state.busy || Boolean(state.pending);
       tbody.innerHTML = state.courses.map(c => {
         const statusBadge = c.enrolled
           ? '<span class="badge badge-ok">Đã đăng ký</span>'
@@ -599,7 +673,7 @@ PORTAL_HTML = """<!doctype html>
             <td class="num">${c.credits}</td>
             <td class="num">${c.seats_used}/${c.seats_max}</td>
             <td>${statusBadge}</td>
-            <td><button type="button" class="${btnClass}" data-code="${c.code}" data-action="${action}">${btnText}</button></td>
+            <td><button type="button" class="${btnClass}" data-code="${c.code}" data-action="${action}"${locked ? " disabled" : ""}>${btnText}</button></td>
           </tr>`;
       }).join("");
       tbody.querySelectorAll("button[data-code]").forEach(btn => {
@@ -608,9 +682,9 @@ PORTAL_HTML = """<!doctype html>
     }
 
     async function loadGrades() {
-      const res = await fetch("/v1/student/grades");
+      const { res, data } = await fetchJson("/v1/student/grades");
       if (!res.ok) throw new Error("Không tải được bảng điểm (HTTP " + res.status + ").");
-      const data = await res.json();
+      if (!data) throw new SyntaxError("invalid JSON");
       state.grades = data.items;
       document.getElementById("student-chip").textContent =
         data.student.student_id + " · " + data.student.full_name + " (" + data.student.program + ")";
@@ -623,63 +697,161 @@ PORTAL_HTML = """<!doctype html>
       select.innerHTML = '<option value="all">Tất cả học kỳ</option>' +
         semesters.map(s => `<option value="${s}">${s}</option>`).join("");
       renderGrades();
+      loadErrors.delete("grades");
     }
 
     async function loadCourses() {
-      const res = await fetch("/v1/student/courses");
+      const { res, data } = await fetchJson("/v1/student/courses");
       if (!res.ok) throw new Error("Không tải được học phần (HTTP " + res.status + ").");
-      const data = await res.json();
+      if (!data) throw new SyntaxError("invalid JSON");
       state.courses = data.items;
       state.maxCredits = data.max_credits;
       document.getElementById("semester-label").textContent = data.semester;
       document.getElementById("kpi-enrolled").textContent = data.enrolled_credits + "/" + data.max_credits;
       renderCourses();
+      loadErrors.delete("courses");
+    }
+
+    const matchesPending = p => state.courses.some(c => c.code === p.code && c.enrolled === p.expected);
+
+    async function reconcileEnroll(pending) {
+      let sawFreshGet = false;
+      let lastDetail = "";
+      for (const delay of RECONCILE_DELAYS_MS) {
+        await sleep(delay);
+        try {
+          await loadCourses();
+          sawFreshGet = true;
+          if (matchesPending(pending)) {
+            state.pending = null;
+            showBanner("success", pending.doneVerb + " học phần " + pending.code + ".", false);
+            return;
+          }
+        } catch (err) {
+          lastDetail = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
+        }
+      }
+      pending.message = sawFreshGet
+        ? "Chưa ghi nhận thay đổi cho học phần " + pending.code + " sau khi đối soát. Bấm Thử lại để kiểm tra trước khi thao tác tiếp."
+        : "Chưa xác định được kết quả " + pending.verb + " học phần " + pending.code + " (" + lastDetail + "). Bấm Thử lại để kiểm tra trạng thái.";
+      showBanner("warning", pending.message, true);
     }
 
     async function handleEnroll(btn) {
-      btn.disabled = true;
+      if (state.busy || Boolean(state.pending)) return;
+      const code = btn.dataset.code;
+      const action = btn.dataset.action;
+      const expected = action === "enroll";
+      const verb = expected ? "đăng ký" : "hủy đăng ký";
+      const doneVerb = expected ? "Đã đăng ký" : "Đã hủy đăng ký";
+      const pending = { code, expected, verb, doneVerb, message: "" };
+
+      state.busy = true;
+      retryBtn.disabled = true;
+      setCourseButtonsDisabled(true, code);
       clearBanner();
+
       try {
-        const res = await fetch("/v1/student/enroll", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: btn.dataset.code, action: btn.dataset.action }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.message || ("Yêu cầu thất bại (HTTP " + res.status + ")."));
+        let postOk = false;
+        let uncertain = false;
+        let errorMessage = "";
+        try {
+          const { res, data } = await fetchJson("/v1/student/enroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code, action }),
+          });
+          if (res.ok) {
+            postOk = true;
+          } else if (res.status >= 500) {
+            uncertain = true;
+            errorMessage = res.status === 504 ? "hết thời gian chờ phản hồi" : "lỗi máy chủ (HTTP " + res.status + ")";
+          } else {
+            errorMessage = (data && data.message) || ("Yêu cầu thất bại (HTTP " + res.status + ").");
+          }
+        } catch (err) {
+          uncertain = true;
+          errorMessage = friendlyFetchError(err, "mất kết nối khi gửi yêu cầu");
         }
-        await loadCourses();
-        const verb = btn.dataset.action === "enroll" ? "Đã đăng ký" : "Đã hủy đăng ký";
-        showBanner("success", verb + " học phần " + btn.dataset.code + ".", false);
-      } catch (err) {
-        showBanner("error", err.message, true);
+
+        if (postOk) {
+          try {
+            await loadCourses();
+            state.pending = null;
+            showBanner("success", doneVerb + " học phần " + code + ".", false);
+          } catch (err) {
+            const msg = friendlyFetchError(err, "Chưa tải lại được danh sách học phần.");
+            pending.message = doneVerb + " học phần " + code + ", nhưng chưa tải lại được danh sách (" + msg + "). Vui lòng bấm Thử lại để cập nhật.";
+            state.pending = pending;
+            setPanelError("courses", pending.message);
+            showBanner("warning", pending.message, true);
+          }
+          return;
+        }
+
+        if (uncertain) {
+          pending.message = "Chưa xác định được kết quả " + verb + " học phần " + code + " (" + errorMessage + "). Đang kiểm tra lại trạng thái, không tự gửi lại yêu cầu.";
+          state.pending = pending;
+          showBanner("warning", pending.message, true);
+          await reconcileEnroll(pending);
+          return;
+        }
+
+        state.pending = null;
+        showBanner("error", errorMessage, true);
       } finally {
-        btn.disabled = false;
+        state.busy = false;
+        retryBtn.disabled = false;
+        setCourseButtonsDisabled(Boolean(state.pending));
       }
     }
 
     async function loadAll() {
-      clearBanner();
+      if (state.busy) return;
+      state.busy = true;
       retryBtn.disabled = true;
-      const results = await Promise.allSettled([loadGrades(), loadCourses()]);
-      loadErrors.clear();
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled") return;
-        const panel = index === 0 ? "grades" : "courses";
-        const message = result.reason.message;
-        const body = document.getElementById(panel + "-tbody");
-        body.replaceChildren();
-        const cell = body.insertRow().insertCell();
-        cell.colSpan = index === 0 ? 6 : 8;
-        cell.textContent = message;
-        const counters = index === 0 ? ["gpa10", "gpa4", "credits"] : ["enrolled"];
-        counters.forEach(id => { document.getElementById("kpi-" + id).textContent = "--"; });
-        loadErrors.set(panel, message);
-      });
-      document.getElementById("semester-filter").disabled = results[0].status === "rejected";
-      retryBtn.disabled = false;
-      if (loadErrors.size) showBanner("error", [...loadErrors.values()].join(" "), true);
+      setCourseButtonsDisabled(true);
+      clearBanner();
+
+      try {
+        const pending = state.pending;
+        const results = await Promise.allSettled([loadGrades(), loadCourses()]);
+        if (results[0].status === "rejected") {
+          setPanelError("grades", friendlyFetchError(results[0].reason, "Không tải được bảng điểm."));
+        }
+        document.getElementById("semester-filter").disabled = results[0].status === "rejected";
+
+        if (results[1].status === "rejected") {
+          const msg = friendlyFetchError(results[1].reason, "Không tải được học phần.");
+          if (pending) {
+            setPanelError("courses", pending.message);
+            showBanner("warning", pending.message, true);
+            return;
+          }
+          setPanelError("courses", msg);
+        } else if (pending) {
+          const matched = matchesPending(pending);
+          state.pending = null;
+          const result = matched
+            ? pending.doneVerb + " học phần " + pending.code + "."
+            : "Chưa ghi nhận " + pending.verb + " học phần " + pending.code + ".";
+          const gradesError = loadErrors.get("grades");
+          if (gradesError) {
+            showBanner("warning", result + " " + gradesError, true);
+          } else {
+            showBanner(matched ? "success" : "warning", result, false);
+          }
+          return;
+        }
+
+        if (loadErrors.size) {
+          showBanner("error", [...new Set(loadErrors.values())].join(" "), true);
+        }
+      } finally {
+        state.busy = false;
+        retryBtn.disabled = false;
+        setCourseButtonsDisabled(Boolean(state.pending));
+      }
     }
 
     document.getElementById("tab-grades").addEventListener("click", () => setTab("grades"));

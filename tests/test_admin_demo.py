@@ -431,6 +431,62 @@ class AdminDemoTest(unittest.TestCase):
         self.assertEqual(summary["statuses"], {"200": 12})
         self.assertGreaterEqual(summary["p95_ms"], 0.0)
 
+    def test_timeout_commits_after_504_and_retry_is_idempotent(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        servers = []
+        try:
+            with TemporaryDirectory() as tmp:
+                def serve(**kwargs):
+                    srv, _, _ = student_api.create_server(port=0, **kwargs)
+                    servers.append(srv)
+                    threading.Thread(target=srv.serve_forever, daemon=True).start()
+                    return srv.server_address[1]
+
+                course_port = serve(service="course-service", database=f"{tmp}/courses.db")
+                grade_port = serve(service="grade-service")
+                student_port = serve(course_port=course_port, grade_port=grade_port)
+                tuition_port = serve(service="tuition-service", course_port=course_port)
+                course_url = f"http://127.0.0.1:{course_port}"
+                student_url = f"http://127.0.0.1:{student_port}"
+                tuition_url = f"http://127.0.0.1:{tuition_port}"
+
+                _http_post_json(course_url + "/_demo/fault", {
+                    "enabled": True, "route": "/v1/courses/enroll", "error_rate": 0.0, "delay_ms": 3500
+                })
+                req = Request(
+                    student_url + "/v1/student/enroll",
+                    data=json.dumps({"code": "INT312", "action": "enroll"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(req, timeout=6.0)
+                self.assertEqual(ctx.exception.code, 504)
+                ctx.exception.read()
+                _http_post_json(course_url + "/_demo/fault", {"enabled": False})
+
+                deadline = 2.5
+                step = 0.25
+                tuition = {}
+                while deadline > 0:
+                    _, body = _http_get(tuition_url + "/v1/tuition/estimate")
+                    tuition = json.loads(body)
+                    if tuition["credits"] == 8:
+                        break
+                    threading.Event().wait(step)
+                    deadline -= step
+                self.assertEqual(tuition, {"service": "tuition-service", "credits": 8, "amount_vnd": 3_600_000})
+
+                status, retried = _http_post_json(student_url + "/v1/student/enroll", {"code": "INT312", "action": "enroll"})
+                self.assertEqual(status, 200)
+                self.assertEqual(retried["course"]["seats_used"], 30)
+                self.assertEqual(retried["enrolled_credits"], 8)
+        finally:
+            for srv in reversed(servers):
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

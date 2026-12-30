@@ -388,6 +388,33 @@ def test_education_client_rejects_secret_approval_scope_or_wrong_callback(old, n
         assert_operator_identity(mutate('aws_cognito_user_pool_client.education', old, new))
 
 
+@pytest.mark.parametrize(('resource', 'old', 'new', 'match'), [
+    ('aws_cognito_user_pool_client.operator',
+     'logout_urls = var.edge_enabled && var.workspaces_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"] : null',
+     'logout_urls = var.edge_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"] : null',
+     'operator logout_urls'),
+    ('aws_cognito_user_pool_client.operator',
+     '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"',
+     '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin"',
+     'operator logout_urls'),
+    ('aws_cognito_user_pool_client.education',
+     '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/"',
+     '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui"',
+     'Education client'),
+    ('aws_cognito_user_pool_client.education',
+     '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"',
+     '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"',
+     'Education client'),
+    ('aws_cognito_user_pool_client.grafana',
+     'default_redirect_uri = "https://${aws_cloudfront_distribution.edge[0].domain_name}/grafana/login/generic_oauth"',
+     'default_redirect_uri = "https://${aws_cloudfront_distribution.edge[0].domain_name}/grafana/login/generic_oauth"\n logout_urls = ["https://${aws_cloudfront_distribution.edge[0].domain_name}/grafana/"]',
+     'Grafana client'),
+])
+def test_logout_urls_restricted_to_own_ui_roots_and_workspaces(resource, old, new, match):
+    with pytest.raises(ValueError, match=match):
+        assert_operator_identity(mutate(resource, old, new))
+
+
 def test_workspace_groups_reject_extra_group_and_membership():
     with pytest.raises(ValueError, match='four fixed names'):
         assert_operator_identity(mutate('aws_cognito_user_group.workspace', '"education-admins",', '"education-admins",\n "extra-admin",'))

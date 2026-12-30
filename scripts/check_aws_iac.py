@@ -578,10 +578,11 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
         ('allowed_oauth_scopes', '["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]'),
         ('explicit_auth_flows', '["ALLOW_REFRESH_TOKEN_AUTH"]'),
         ('callback_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]'),
+        ('logout_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]'),
         ('default_redirect_uri', '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"'),
     ):
         if education.get(name) != [value]:
-            raise ValueError('Education client must be a public code/PKCE client with only openid, incidents.read, admin.write and its exact callback')
+            raise ValueError('Education client must be a public code/PKCE client with only openid, incidents.read, admin.write and its exact callback/logout URLs')
 
     grafana = _assignments(blocks['aws_cognito_user_pool_client.grafana']['body'])
     for name, value in (
@@ -592,8 +593,12 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
     ):
         if grafana.get(name) != [value]:
             raise ValueError('Grafana must use a separate confidential code/PKCE client with only identity scopes and its exact edge callback')
+    if 'logout_urls' in grafana:
+        raise ValueError('Grafana client must not define logout_urls')
     if client.get('callback_urls') != ['var.edge_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"] : var.operator_callback_urls']:
         raise ValueError('edge UI callback must bind exactly to its CloudFront domain')
+    if client.get('logout_urls') != ['var.edge_enabled && var.workspaces_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"] : null']:
+        raise ValueError('operator logout_urls must be gated by edge and workspaces_enabled and bind only to its CloudFront /ui/ and /ui/admin/ roots')
 
     # Exact public expressions also reject exporting a whole resource object or
     # a newly added field under an innocuous name. No secret-value evaluation.

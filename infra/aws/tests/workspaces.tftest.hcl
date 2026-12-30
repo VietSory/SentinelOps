@@ -218,16 +218,19 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
   assert {
     condition = (
       aws_cognito_user_pool_client.operator[0].allowed_oauth_scopes == toset(["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve", "sentinelops/admin.write"]) &&
+      aws_cognito_user_pool_client.operator[0].logout_urls == toset(["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"]) &&
       !aws_cognito_user_pool_client.education[0].generate_secret &&
       aws_cognito_user_pool_client.education[0].allowed_oauth_flows == toset(["code"]) &&
       aws_cognito_user_pool_client.education[0].allowed_oauth_scopes == toset(["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]) &&
       aws_cognito_user_pool_client.education[0].callback_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]) &&
+      aws_cognito_user_pool_client.education[0].logout_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]) &&
+      (aws_cognito_user_pool_client.grafana[0].logout_urls == null || length(aws_cognito_user_pool_client.grafana[0].logout_urls) == 0) &&
       toset(keys(aws_cognito_user_group.workspace)) == toset(["ecommerce-operators", "ecommerce-admins", "education-operators", "education-admins"]) &&
       output.workspace_binding.education_domain == aws_cloudfront_distribution.education[0].domain_name &&
       output.workspace_binding.education_node_port == 30083 &&
       output.workspace_binding.education_audience == aws_cognito_user_pool_client.education[0].id
     )
-    error_message = "Cognito scopes, Education client, fixed workspace groups, and workspace_binding output must match contract."
+    error_message = "Cognito scopes, logout URLs, Education client, fixed workspace groups, and workspace_binding output must match contract."
   }
   assert {
     condition = (

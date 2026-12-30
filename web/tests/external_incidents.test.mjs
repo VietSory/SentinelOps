@@ -266,6 +266,54 @@ test('createExternalIncidentsRequester enforces GET, Bearer token, safe options,
   assert.equal(unauthorized, 2);
 });
 
+test('createExternalIncidentsRequester passes 401 vs 403 insufficient_scope status', async () => {
+  const origin = 'https://ops.example.test';
+  const statuses = [];
+  const replies = [
+    new Response(JSON.stringify({ code: 'unauthorized' }), { status: 401 }),
+    new Response(JSON.stringify({ code: 'insufficient_scope' }), { status: 403 }),
+    new Response(JSON.stringify({ code: 'forbidden' }), { status: 403 }),
+    new Response(JSON.stringify({ detail: 'insufficient_scope' }), { status: 403 }),
+  ];
+  let idx = 0;
+  const requester = createExternalIncidentsRequester({
+    origin,
+    getToken: () => 'live-token-123',
+    onUnauthorized: (status) => { statuses.push(status); },
+    fetcher: async () => replies[idx++],
+  });
+  await requester('/v1/operations/external-incidents');
+  await requester('/v1/operations/external-incidents');
+  await requester('/v1/operations/external-incidents');
+  await requester('/v1/operations/external-incidents');
+  assert.deepEqual(statuses, [401, 403, 403]);
+
+  // An older response must not revoke the next session or overwrite a 403.
+  for (const status of [401, 403]) {
+    let token = 'earlier-session';
+    const stale = createExternalIncidentsRequester({
+      origin,
+      getToken: () => token,
+      onUnauthorized: () => assert.fail('stale response changed current session'),
+      fetcher: async () => {
+        token = 'new-session';
+        return new Response(JSON.stringify({ code: 'insufficient_scope' }), { status });
+      },
+    });
+    await stale('/v1/operations/external-incidents');
+  }
+
+  const missingStatuses = [];
+  const noToken = createExternalIncidentsRequester({
+    origin,
+    getToken: () => null,
+    onUnauthorized: (status) => { missingStatuses.push(status); },
+    fetcher: async () => new Response('nope', { status: 200 }),
+  });
+  await assert.rejects(() => noToken('/v1/operations/external-incidents'), /Authentication required/);
+  assert.deepEqual(missingStatuses, [401]);
+});
+
 const { parseInvestigation, investigationHtml } = await server.ssrLoadModule('/src/live/ExternalInvestigation.tsx');
 const endpoint_id = 'ep-' + 'a'.repeat(32);
 const detail = {...SAMPLE_DETAIL, endpoint_id};
