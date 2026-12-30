@@ -60,7 +60,7 @@ def strip_education_proxy_prefix(method: str, path: str, raw_path: bytes | None 
         return None
 
     if raw_path is None:
-        return suffix, suffix.encode("latin-1")
+        return suffix, suffix.encode("utf-8")
     prefix_bytes = prefix_slash.encode("ascii")
     if not raw_path.startswith(prefix_bytes) or _UNSAFE_PROXY_RAW.search(raw_path):
         return None

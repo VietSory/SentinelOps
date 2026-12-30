@@ -34,7 +34,7 @@ import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import { EcommerceCoreServicesCard } from '@/admin/WorkspacePanels';
 import { useLocale } from '@/i18n/LocaleContext';
 import { cn, formatVietnamStamp } from '@/lib/utils';
-import { buildWorkspaceUrl, isValidWorkspace, parseWorkspaceConfig, type WorkspaceInfo } from './workspace';
+import { canonicalWorkspaceLink, loadWorkspaceSession, workspaceDestination, workspaceFetcher, isValidWorkspace, type WorkspaceInfo } from './workspace';
 
 // The server serves the existing, tested PKCE and revision-aware API clients.
 // Tokens stay in their private instances; React receives only incident state.
@@ -175,7 +175,11 @@ class AdminErrorBoundary extends React.Component<
 export default function LiveApp() {
   const {locale,setLocale,isEn}=useLocale();
   const [route,setRoute]=React.useState<AppRoute>(()=>routeFromPathname(window.location.pathname));
-  const [authConfig,setAuthConfig]=React.useState<Row|null>(null);
+  const [sessionConfig,setSessionConfig]=React.useState<Awaited<ReturnType<typeof loadWorkspaceSession>>|null>(null);
+  const authConfig:Row|null=sessionConfig?.config??null;
+  const workspace=sessionConfig?.workspace??null;
+  const workspaces=sessionConfig?.workspaces??[];
+  const prefix=sessionConfig?.prefix??'';
   const [adminSessionActive,setAdminSessionActive]=React.useState(false);
   const [tokenHasAdmin,setTokenHasAdmin]=React.useState<boolean|null>(null);
   const [adminForbidden,setAdminForbidden]=React.useState(false);
@@ -185,7 +189,6 @@ export default function LiveApp() {
   const isAdmin=route==='admin';
   const adminScope=getAdminScope(authConfig);
   const externalIncidentsEnabled=isExternalIncidentsEnabled(authConfig);
-  const {workspace,workspaces}=React.useMemo(()=>parseWorkspaceConfig(authConfig),[authConfig]);
   const isEcommerceWorkspace=workspace?.kind==='ecommerce';
   const commerceFeedEnabled=!isEcommerceWorkspace||authConfig?.commerce_feed_configured!==false;
   const commerceObservabilityEnabled=!isEcommerceWorkspace||authConfig?.commerce_observability_configured!==false;
@@ -337,18 +340,18 @@ export default function LiveApp() {
   const openAdmin=React.useCallback(()=>navigateRoute('admin'),[navigateRoute]);
   const exitAdmin=React.useCallback(()=>navigateRoute('operations'),[navigateRoute]);
   const reloadWorkspace=React.useCallback(async():Promise<WorkspaceInfo|null>=>{
-    const response=await fetch('/ui/auth-config',{cache:'no-store',credentials:'omit'});
-    if(!response.ok)throw new Error(isEn?'Sign-in configuration unavailable':'Không đọc được cấu hình đăng nhập');
-    const config=await response.json();
-    setAuthConfig(config);
-    return parseWorkspaceConfig(config).workspace;
-  },[isEn]);
+    const fresh=await loadWorkspaceSession();
+    if(fresh.prefix!==prefix||fresh.workspace?.id!==workspace?.id||fresh.config.mode!==mode||
+       fresh.config.client_id!==authConfig?.client_id) {
+      throw new Error(isEn?'Sign-in configuration changed':'Cấu hình đăng nhập đã thay đổi');
+    }
+    setSessionConfig(fresh);
+    return fresh.workspace;
+  },[prefix,workspace?.id,mode,authConfig?.client_id,isEn]);
   const handleWorkspaceUpdated=React.useCallback((updated:WorkspaceInfo)=>{
-    setAuthConfig(prev=>{
+    setSessionConfig(prev=>{
       if(!prev)return prev;
-      const list=Array.isArray(prev.workspaces)
-        ? prev.workspaces.map((item:Row)=>item?.id===updated.id?updated:item)
-        : [updated];
+      const list=prev.workspaces.map(item=>item.id===updated.id?updated:item);
       return {...prev,workspace:updated,workspaces:list};
     });
   },[]);
@@ -397,7 +400,13 @@ export default function LiveApp() {
   },[disconnect,handleWorkspaceUpdated]);
   const switchWorkspace=React.useCallback((target:WorkspaceInfo)=>{
     if(!workspace||(target.id===workspace.id&&target.port===workspace.port))return;
-    const url=buildWorkspaceUrl(target,workspaces,routeRef.current,locale);
+    let url:string|null;
+    try {
+      url=workspaceDestination(target,workspaces,routeRef.current,window.location,sessionStorage);
+    } catch {
+      setError(isEn?'Allow session storage to switch workspaces.':'Cần cho phép lưu phiên để đổi workspace.');
+      return;
+    }
     if(!url){
       setError(isEn
         ? 'Invalid workspace destination. Switch blocked.'
@@ -409,8 +418,11 @@ export default function LiveApp() {
     explanationSession.current=null;
     traceRun.current++;
     disconnect();
-    window.location.assign(url);
-  },[workspace,workspaces,locale,isEn,disconnect]);
+    if(new URL(url).origin===window.location.origin){
+      window.history.replaceState(null,'',url);
+      window.location.reload();
+    }else window.location.replace(url);
+  },[workspace,workspaces,isEn,disconnect]);
   const workspaceSelector=workspace
     ? <WorkspaceSelector
         id={isAdmin?'admin-gate-workspace-selector':'ops-workspace-selector'}
@@ -443,20 +455,22 @@ export default function LiveApp() {
   },[isAdmin,hasSession,adminForbidden,tokenHasAdmin]);
   const adminRequest=React.useMemo(()=>createAdminRequester({
     getToken:()=>accessTokenRef.current,
+    fetcher:workspaceFetcher(prefix),
     onUnauthorized:status=>{
       disconnect();
       if(status===403)setError(isEn?'Admin permission required (403). Sign in again.':'Thiếu quyền Admin (403). Hãy đăng nhập lại.');
     },
     onForbidden:()=>setAdminForbidden(true),
-  }),[disconnect,isEn]);
+  }),[disconnect,isEn,prefix]);
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
+    fetcher:workspaceFetcher(prefix),
     onUnauthorized:status=>{
       if (!accessTokenRef.current) return;
       disconnect();
       setOpsAuthError(status===403?'forbidden':'expired');
     },
-  }),[disconnect]);
+  }),[disconnect,prefix]);
   React.useEffect(()=>{
     let disposed=false;
     const callback=window.location.pathname===CALLBACK_PATH?window.location.href:null;
@@ -475,13 +489,17 @@ export default function LiveApp() {
         memoryReview.current=typeof api.memoryReview==='function'?api.memoryReview:()=>null;
         memoryRecoveryReview.current=typeof api.memoryRecoveryReview==='function'?api.memoryRecoveryReview:()=>null;
         engine.current=new workspace.Workspace((s:Row)=>{if(!disposed)setState({...s});},(token:string)=>{client.current=new api.IncidentClient(token,undefined,{incidentsOnly:workspaceRef.current?.kind==='ecommerce'});return client.current;});
-        const response=await fetch('/ui/auth-config',{cache:'no-store',credentials:'omit'});
-        if(!response.ok)throw new Error('Sign-in configuration unavailable');
-        const config=await response.json();if(disposed)return;
-        workspaceRef.current=parseWorkspaceConfig(config).workspace;
+        const sessionConfig=await loadWorkspaceSession();
+        if(disposed)return;
+        if(!callback&&!sessionConfig.prefix){
+          const canonical=canonicalWorkspaceLink(sessionConfig,routeRef.current);
+          if(canonical){window.location.replace(canonical);return;}
+        }
+        const {config}=sessionConfig;
+        workspaceRef.current=sessionConfig.workspace;
         const configExternalOnly=(config.mode==='manual'||config.mode==='oidc')&&config.external_incidents_enabled===true&&config.external_only===true;
         externalOnlyRef.current=configExternalOnly;
-        setAuthConfig(config);
+        setSessionConfig(sessionConfig);
         setMode(config.mode);
         const configuredAdminScope=getAdminScope(config);
         if(config.mode==='oidc'){
@@ -512,7 +530,7 @@ export default function LiveApp() {
             login.current.expireAt(session.expiresAt,disconnect);
           }
         }else if(callback)throw new Error('Invalid sign-in callback');
-      }catch(e){if(!disposed)setError(e instanceof Error?e.message:'Sign-in unavailable');}
+      }catch(e){if(!disposed){setMode(value=>value==='loading'?'unavailable':value);setError(e instanceof Error?e.message:'Sign-in unavailable');}}
     }
     // A redirect to Cognito must retain the one-use PKCE transaction. Only the
     // explicit Disconnect/expiry path removes it; pagehide clears private data.

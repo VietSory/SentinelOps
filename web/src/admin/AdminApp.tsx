@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Search,
   ServerCog,
-  Settings2,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -364,20 +363,6 @@ export default function AdminApp({
   const [section, setSection] = React.useState<AdminSection>('services');
   const activeSection: AdminSection = isEcommerce ? 'services' : section;
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
-  const workspaceCardRef = React.useRef<HTMLDivElement | null>(null);
-  const focusWorkspaceSettings = React.useCallback(() => {
-    setMobileNavOpen(false);
-    const card = workspaceCardRef.current;
-    if (card) {
-      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      card.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
-    }
-    const input = document.getElementById('workspace-name-input');
-    if (input instanceof HTMLInputElement) {
-      input.focus({ preventScroll: true });
-    }
-  }, []);
-
   const [workspaceDraft, setWorkspaceDraft] = React.useState(workspace?.name ?? '');
   const [workspaceSaving, setWorkspaceSaving] = React.useState(false);
   const [workspaceReloading, setWorkspaceReloading] = React.useState(false);
@@ -1157,26 +1142,16 @@ export default function AdminApp({
 
       <div className="p-3 border-t border-slate-200/80 space-y-2">
         {workspace ? (
-          <>
-            {showSidebarWorkspace && onSwitchWorkspace && (
-              <WorkspaceSelector
-                id="admin-workspace-selector-sidebar"
-                variant="sidebar"
-                workspace={workspace}
-                workspaces={workspaces}
-                hasSession
-                onSelect={onSwitchWorkspace}
-              />
-            )}
-            <Button
-              variant="secondary"
-              className="w-full justify-start"
-              onClick={focusWorkspaceSettings}
-            >
-              <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {isEn ? 'Manage workspace' : 'Quản lý workspace'}
-            </Button>
-          </>
+          showSidebarWorkspace && onSwitchWorkspace && (
+            <WorkspaceSelector
+              id="admin-workspace-selector-sidebar"
+              variant="sidebar"
+              workspace={workspace}
+              workspaces={workspaces}
+              hasSession
+              onSelect={onSwitchWorkspace}
+            />
+          )
         ) : (
           <Button
             variant="secondary"
@@ -1433,34 +1408,32 @@ export default function AdminApp({
             )}
 
             {workspace && (
-              <div ref={workspaceCardRef}>
-                <WorkspaceSettingsCard
-                  workspace={workspace}
-                  draft={workspaceDraft}
-                  saving={workspaceSaving}
-                  reloading={workspaceReloading}
-                  fieldError={workspaceFieldError}
-                  apiError={workspaceError}
-                  isEn={isEn}
-                  hasReload={Boolean(onReloadWorkspace)}
-                  onDraftChange={(value) => {
-                    setWorkspaceDraft(value);
-                    setWorkspaceFieldError(null);
-                  }}
-                  onSave={handleWorkspaceSave}
-                  onReload={() => void handleWorkspaceReload()}
-                  renderError={(err) => (
-                    <ErrorBanner
-                      error={err}
-                      isEn={isEn}
-                      onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                      onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
-                      onExit={onExit}
-                      onDismiss={() => setWorkspaceError(null)}
-                    />
-                  )}
-                />
-              </div>
+              <WorkspaceSettingsCard
+                workspace={workspace}
+                draft={workspaceDraft}
+                saving={workspaceSaving}
+                reloading={workspaceReloading}
+                fieldError={workspaceFieldError}
+                apiError={workspaceError}
+                isEn={isEn}
+                hasReload={Boolean(onReloadWorkspace)}
+                onDraftChange={(value) => {
+                  setWorkspaceDraft(value);
+                  setWorkspaceFieldError(null);
+                }}
+                onSave={handleWorkspaceSave}
+                onReload={() => void handleWorkspaceReload()}
+                renderError={(err) => (
+                  <ErrorBanner
+                    error={err}
+                    isEn={isEn}
+                    onReload={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                    onRetry={onReloadWorkspace ? () => void handleWorkspaceReload() : undefined}
+                    onExit={onExit}
+                    onDismiss={() => setWorkspaceError(null)}
+                  />
+                )}
+              />
             )}
 
             {/* KPI Summary Cards (Config only — no incident/health) */}

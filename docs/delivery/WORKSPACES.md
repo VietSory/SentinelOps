@@ -1,13 +1,10 @@
 # Chạy hai workspace trên laptop
 
-Để dựng trên EKS với Cognito và hai miền HTTPS, xem [hướng dẫn AWS dev](../../scripts/aws_demo/REBUILD.md#hai-workspace-trên-eks).
+Mở [Sự cố](http://127.0.0.1:8011/ui/) hoặc [Admin](http://127.0.0.1:8011/ui/admin/). Chọn **Quản lý workspace** rồi chọn Ecommerce hoặc Education. Địa chỉ trang giữ nguyên. Tab ghi nhớ lựa chọn khi tải lại. Đổi workspace sẽ kết thúc phiên hiện tại. Đăng nhập lại bằng token đúng vai trò của workspace vừa chọn.
 
-Mỗi workspace có một địa chỉ loopback, một ứng dụng API và hai token riêng. Chuyển workspace ở màn hình đăng nhập, Admin hoặc Operations sẽ kết thúc phiên hiện tại. Đăng nhập lại bằng token đúng vai trò ở đích.
+Ecommerce dùng kho sự cố PostgreSQL của Checkout, Payment và Inventory. Education có SQLite, Prometheus và Jaeger riêng. Trình khởi chạy vẫn cần cổng 8012 cho ứng dụng Education. Các yêu cầu Education từ giao diện chung đi qua tiền tố `/v1/workspaces/education` trên cổng 8011.
 
-| Workspace | Admin | Operations | Nguồn dữ liệu |
-| --- | --- | --- | --- |
-| Ecommerce | [8011](http://127.0.0.1:8011/ui/admin/) | [8011](http://127.0.0.1:8011/ui/) | Checkout, Payment và Inventory dùng kho sự cố PostgreSQL của hệ thống gốc |
-| Education | [8012](http://127.0.0.1:8012/ui/admin/) | [8012](http://127.0.0.1:8012/ui/) | SQLite riêng cho cấu hình và sự cố, Prometheus và Jaeger riêng |
+Xem [hướng dẫn AWS dev](../../scripts/aws_demo/REBUILD.md#hai-workspace-trên-eks) để dựng trên EKS với Cognito.
 
 ## Khởi động
 
@@ -28,7 +25,7 @@ python -m sentinelops.workspaces --config docs/delivery/workspaces.example.json 
   --data "$HOME/.local/share/sentinelops/workspaces" --dist web/dist
 ```
 
-Dùng đúng địa chỉ `127.0.0.1` trong bảng. Trình khởi chạy phục vụ cả hai ứng dụng trong một tiến trình. Nó không khởi động các dịch vụ nghiệp vụ hoặc nguồn telemetry. Đây là cấu hình thử cục bộ. Không công khai các cổng trên Internet.
+Dùng đúng địa chỉ `127.0.0.1` ở hai liên kết trên. Trình khởi chạy phục vụ cả hai ứng dụng trong một tiến trình. Nó không khởi động các dịch vụ nghiệp vụ hoặc nguồn telemetry. Đây là cấu hình thử cục bộ. Không công khai các cổng trên Internet.
 
 ## Cấu hình và kiểm tra
 

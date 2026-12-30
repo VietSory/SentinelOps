@@ -179,65 +179,92 @@ export function validateWorkspaceName(rawName: string, isEn: boolean): string | 
   return undefined;
 }
 
-/**
- * Build a strict workspace origin URL for full-page navigation.
- * Only permits origins present in allowedWorkspaces, prevents HTTPS-to-HTTP downgrade,
- * and drops all query params (except lang), hashes, credentials, and tokens.
- */
-export function buildWorkspaceUrl(
+const EDUCATION_API = '/v1/workspaces/education';
+const CHOICE_KEY = 'sentinelops.workspace.v1';
+
+function sameWorkspace(a: WorkspaceInfo, b: WorkspaceInfo): boolean {
+  return a.id === b.id && a.kind === b.kind && a.port === b.port && a.origin === b.origin;
+}
+
+// Only a validated catalog entry can select a backend. Storage never supplies a URL.
+export function workspaceDestination(
   target: WorkspaceInfo,
-  allowedWorkspaces: readonly WorkspaceInfo[],
+  catalog: readonly WorkspaceInfo[],
   route: AppRoute,
-  locale?: string | null,
-  currentOrigin: string | undefined = globalThis.location?.origin,
+  location: Pick<Location, 'origin' | 'search'>,
+  storage: Pick<Storage, 'setItem'>,
 ): string | null {
-  const match = allowedWorkspaces.find(
-    (item) =>
-      item.id === target.id &&
-      item.port === target.port &&
-      item.kind === target.kind &&
-      item.origin === target.origin &&
-      isValidLocalPort(item.port),
-  );
-  if (!match) return null;
+  if (!catalog.some(item => sameWorkspace(item, target)) || !isValidWorkspace(target)) return null;
+  const home = catalog.find(item => normalizedWorkspaceOrigin(item) === location.origin);
+  if (!home || Boolean(home.origin) !== Boolean(target.origin)) return null;
+  const shared = home.kind === 'ecommerce' && (target.kind === 'education' || target.kind === 'ecommerce');
+  const url = new URL(route === 'admin' ? ADMIN_PATH : OPERATIONS_PATH,
+    shared ? location.origin : normalizedWorkspaceOrigin(target));
+  const lang = new URLSearchParams(location.search).get('lang');
+  if (lang === 'vi' || lang === 'en') url.searchParams.set('lang', lang);
+  if (shared) storage.setItem(CHOICE_KEY, target.id);
+  return url.href;
+}
 
-  const path = route === 'admin' ? ADMIN_PATH : OPERATIONS_PATH;
-  if (match.origin !== undefined) {
-    if (!isValidCloudOrigin(match.origin, match.port)) return null;
-    const url = new URL(path, match.origin);
-    if (locale === 'vi' || locale === 'en') {
-      url.searchParams.set('lang', locale);
-    }
-    if (
-      url.protocol !== 'https:' ||
-      url.origin !== match.origin ||
-      url.pathname !== path ||
-      url.hash !== '' ||
-      url.username !== '' ||
-      url.password !== ''
-    ) {
-      return null;
-    }
-    return url.toString();
-  }
+// An old Education bookmark enters the same shell as an Ecommerce bookmark.
+// A fixed, one-use fragment carries the selection without forwarding user input.
+export function canonicalWorkspaceLink(catalog: WorkspaceConfig, route: AppRoute): string | null {
+  if (catalog.workspace?.kind !== 'education') return null;
+  const home = catalog.workspaces.find(item => item.kind === 'ecommerce');
+  if (!home) return null;
+  const url = new URL(route === 'admin' ? ADMIN_PATH : OPERATIONS_PATH, normalizedWorkspaceOrigin(home));
+  const lang = new URLSearchParams(location.search).get('lang');
+  if (lang === 'vi' || lang === 'en') url.searchParams.set('lang', lang);
+  url.hash = 'workspace=education';
+  return url.href;
+}
 
-  if (currentOrigin !== undefined && currentOrigin.startsWith('https:')) {
-    return null;
+async function readConfig(path: string) {
+  const response = await fetch(path, {cache: 'no-store', credentials: 'omit', redirect: 'error'});
+  if (!response.ok) throw new Error('Sign-in configuration unavailable');
+  return response.json();
+}
+
+export async function loadWorkspaceSession() {
+  const config = await readConfig('/ui/auth-config');
+  const catalog = parseWorkspaceConfig(config);
+  const primary = {config, ...catalog, prefix: ''};
+  if (catalog.workspace?.kind !== 'ecommerce') return primary;
+  if (location.hash === '#workspace=education') {
+    history.replaceState(null, '', location.pathname + location.search);
+    sessionStorage.setItem(CHOICE_KEY, 'education');
   }
-  const url = new URL(`http://127.0.0.1:${match.port}${path}`);
-  if (locale === 'vi' || locale === 'en') {
-    url.searchParams.set('lang', locale);
+  // Incident links sent by the commerce notifier always belong to Ecommerce.
+  if (location.hash.startsWith('#incident=')) sessionStorage.removeItem(CHOICE_KEY);
+  const id = sessionStorage.getItem(CHOICE_KEY);
+  const selected = catalog.workspaces.find(item => item.kind === 'education' && item.id === id);
+  if (!selected) return primary;
+  try {
+    const education = await readConfig(EDUCATION_API + '/ui/auth-config');
+    const active = parseWorkspaceConfig(education, selected.origin).workspace;
+    if (!active || !sameWorkspace(active, selected) || education.external_only !== true ||
+        education.external_incidents_enabled !== true || education.mode !== config.mode ||
+        (education.mode === 'oidc' && (!education.client_id || education.client_id === config.client_id ||
+          education.approval_scope || education.domain !== config.domain))) {
+      throw new Error('Invalid Education configuration');
+    }
+    return {
+      config: education,
+      workspace: active,
+      workspaces: catalog.workspaces.map(item => item.id === active.id ? active : item),
+      prefix: EDUCATION_API,
+    };
+  } catch {
+    // Keep the selector usable during an outage. Never sign in to the wrong client.
+    return {...catalog, workspace: selected, prefix: EDUCATION_API, config: {mode: 'unavailable'}};
   }
-  if (
-    url.protocol !== 'http:' ||
-    url.hostname !== '127.0.0.1' ||
-    url.port !== String(match.port) ||
-    url.pathname !== path ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return null;
-  }
-  return url.toString();
+}
+
+export function workspaceFetcher(prefix: string): typeof fetch {
+  return (path, init) => {
+    if (typeof path !== 'string' || !/^\/v1\/(admin|operations)\//.test(path) ||
+        (prefix !== '' && prefix !== EDUCATION_API)) throw new Error('Invalid workspace request');
+    // The Admin and Operations clients have already validated the relative path.
+    return fetch(prefix + path, init);
+  };
 }

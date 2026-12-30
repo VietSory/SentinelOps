@@ -555,7 +555,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
             # Education OIDC Operations: network disconnect -> natural Retry -> 401 re-login
             first_edu_token = oidc_login(page, "/ui/", EDU_CLIENT_ID, "vi", navigate=False)
-            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/?lang=vi", secrets, "edu_ops")
+            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/", secrets, "edu_ops")
             assert_no_admin_settings_on_ops(page, "edu_ops")
             panel = page.get_by_test_id("external-incidents-section")
             err_box = panel.get_by_test_id("external-incidents-error")
@@ -620,7 +620,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             page.goto(f"{ECOM_ORIGIN}/ui/admin/?lang=en", wait_until="networkidle")
             switch_workspace(page, "ecommerce", "education", "select_edu_admin_gate")
             oidc_login(page, "/ui/admin/", EDU_CLIENT_ID, "en", navigate=False)
-            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/admin/?lang=en", secrets, "edu_admin")
+            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/admin/", secrets, "edu_admin")
             _assert_no_token_leak(page, secrets, "edu_admin")
             page.get_by_label("Workspace name").fill("Education Renamed")
             page.get_by_role("button", name="Save").click()
