@@ -15,7 +15,8 @@ locals {
     api     = ["/ui", "/ui/*", "/v1/*", "/ready", "/ready/incidents"]
     grafana = ["/grafana", "/grafana/*"]
   }
-  education_paths = ["/ui", "/ui/*", "/v1/*"]
+  education_paths           = ["/ui", "/ui/*", "/v1/*"]
+  education_workspace_paths = ["/v1/workspaces/education/ui/auth-config", "/v1/workspaces/education/v1/admin/*", "/v1/workspaces/education/v1/operations/*"]
   # AWS managed CachingDisabled and AllViewer. Forward Host, Authorization,
   # cookies and query strings (OAuth state/code), never cache authenticated data.
   # Managed-CachingDisabled; verified with `aws cloudfront list-cache-policies --type managed`.
@@ -205,6 +206,27 @@ resource "aws_lb_listener_rule" "education_fallback_deny" {
   condition {
     host_header {
       values = [aws_cloudfront_distribution.education[0].domain_name]
+    }
+  }
+}
+
+# Same-origin Education UI calls under the Ecommerce CloudFront host.
+resource "aws_lb_listener_rule" "education_workspace_allow" {
+  count        = var.edge_enabled && var.workspaces_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.edge[0].arn
+  priority     = 6
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.edge["education"].arn
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.edge[0].domain_name]
+    }
+  }
+  condition {
+    path_pattern {
+      values = local.education_workspace_paths
     }
   }
 }

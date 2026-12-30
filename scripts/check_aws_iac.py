@@ -577,8 +577,8 @@ def assert_operator_identity(blocks: dict[str, dict]) -> list[str]:
         ('allowed_oauth_flows', '["code"]'),
         ('allowed_oauth_scopes', '["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]'),
         ('explicit_auth_flows', '["ALLOW_REFRESH_TOKEN_AUTH"]'),
-        ('callback_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]'),
-        ('logout_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]'),
+        ('callback_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]'),
+        ('logout_urls', '["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"]'),
         ('default_redirect_uri', '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"'),
     ):
         if education.get(name) != [value]:
@@ -696,7 +696,8 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
                 'aws_lb_listener_rule.edge_allow_grafana_jaeger_module', 'aws_lb_listener_rule.edge_allow',
                 'aws_lb_listener_rule.edge_allow_readiness',
                 'aws_lb_listener_rule.education_deny', 'aws_lb_listener_rule.education_allow',
-                'aws_lb_listener_rule.education_fallback_deny'}:
+                'aws_lb_listener_rule.education_fallback_deny',
+                'aws_lb_listener_rule.education_workspace_allow'}:
             raise ValueError('edge permits only the declared deny/default and allow path rules')
         if key.startswith(('aws_vpc_security_group_ingress_rule.', 'aws_security_group_rule.')):
             assignments = _assignments(body)
@@ -756,6 +757,19 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
         raise ValueError('edge invariant: aws_lb_listener_rule.education_allow requires values = local.education_paths')
     require('aws_lb_listener_rule.education_fallback_deny', 'type', '"fixed-response"')
     require('aws_lb_listener_rule.education_fallback_deny', 'status_code', '"403"')
+    ws_rule = 'aws_lb_listener_rule.education_workspace_allow'
+    require(ws_rule, 'count', 'var.edge_enabled && var.workspaces_enabled ? 1 : 0')
+    require(ws_rule, 'listener_arn', 'aws_lb_listener.edge[0].arn')
+    require(ws_rule, 'priority', '6')
+    require(ws_rule, 'type', '"forward"')
+    require(ws_rule, 'target_group_arn', 'aws_lb_target_group.edge["education"].arn')
+    ws_conditions = _child_blocks(blocks[ws_rule]['body'], 'condition')
+    if (len(ws_conditions) != 2
+            or sum(1 for c in ws_conditions if 'host_header' in c
+                   and _assignments(c).get('values') == ['[aws_cloudfront_distribution.edge[0].domain_name]']) != 1
+            or sum(1 for c in ws_conditions if 'path_pattern' in c
+                   and _assignments(c).get('values') == ['local.education_workspace_paths']) != 1):
+        raise ValueError('education_workspace_allow must match only the Ecommerce CloudFront Host and local.education_workspace_paths')
     require('aws_lb_listener_rule.edge_deny', 'priority', '2')
     require('aws_lb_listener_rule.edge_deny', 'type', '"fixed-response"')
     require('aws_lb_listener_rule.edge_deny', 'status_code', '"403"')
@@ -797,6 +811,9 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
         raise ValueError('edge allow paths must be exactly UI, v1 API, the two readiness routes and Grafana')
     if _locals().get('education_paths') != ['["/ui", "/ui/*", "/v1/*"]']:
         raise ValueError('education allow paths must be exactly UI and v1 API')
+    if _locals().get('education_workspace_paths') != [
+            '["/v1/workspaces/education/ui/auth-config", "/v1/workspaces/education/v1/admin/*", "/v1/workspaces/education/v1/operations/*"]']:
+        raise ValueError('education_workspace_paths must be exactly the three same-origin Education workspace paths')
     backends_expr = re.search(r'^\s*edge_backends = (merge\(.*?\n\s*\))', edge, re.MULTILINE | re.DOTALL)
     expected_backends = (
         'merge({api={port=var.edge_api_node_port,health="/health"}'
