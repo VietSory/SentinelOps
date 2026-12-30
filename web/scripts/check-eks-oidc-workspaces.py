@@ -59,7 +59,9 @@ COMMERCE_MARKERS = (
     "INC-COMMERCE-ONLY",
 )
 EDU_INCIDENT_ID = "dslo-1111222233334444"
-WS_LABEL = re.compile(r"^workspace$", re.I)
+EDU_PREFIX = "/v1/workspaces/education"
+WS_TRIGGER_LABEL = re.compile(r"(quản lý workspace|manage workspace)", re.I)
+ADMIN_SETTINGS_LABEL = re.compile(r"^(cấu hình admin|admin settings)$", re.I)
 LOGIN_BUTTON = re.compile(r"Cognito|Đăng nhập|Sign in", re.I)
 RETRY_BUTTON = re.compile(r"^(Thử lại|Retry)$", re.I)
 REFRESH_EXT_BUTTON = re.compile(r"(Làm mới sự cố dịch vụ ngoài|Refresh external incidents)", re.I)
@@ -170,6 +172,28 @@ def _assert_clean_switch_url(url: str, expected_origin: str, expected_path: str,
             raise AssertionError("Token leaked in switch URL")
 
 
+def _assert_same_origin_url(url: str, expected_url: str, secrets: set[str], label: str) -> None:
+    if url != expected_url:
+        raise AssertionError(f"Expected unchanged URL {expected_url} ({label}), got {url}")
+    parsed = urlsplit(url)
+    expected = urlsplit(ECOM_ORIGIN)
+    if (parsed.scheme, parsed.netloc) != ("https", expected.netloc):
+        raise AssertionError(f"Expected ECOM_ORIGIN URL ({label}): {url}")
+    if parsed.fragment or parsed.username or parsed.password:
+        raise AssertionError(f"Forbidden fragment/userinfo in URL ({label}): {url}")
+    for secret in secrets:
+        if secret and secret in url:
+            raise AssertionError(f"Token leaked in URL ({label})")
+
+
+def _strip_edu_prefix(path: str) -> str | None:
+    if path == EDU_PREFIX:
+        return "/"
+    if path.startswith(EDU_PREFIX + "/"):
+        return path[len(EDU_PREFIX):]
+    return None
+
+
 def run_self_test() -> dict[str, Any]:
     workspaces = build_workspaces()
     configs = build_auth_configs(workspaces)
@@ -187,6 +211,10 @@ def run_self_test() -> dict[str, Any]:
 
     _assert_clean_switch_url(f"{ECOM_ORIGIN}/ui/?lang=vi", ECOM_ORIGIN, "/ui/", "vi", {"tok-secret"})
     _assert_clean_switch_url(f"{ECOM_ORIGIN}/ui/admin/?lang=en", ECOM_ORIGIN, "/ui/admin/", "en", {"tok-secret"})
+    _assert_same_origin_url(f"{ECOM_ORIGIN}/ui/?lang=vi", f"{ECOM_ORIGIN}/ui/?lang=vi", {"tok-secret"}, "self-test")
+    assert _strip_edu_prefix(f"{EDU_PREFIX}/ui/auth-config") == "/ui/auth-config"
+    assert _strip_edu_prefix(f"{EDU_PREFIX}/v1/admin/workspace") == "/v1/admin/workspace"
+    assert _strip_edu_prefix("/v1/incidents") is None
 
     sign, jwk = make_signer()
     tok = sign({"iss": ISSUER, "client_id": EDU_CLIENT_ID, "scope": f"{READ_SCOPE} {ADMIN_SCOPE}"})
@@ -208,8 +236,9 @@ def run_self_test() -> dict[str, Any]:
         "self_test": "passed",
         "checks": [
             "distinct_client_ids",
-            "shared_port_443_distinct_cloudfront_origins",
+            "shared_port_443_distinct_cloudfront_metadata_origins",
             "edu_external_only_no_approval_scope",
+            "same_origin_and_edu_prefix_helpers",
             "switch_url_validation",
             "rs256_signer",
             "external_incident_fixture_and_commerce_marker_guard",
@@ -247,7 +276,7 @@ def _assert_no_token_leak(page, secrets: set[str], label: str) -> None:
 
 
 def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[str, Any]:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     if not (dist_dir / "index.html").is_file():
         raise FileNotFoundError(f"Missing dist index.html: {dist_dir / 'index.html'}")
@@ -269,6 +298,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         "revoked_token_reused": [],
         "token_client_mismatches": [],
         "unexpected_auth_headers": [],
+        "edu_origin_requests": [],
         "edu_ext_mode": "abort",
         "edu_external_attempts": [],
         "edu_commerce_calls": [],
@@ -288,14 +318,20 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         query = parse_qs(url.query)
         auth = req.headers.get("authorization", "")
 
+        if origin == EDU_ORIGIN:
+            state["edu_origin_requests"].append(f"{req.method} {req.url}")
+            route.fulfill(status=500, json={"error": "must_not_request_edu_origin"})
+            return
+
+        edu_subpath = _strip_edu_prefix(url.path) if origin == ECOM_ORIGIN else None
         if auth:
-            if origin not in configs:
+            if origin != ECOM_ORIGIN:
                 state["unexpected_auth_headers"].append(f"{origin}{url.path}")
             elif auth.startswith("Bearer "):
                 tok = auth[len("Bearer "):]
                 if tok in state["revoked_tokens"]:
                     state["revoked_token_reused"].append(f"{origin}{url.path}")
-                expected_client = EDU_CLIENT_ID if origin == EDU_ORIGIN else ECOM_CLIENT_ID
+                expected_client = EDU_CLIENT_ID if edu_subpath is not None else ECOM_CLIENT_ID
                 tok_client = state["token_clients"].get(tok)
                 if tok_client != expected_client:
                     state["token_client_mismatches"].append(f"{origin}{url.path}:{tok_client}")
@@ -330,12 +366,11 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
         if req.url == JWKS_URL:
             route.fulfill(json={"keys": [jwk]})
             return
-        if origin not in configs:
+        if origin != ECOM_ORIGIN:
             state["external_calls"].append(req.url)
             route.abort()
             return
 
-        cfg = configs[origin]
         p = url.path
         if p in ("/ui/", "/ui/admin", "/ui/admin/", "/ui/callback"):
             route.fulfill(path=dist_dir / "index.html", content_type="text/html")
@@ -349,15 +384,18 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                 route.fulfill(status=404)
             return
         if p == "/ui/auth-config":
-            route.fulfill(json=cfg)
+            route.fulfill(json=configs[ECOM_ORIGIN])
             return
 
-        if origin == EDU_ORIGIN:
-            if any(p.startswith(prefix) for prefix in COMMERCE_PATHS):
+        if edu_subpath is not None:
+            if edu_subpath == "/ui/auth-config":
+                route.fulfill(json=configs[EDU_ORIGIN])
+                return
+            if any(edu_subpath.startswith(prefix) for prefix in COMMERCE_PATHS):
                 state["edu_commerce_calls"].append(f"{req.method} {p}")
                 route.fulfill(status=500, json={"error": "education_must_not_call_commerce"})
                 return
-            if p == "/v1/operations/external-incidents":
+            if edu_subpath == "/v1/operations/external-incidents":
                 state["edu_external_calls"].append(f"{req.method} {p}")
                 ext_mode = state["edu_ext_mode"]
                 state["edu_external_attempts"].append(ext_mode)
@@ -374,9 +412,9 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                     return
                 route.fulfill(json={"items": [copy.deepcopy(edu_incident)], "total": 1, "limit": 100, "offset": 0})
                 return
-            if p.startswith("/v1/admin/"):
+            if edu_subpath.startswith("/v1/admin/"):
                 state["edu_admin_calls"].append(f"{req.method} {p}")
-                if p == "/v1/admin/workspace" and req.method == "PUT":
+                if edu_subpath == "/v1/admin/workspace" and req.method == "PUT":
                     body = req.post_data_json or {}
                     ws_obj = workspaces["education"]
                     if body.get("revision") != ws_obj["revision"]:
@@ -385,57 +423,119 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
                     ws_obj["name"] = str(body.get("name", "")).strip()
                     ws_obj["revision"] += 1
                     configs[EDU_ORIGIN]["workspace"] = copy.deepcopy(ws_obj)
-                    for item in configs[ECOM_ORIGIN]["workspaces"]:
-                        if item["id"] == "education":
-                            item.update(ws_obj)
-                    for item in configs[EDU_ORIGIN]["workspaces"]:
-                        if item["id"] == "education":
-                            item.update(ws_obj)
+                    for cfg in configs.values():
+                        for item in cfg["workspaces"]:
+                            if item["id"] == "education":
+                                item.update(ws_obj)
                     route.fulfill(json=ws_obj)
                     return
-                if p == "/v1/admin/endpoints":
+                if edu_subpath == "/v1/admin/workspace" and req.method == "GET":
+                    route.fulfill(json=workspaces["education"])
+                    return
+                if edu_subpath == "/v1/admin/endpoints":
                     route.fulfill(json={"items": [], "total": 0})
                     return
-                if p == "/v1/admin/discovery":
+                if edu_subpath == "/v1/admin/discovery":
                     route.fulfill(json={"items": []})
                     return
+            route.fulfill(status=404, json={"code": "not_found"})
+            return
 
-        if origin == ECOM_ORIGIN:
-            state["ecom_calls"].append(f"{req.method} {p}")
-            if p == "/ready/incidents":
-                route.fulfill(json={"ready": True})
+        state["ecom_calls"].append(f"{req.method} {p}")
+        if p == "/ready/incidents":
+            route.fulfill(json={"ready": True})
+            return
+        if p == "/v1/incidents":
+            route.fulfill(json={"items": [], "next_cursor": None})
+            return
+        if p.startswith("/v1/admin/"):
+            state["ecom_admin_calls"].append(f"{req.method} {p}")
+            if state.get("deny_admin"):
+                route.fulfill(status=403, json={"code": "admin_scope_required"})
                 return
-            if p == "/v1/incidents":
-                route.fulfill(json={"items": [], "next_cursor": None})
+            if p == "/v1/admin/workspace" and req.method == "GET":
+                route.fulfill(json=workspaces["ecommerce"])
                 return
-            if p.startswith("/v1/admin/"):
-                state["ecom_admin_calls"].append(f"{req.method} {p}")
-                if state.get("deny_admin"):
-                    route.fulfill(status=403, json={"code": "admin_scope_required"})
-                    return
-                if p == "/v1/admin/workspace" and req.method == "GET":
-                    route.fulfill(json=workspaces["ecommerce"])
-                    return
 
         route.fulfill(status=404, json={"code": "not_found"})
 
-    def oidc_login(page, origin: str, path: str, expected_client_id: str, lang: str) -> str:
-        page.goto(f"{origin}{path}?lang={lang}", wait_until="networkidle")
+    def visible_workspace_trigger(page, label: str):
+        triggers = page.get_by_test_id("workspace-selector").locator("visible=true")
+        expect(triggers).to_have_count(1, timeout=10000)
+        trigger = triggers.first
+        if not trigger.evaluate("el => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'"):
+            raise AssertionError(f"Workspace selector trigger must be a button ({label})")
+        name = ((trigger.get_attribute("aria-label") or "") + " " + trigger.inner_text()).strip()
+        if not WS_TRIGGER_LABEL.search(name):
+            raise AssertionError(f"Unexpected workspace trigger label ({label}): {name!r}")
+        return trigger
+
+    def assert_no_admin_settings_on_ops(page, label: str) -> None:
+        if urlsplit(page.url).path.rstrip("/") != "/ui":
+            raise AssertionError(f"Expected /ui/ path at {label}, got {urlsplit(page.url).path}")
+        for role in ("button", "link"):
+            if page.get_by_role(role, name=ADMIN_SETTINGS_LABEL).locator("visible=true").count():
+                raise AssertionError(f"Admin Settings {role} must not appear on /ui/ ({label})")
+
+    def check_dialog_focus_escape(page, current_id: str, label: str) -> None:
+        trigger = visible_workspace_trigger(page, label)
+        trigger.click()
+        dialog = page.locator("dialog[open]")
+        expect(dialog).to_have_count(1, timeout=5000)
+        current_opt = dialog.get_by_test_id(f"workspace-option-{current_id}")
+        expect(current_opt).to_have_attribute("aria-current", "true")
+        expect(current_opt).to_be_focused(timeout=5000)
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0, timeout=5000)
+        expect(trigger).to_be_focused(timeout=5000)
+
+    def switch_workspace(page, current_id: str, target_id: str, label: str, *, check_reload: bool = True) -> None:
+        before_url = page.url
+        trigger = visible_workspace_trigger(page, label)
+        trigger.click()
+        dialog = page.locator("dialog[open]")
+        expect(dialog).to_have_count(1, timeout=5000)
+        expect(dialog.get_by_test_id(f"workspace-option-{current_id}")).to_have_attribute("aria-current", "true")
+        target_opt = dialog.get_by_test_id(f"workspace-option-{target_id}")
+        expect(target_opt).to_be_visible(timeout=5000)
+        if target_opt.get_attribute("aria-current") == "true":
+            raise AssertionError(f"Target workspace {target_id} must not be current ({label})")
+        target_opt.click()
+        expect(dialog).to_have_count(0, timeout=5000)
+        page.wait_for_load_state("networkidle")
+        _assert_same_origin_url(page.url, before_url, secrets, label)
+        page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
+        _assert_no_token_leak(page, secrets, label)
+        if check_reload:
+            page.reload(wait_until="networkidle")
+            _assert_same_origin_url(page.url, before_url, secrets, f"{label}_reload")
+            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
+            after_trigger = visible_workspace_trigger(page, f"{label}_reload")
+            after_trigger.click()
+            expect(dialog).to_have_count(1, timeout=5000)
+            expect(dialog.get_by_test_id(f"workspace-option-{target_id}")).to_have_attribute("aria-current", "true")
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0, timeout=5000)
+            _assert_no_token_leak(page, secrets, f"{label}_reload")
+
+    def oidc_login(page, path: str, expected_client_id: str, lang: str, *, navigate: bool = True) -> str:
+        if navigate:
+            page.goto(f"{ECOM_ORIGIN}{path}?lang={lang}", wait_until="networkidle")
         page.get_by_role("button", name=LOGIN_BUTTON).click()
         page.wait_for_url(DOMAIN + "/oauth2/authorize?*")
         auth_q = state["authorize"][expected_client_id]
         assert auth_q.get("client_id") == [expected_client_id], auth_q.get("client_id")
-        assert auth_q.get("redirect_uri") == [f"{origin}/ui/callback"], auth_q.get("redirect_uri")
+        assert auth_q.get("redirect_uri") == [f"{ECOM_ORIGIN}/ui/callback"], auth_q.get("redirect_uri")
         if expected_client_id == EDU_CLIENT_ID:
             scopes = (auth_q.get("scope") or [""])[0].split()
             assert not any("remediation.approve" in s for s in scopes), f"Education requested approval scope: {scopes}"
-        page.goto(f"{origin}/ui/callback?code=fixture&state={auth_q['state'][0]}", wait_until="networkidle")
+        page.goto(f"{ECOM_ORIGIN}/ui/callback?code=fixture&state={auth_q['state'][0]}", wait_until="networkidle")
         return state["last_token"][expected_client_id]
 
-    def switch_account(page, client_id: str, target: str) -> None:
+    def switch_account(page, client_id: str, target_path: str) -> None:
         page.get_by_role("button", name=re.compile("Switch account|Đổi tài khoản")).click()
         page.wait_for_url(DOMAIN + "/logout?*")
-        assert parse_qs(urlsplit(page.url).query) == {"client_id": [client_id], "logout_uri": [target]}
+        assert parse_qs(urlsplit(page.url).query) == {"client_id": [client_id], "logout_uri": [ECOM_ORIGIN + target_path]}
         _assert_no_token_leak(page, secrets, "switch_account")
 
     with sync_playwright() as pw:
@@ -447,9 +547,16 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             page.on("pageerror", lambda err: state["page_errors"].append(str(err)))
             ctx.route("**/*", handler)
 
-            # 1) Education OIDC Operations: network disconnect -> natural Retry -> 401 re-login
-            first_edu_token = oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
-            assert urlsplit(page.url).path == "/ui/"
+            # 1) Select Education on ECOM_ORIGIN /ui/?lang=vi (focus/Escape + reload preserves URL & selection)
+            page.goto(f"{ECOM_ORIGIN}/ui/?lang=vi", wait_until="networkidle")
+            check_dialog_focus_escape(page, "ecommerce", "ops_gate_focus_escape")
+            switch_workspace(page, "ecommerce", "education", "select_edu_ops_gate")
+            state["flows"].append("dialog_focus_escape_and_edu_selection_reload")
+
+            # Education OIDC Operations: network disconnect -> natural Retry -> 401 re-login
+            first_edu_token = oidc_login(page, "/ui/", EDU_CLIENT_ID, "vi", navigate=False)
+            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/?lang=vi", secrets, "edu_ops")
+            assert_no_admin_settings_on_ops(page, "edu_ops")
             panel = page.get_by_test_id("external-incidents-section")
             err_box = panel.get_by_test_id("external-incidents-error")
             err_box.wait_for()
@@ -473,7 +580,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             _assert_no_token_leak(page, secrets, "edu_ops_retry")
             _assert_no_commerce_text(page.locator("body").inner_text(), "edu_ops_retry")
             assert not state["edu_commerce_calls"], f"Education called commerce APIs: {state['edu_commerce_calls']}"
-            assert any(call == "GET /v1/operations/external-incidents" for call in state["edu_external_calls"]), state["edu_external_calls"]
+            assert f"GET {EDU_PREFIX}/v1/operations/external-incidents" in state["edu_external_calls"], state["edu_external_calls"]
             state["flows"].append("edu_oidc_ops_natural_retry")
 
             state["edu_ext_mode"] = "unauthorized"
@@ -489,7 +596,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             state["flows"].append("edu_oidc_ops_401_clears_session")
 
             state["edu_ext_mode"] = "ok"
-            relogin_edu_token = oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
+            relogin_edu_token = oidc_login(page, "/ui/", EDU_CLIENT_ID, "vi", navigate=False)
             assert relogin_edu_token != first_edu_token
             panel.get_by_test_id(f"external-incident-{EDU_INCIDENT_ID}").wait_for()
             _assert_no_token_leak(page, secrets, "edu_ops_relogin")
@@ -497,24 +604,23 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             assert not state["edu_commerce_calls"], f"Education called commerce APIs: {state['edu_commerce_calls']}"
             state["flows"].append("edu_oidc_ops_relogin_fresh_token")
 
-            # 2) Switch Education -> Ecommerce over HTTPS (session cleared, only lang kept)
-            page.get_by_role("combobox", name=WS_LABEL).select_option("ecommerce")
-            page.wait_for_url(f"{ECOM_ORIGIN}/ui/?lang=vi")
-            _assert_clean_switch_url(page.url, ECOM_ORIGIN, "/ui/", "vi", secrets)
-            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
-            _assert_no_token_leak(page, secrets, "switch_edu_to_ecom")
+            # 2) Switch Education -> Ecommerce on ECOM_ORIGIN (session cleared, URL & selection preserved on reload)
+            switch_workspace(page, "education", "ecommerce", "switch_edu_to_ecom_ops")
             state["flows"].append("switch_edu_to_ecom_ops_clears_session")
 
-            # 3) Ecommerce OIDC Operations login uses its own client_id and workspace
-            ecom_ops_token = oidc_login(page, ECOM_ORIGIN, "/ui/", ECOM_CLIENT_ID, "vi")
+            # 3) Ecommerce OIDC Operations login uses its own client_id on ECOM_ORIGIN
+            ecom_ops_token = oidc_login(page, "/ui/", ECOM_CLIENT_ID, "vi", navigate=False)
             assert ecom_ops_token not in (first_edu_token, relogin_edu_token)
+            assert_no_admin_settings_on_ops(page, "ecom_ops")
             _assert_no_token_leak(page, secrets, "ecom_ops")
             assert any(call == "GET /ready/incidents" for call in state["ecom_calls"]), state["ecom_calls"]
             state["flows"].append("ecom_oidc_ops")
 
-            # 4) Education Admin OIDC + rename + no commerce + switch to Ecommerce Admin
-            oidc_login(page, EDU_ORIGIN, "/ui/admin/", EDU_CLIENT_ID, "en")
-            assert urlsplit(page.url).path.startswith("/ui/admin")
+            # 4) Education Admin OIDC on ECOM_ORIGIN + rename + no commerce + switch to Ecommerce Admin
+            page.goto(f"{ECOM_ORIGIN}/ui/admin/?lang=en", wait_until="networkidle")
+            switch_workspace(page, "ecommerce", "education", "select_edu_admin_gate")
+            oidc_login(page, "/ui/admin/", EDU_CLIENT_ID, "en", navigate=False)
+            _assert_same_origin_url(page.url, f"{ECOM_ORIGIN}/ui/admin/?lang=en", secrets, "edu_admin")
             _assert_no_token_leak(page, secrets, "edu_admin")
             page.get_by_label("Workspace name").fill("Education Renamed")
             page.get_by_role("button", name="Save").click()
@@ -524,15 +630,11 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
             assert not state["edu_commerce_calls"], f"Education Admin called commerce: {state['edu_commerce_calls']}"
             state["flows"].append("edu_oidc_admin_rename")
 
-            page.get_by_role("combobox", name=WS_LABEL).select_option("ecommerce")
-            page.wait_for_url(f"{ECOM_ORIGIN}/ui/admin/?lang=en")
-            _assert_clean_switch_url(page.url, ECOM_ORIGIN, "/ui/admin/", "en", secrets)
-            page.get_by_role("button", name=LOGIN_BUTTON).wait_for()
-            _assert_no_token_leak(page, secrets, "switch_edu_to_ecom_admin")
+            switch_workspace(page, "education", "ecommerce", "switch_edu_to_ecom_admin")
             state["flows"].append("switch_edu_to_ecom_admin_clears_session")
 
             # 5) Ecommerce Admin verifies GET /v1/admin/workspace and renders read-only core services
-            oidc_login(page, ECOM_ORIGIN, "/ui/admin/", ECOM_CLIENT_ID, "en")
+            oidc_login(page, "/ui/admin/", ECOM_CLIENT_ID, "en", navigate=False)
             page.get_by_test_id("ecommerce-core-services").wait_for()
             assert "GET /v1/admin/workspace" in state["ecom_admin_calls"], state["ecom_admin_calls"]
             _assert_no_token_leak(page, secrets, "ecom_admin")
@@ -540,23 +642,26 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
             # A valid OAuth scope does not imply membership in the workspace admin group.
             state["deny_admin"] = True
-            oidc_login(page, ECOM_ORIGIN, "/ui/admin/", ECOM_CLIENT_ID, "en")
+            oidc_login(page, "/ui/admin/", ECOM_CLIENT_ID, "en")
             page.get_by_role("alert").filter(has_text="403").wait_for()
             assert not page.get_by_role("button", name="Retry").count()
             assert page.get_by_role("button", name="Back to Operations").count()
-            switch_account(page, ECOM_CLIENT_ID, ECOM_ORIGIN + "/ui/admin/")
+            switch_account(page, ECOM_CLIENT_ID, "/ui/admin/")
             state["flows"].append("ecom_admin_denied_switch_account")
 
             state["edu_ext_mode"] = "forbidden"
-            oidc_login(page, EDU_ORIGIN, "/ui/", EDU_CLIENT_ID, "vi")
+            page.goto(f"{ECOM_ORIGIN}/ui/?lang=vi", wait_until="networkidle")
+            switch_workspace(page, "ecommerce", "education", "select_edu_ops_forbidden", check_reload=False)
+            oidc_login(page, "/ui/", EDU_CLIENT_ID, "vi", navigate=False)
             page.get_by_role("alert").filter(has_text="403").wait_for()
             assert not SESSION_EXPIRED_RE.search(page.locator("body").inner_text())
             assert not panel.count()
             page.get_by_role("button", name=re.compile("^en$", re.I)).click()
             page.get_by_role("alert").filter(has_text="permission").wait_for()
-            switch_account(page, EDU_CLIENT_ID, EDU_ORIGIN + "/ui/")
+            switch_account(page, EDU_CLIENT_ID, "/ui/")
             state["flows"].append("edu_ops_denied_switch_account")
 
+            assert not state["edu_origin_requests"], f"Unexpected EDU_ORIGIN requests: {state['edu_origin_requests']}"
             assert not state["revoked_token_reused"], f"Revoked token reused: {state['revoked_token_reused']}"
             assert not state["token_client_mismatches"], f"Client/origin token mismatch: {state['token_client_mismatches']}"
             assert not state["unexpected_auth_headers"], f"Auth header leaked off-origin: {state['unexpected_auth_headers']}"
@@ -569,6 +674,7 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
     report = {
         "ok": True,
         "flows": state["flows"],
+        "edu_origin_requests": state["edu_origin_requests"],
         "edu_external_attempts": state["edu_external_attempts"],
         "edu_commerce_calls": state["edu_commerce_calls"],
         "edu_external_calls": state["edu_external_calls"],
