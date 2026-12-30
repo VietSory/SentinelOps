@@ -37,7 +37,8 @@ EDU_SERVICE = "tuition-service"
 EDU_ROUTE = "/v1/tuition/estimate"
 WORKSPACES = ("ecommerce", "education")
 LOGIN_INPUT = 'input[aria-label="API access token"]'
-WS_LABEL = re.compile(r"^workspace$", re.I)
+WS_TRIGGER_LABEL = re.compile(r"(quản lý workspace|manage workspace)", re.I)
+ADMIN_SETTINGS_LABEL = re.compile(r"^(cấu hình admin|admin settings)$", re.I)
 
 
 def _redact(text: str, secrets: set[str]) -> str:
@@ -159,13 +160,48 @@ def _check_no_token_leak(page: Page, secrets: set[str], label: str) -> None:
         _assert_no_secret(f"{c.get('name', '')}={c.get('value', '')}", secrets, f"cookie:{label}")
 
 
-def _switch_workspace(page: Page, target: dict[str, Any], target_id: str, secrets: set[str], label: str) -> None:
-    select = page.get_by_label(WS_LABEL)
-    select.wait_for(state="visible", timeout=10000)
-    options = select.evaluate("el => Array.from(el.options).map(o => ({v: o.value, t: o.textContent || ''}))")
-    match = next((o for o in options if o["v"] == target_id or f":{target['port']}" in o["v"]), None)
-    if not match:
-        raise AssertionError(f"Workspace selector missing option for {target_id}")
+def _visible_workspace_trigger(page: Page, label: str):
+    triggers = page.get_by_test_id("workspace-selector").locator("visible=true")
+    expect(triggers).to_have_count(1, timeout=10000)
+    trigger = triggers.first
+    if not trigger.evaluate("el => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'"):
+        raise AssertionError(f"Workspace selector trigger must be a button ({label})")
+    name = ((trigger.get_attribute("aria-label") or "") + " " + trigger.inner_text()).strip()
+    if not WS_TRIGGER_LABEL.search(name):
+        raise AssertionError(f"Unexpected workspace trigger label ({label}): {name!r}")
+    return trigger
+
+
+def _assert_no_admin_settings_on_ops(page: Page, label: str) -> None:
+    if urlsplit(page.url).path.rstrip("/") != "/ui":
+        raise AssertionError(f"Expected /ui/ path at {label}, got {urlsplit(page.url).path}")
+    for role in ("button", "link"):
+        if page.get_by_role(role, name=ADMIN_SETTINGS_LABEL).locator("visible=true").count():
+            raise AssertionError(f"Admin Settings {role} must not appear on /ui/ with workspaces ({label})")
+
+
+def _switch_workspace(
+    page: Page,
+    current_id: str,
+    target: dict[str, Any],
+    target_id: str,
+    secrets: set[str],
+    label: str,
+    expected_path: str,
+) -> None:
+    trigger = _visible_workspace_trigger(page, label)
+    trigger.click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_have_count(1, timeout=5000)
+    current_option = dialog.get_by_test_id(f"workspace-option-{current_id}")
+    expect(current_option).to_be_visible(timeout=5000)
+    expect(current_option).to_have_attribute("aria-current", "true")
+    target_option = dialog.get_by_test_id(f"workspace-option-{target_id}")
+    expect(target_option).to_be_visible(timeout=5000)
+    if not target_option.evaluate("el => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'"):
+        raise AssertionError(f"Workspace option {target_id} must be a button ({label})")
+    if target_option.get_attribute("aria-current") == "true":
+        raise AssertionError(f"Target workspace {target_id} must not have aria-current=true ({label})")
     auth_headers: list[str] = []
 
     def on_request(req: Any) -> None:
@@ -178,8 +214,11 @@ def _switch_workspace(page: Page, target: dict[str, Any], target_id: str, secret
     page.on("request", on_request)
     try:
         with page.expect_navigation(url=re.compile(rf"^{re.escape(target['origin'])}"), timeout=10000):
-            select.select_option(value=match["v"])
+            target_option.click()
         page.wait_for_load_state("networkidle", timeout=10000)
+        actual_path = urlsplit(page.url).path
+        if actual_path != expected_path:
+            raise AssertionError(f"Expected path {expected_path} after switching ({label}), got {actual_path}")
         page.locator(LOGIN_INPUT).wait_for(state="visible", timeout=10000)
         if auth_headers:
             raise AssertionError(f"Authorization header leaked to {target['origin']} ({label})")
@@ -296,13 +335,12 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             results["checks"]["rename_persisted"] = {"from": ecom_ws["revision"], "to": persisted["revision"]}
             _rename_workspace(page, ecom["port"], orig, persisted["revision"])
 
-            _switch_workspace(page, edu, "education", secrets, "admin-ecom-to-edu")
+            _switch_workspace(page, "ecommerce", edu, "education", secrets, "admin-ecom-to-edu", "/ui/admin/")
             results["checks"]["admin_switch_isolated"] = True
 
             label[0] = "education-admin"
-            if not urlsplit(page.url).path.startswith("/ui/admin"):
-                page.goto(f"{edu['origin']}/ui/admin/?lang=vi", wait_until="networkidle")
             _login(page, edu["admin"], edu["port"])
+            _visible_workspace_trigger(page, "education-admin")
             _ensure_edu_endpoint(page, edu["origin"], edu["port"], edu["admin"])
             edu_text = page.locator("main").inner_text()
             if any(svc in edu_text for svc in CORE_SERVICES):
@@ -347,14 +385,19 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                     expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 results["checks"]["ecommerce_ops_workspace_mode"] = True
             _check_no_overflow(ops, "ecommerce-ops")
+            _assert_no_admin_settings_on_ops(ops, "ecommerce-ops")
+            _visible_workspace_trigger(ops, "ecommerce-ops")
             ops.screenshot(path=str(out_dir / "ecommerce-ops.png"), full_page=True)
             results["screenshots"].append("ecommerce-ops.png")
 
-            _switch_workspace(ops, edu, "education", secrets, "ops-ecom-to-edu")
+            _switch_workspace(ops, "ecommerce", edu, "education", secrets, "ops-ecom-to-edu", "/ui/")
             results["checks"]["ops_switch_isolated"] = True
 
             ops_label[0] = "education-ops"
             _login(ops, edu["op"], edu["port"])
+            _assert_no_admin_settings_on_ops(ops, "education-ops")
+            _visible_workspace_trigger(ops, "education-ops")
+            results["checks"]["no_admin_settings_on_ops"] = True
             edu_ops_text = ops.locator("main").inner_text()
             if any(svc in edu_ops_text for svc in CORE_SERVICES):
                 raise AssertionError("Ecommerce core service leaked into Education Operations")
