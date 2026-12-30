@@ -100,6 +100,7 @@ resource "aws_cognito_user_pool_client" "operator" {
   supported_identity_providers = ["COGNITO"]
   explicit_auth_flows          = ["ALLOW_REFRESH_TOKEN_AUTH"]
   callback_urls                = var.edge_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"] : var.operator_callback_urls
+  logout_urls                  = var.edge_enabled && var.workspaces_enabled ? ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"] : null
   default_redirect_uri         = var.edge_enabled ? "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback" : try(var.operator_callback_urls[0], null)
   access_token_validity        = 15
   id_token_validity            = 15
@@ -150,6 +151,7 @@ resource "aws_cognito_user_pool_client" "education" {
   supported_identity_providers         = ["COGNITO"]
   explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
   callback_urls                        = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]
+  logout_urls                          = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]
   default_redirect_uri                 = "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"
   access_token_validity                = 15
   id_token_validity                    = 15

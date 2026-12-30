@@ -162,7 +162,9 @@ run "private_uncached_https_edge" {
       output.operator_oidc_binding.approval_scope == "sentinelops/remediation.approve" &&
       aws_cognito_user_pool_client.grafana[0].generate_secret &&
       aws_cognito_user_pool_client.operator[0].callback_urls == toset(["https://d123fixture.cloudfront.net/ui/callback"]) &&
+      (aws_cognito_user_pool_client.operator[0].logout_urls == null || length(aws_cognito_user_pool_client.operator[0].logout_urls) == 0) &&
       aws_cognito_user_pool_client.grafana[0].callback_urls == toset(["https://d123fixture.cloudfront.net/grafana/login/generic_oauth"]) &&
+      (aws_cognito_user_pool_client.grafana[0].logout_urls == null || length(aws_cognito_user_pool_client.grafana[0].logout_urls) == 0) &&
       aws_cognito_user_pool_client.grafana[0].allowed_oauth_flows == toset(["code"]) &&
       aws_cognito_user_pool_client.grafana[0].allowed_oauth_scopes == toset(["openid", "email", "profile"])
     )
