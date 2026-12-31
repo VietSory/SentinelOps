@@ -130,15 +130,16 @@ run "private_uncached_https_edge" {
       aws_cloudfront_distribution.edge[0].default_cache_behavior[0].cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
       alltrue([for behavior in aws_cloudfront_distribution.edge[0].ordered_cache_behavior :
         behavior.viewer_protocol_policy == "https-only" &&
-        behavior.cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
-        behavior.origin_request_policy_id == "216adef6-5c7f-47e4-b989-5492eafa07d3" &&
+        (behavior.path_pattern == "/ui/assets/*" ? behavior.compress && toset(behavior.allowed_methods) == toset(["GET", "HEAD"]) :
+          behavior.cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
+        behavior.origin_request_policy_id == "216adef6-5c7f-47e4-b989-5492eafa07d3") &&
         one(behavior.function_association).event_type == "viewer-request"
       ]) &&
       length(aws_cloudfront_distribution.edge[0].custom_error_response) == 11 &&
       alltrue([for error in aws_cloudfront_distribution.edge[0].custom_error_response : error.error_caching_min_ttl == 0]) &&
-      toset([for behavior in aws_cloudfront_distribution.edge[0].ordered_cache_behavior : behavior.path_pattern]) == toset(["/v1/*", "/ui/*", "/grafana/*"])
+      toset([for behavior in aws_cloudfront_distribution.edge[0].ordered_cache_behavior : behavior.path_pattern]) == toset(["/ui/assets/*", "/v1/*", "/ui/*", "/grafana/*"])
     )
-    error_message = "All behaviors require HTTPS, disabled caching and the path filter."
+    error_message = "HTTPS and the path filter are required. Only static assets may be cached."
   }
   assert {
     condition = (

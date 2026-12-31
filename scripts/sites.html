@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Cổng ứng dụng</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5fa;color:#10243e;font:16px/1.5 "Segoe UI",system-ui,sans-serif;display:grid;place-items:center;min-height:100svh;padding:32px}
+main{width:min(960px,100%);display:grid;grid-template-columns:46% 54%;border-radius:24px;background:white;box-shadow:0 18px 55px #0e315013;overflow:hidden}
+aside{position:relative;overflow:hidden;padding:42px;color:white;background:linear-gradient(155deg,#0e2447 15%,#134582 72%,#216893);display:flex;flex-direction:column;min-height:544px}
+.brand{display:flex;align-items:center;gap:12px;font-size:18px;font-weight:650}
+.brand svg{color:#87eddb}
+aside h2{font:600 38px/1.2 Cambria,serif;margin:64px 0 10px}
+aside p{color:#d5e6fc;max-width:295px;margin:0}
+.art{position:absolute;left:0;bottom:-3px;width:100%}
+section{align-self:center;padding:48px 64px}
+h1{font-size:30px;line-height:1.25;letter-spacing:-.6px;margin:0}
+p{color:#4c637c;margin:10px 0 28px}
+label{font-size:15px;font-weight:600;display:block;margin:18px 0 7px}
+input,button,a{font:inherit;border-radius:10px}
+input{border:1px solid #b9c8da;padding:12px 13px;width:100%;background:#fff;color:#142943}
+:focus-visible{outline:3px solid #4385e4;outline-offset:3px}
+button{font-weight:650;cursor:pointer;border:0;min-height:46px}
+.primary{background:#1454be;color:white;margin-top:26px;padding:13px 20px;display:flex;justify-content:space-between;align-items:center;width:100%}
+.primary:hover{background:#103f97}
+[role=alert]{color:#a52329;font-size:14px;margin:12px 0 0}
+a{display:flex;align-items:center;gap:16px;padding:18px;margin-top:16px;border:1px solid #d5dfeb;color:inherit;text-decoration:none}
+a:hover{border-color:#1454be;background:#f4f9ff}
+a svg{width:32px;flex:none;color:#1454be}
+a+a svg{color:#007969}
+a span{flex:1;font-weight:650}
+small{display:block;font-weight:400;color:#49617a;margin-top:4px}
+.exit{color:#345271;background:none;margin-top:22px;text-decoration:underline;text-underline-offset:4px;padding:0}
+.login .home,.home .login{display:none}
+@media(max-width:850px){section{padding:34px}aside{padding:32px}}
+@media(max-width:680px){body{padding:16px}main{display:block;border-radius:18px}aside{min-height:106px;justify-content:center;padding:22px}aside p,aside h2{display:none}.art{width:155px;left:auto;right:-24px;opacity:.7}section{padding:30px 22px}h1{font-size:26px}a{padding:14px;gap:12px}}
+</style>
+</head>
+<body class="{{mode}}">
+<main>
+<aside>
+  <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="14" height="14" rx="4"/><circle cx="27" cy="9" r="7" fill="white"/><rect x="2" y="20" width="14" height="14" rx="4" fill="white"/><rect x="20" y="20" width="14" height="14" rx="4"/></svg>Cổng ứng dụng</div>
+  <h2>Học tập và<br>mua sắm</h2>
+  <p>Dùng một tài khoản để truy cập Cổng sinh viên và cửa hàng Phím &amp; Gear.</p>
+  <svg class="art" viewBox="0 0 440 216" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="300" cy="108" r="88" fill="#3988ba" opacity=".4"/>
+    <g stroke="#88deee" opacity=".65"><path d="M0 166l102-54 140 70 198-99M0 193l102-54 140 70 198-99M0 219l102-54 140 70 198-99"/></g>
+    <g stroke="#b1e0fc" stroke-width="2" fill="#153e77"><path d="M62 142l174-69 134 58-175 77z"/><path d="M62 142v11l133 65 175-77v-10l-175 77z"/><path d="M95 138l137-54 104 47-139 59z" fill="#2261a4"/></g>
+    <path stroke="#b1e0fc" stroke-width="7" stroke-dasharray="8 8" d="M122 136l110-43m-92 51 110-43m-92 51 110-43m-92 51 110-43"/>
+    <path stroke="#97eedb" stroke-width="7" d="M206 168l64-27"/>
+    <g fill="#16538a" stroke="#97eedb" stroke-width="2.6"><path d="M89 62v46q62 38 125 0V62"/><path fill="#15396d" d="M47 57l104-39 104 39-104 41z"/><path d="M151 56l-80 9v41" fill="none"/><path d="M66 122l5-17 5 17z" fill="#97eedb"/></g>
+    <path stroke="white" stroke-width="2" d="M345 44v17m-8-8h16m39 11v10m-5-5h10M24 115v12m-6-6h12"/>
+  </svg>
+</aside>
+<section class="login">
+  <h1>Đăng nhập</h1>
+  <p>Nhập thông tin tài khoản để tiếp tục.</p>
+  <form method="post" action="/ui/sites/login">
+    <input type="hidden" name="next" value="{{target}}">
+    <label for="username">Tên đăng nhập</label>
+    <input id="username" name="username" autocomplete="username" autocapitalize="none" required maxlength="80">
+    <label for="password">Mật khẩu</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+    <div role="alert">{{error}}</div>
+    <button class="primary">Đăng nhập <span aria-hidden="true">→</span></button>
+  </form>
+</section>
+<section class="home">
+  <h1>Chọn ứng dụng</h1>
+  <p>Bạn có thể chuyển ứng dụng bất cứ lúc nào.</p>
+  <a href="student/"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12l14-6 14 6-14 6zM7 15v8q9 6 18 0v-8M30 12v11"/></svg><span>Cổng sinh viên<small>Xem điểm, đăng ký học phần</small></span>→</a>
+  <a href="shop/"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 10h22l1 17H4zM11 14V8a5 5 0 0110 0v6"/></svg><span>Phím &amp; Gear<small>Khám phá thiết bị và phụ kiện</small></span>→</a>
+  <form method="post" action="/ui/sites/logout"><button class="exit">Đăng xuất</button></form>
+</section>
+</main>
+</body>
+</html>

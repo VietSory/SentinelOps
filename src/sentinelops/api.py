@@ -254,6 +254,10 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             from urllib.parse import urlsplit
             issuer = urlsplit(settings.oidc.issuer)
             origin = f'{issuer.scheme}://{issuer.netloc}'
+            if request.url.path.startswith('/ui/assets/'):
+                response.headers['Strict-Transport-Security'] = 'max-age=31536000'
+            if request.url.path.startswith('/ui/sites/') and 'Content-Security-Policy' in response.headers:
+                return response
             response.headers['Content-Security-Policy'] = UI_HEADERS['Content-Security-Policy'].replace(
                 "connect-src 'self'", f"connect-src 'self' {settings.oidc.login_domain} {origin}")
         return response

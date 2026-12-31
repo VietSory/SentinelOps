@@ -949,6 +949,7 @@ PORTAL_HTML = """<!doctype html>
       </div>
 
       <div class="sidebar-footer">
+        <!-- account-nav -->
         <div class="profile-card">
           <div class="avatar" id="profile-avatar" aria-hidden="true">SV</div>
           <div class="profile-meta">
@@ -1502,12 +1503,14 @@ _ROUTES = {
 }
 
 
-def _forward(port: int, peer: str, method: str, route: str, payload: dict, trace: RequestTrace):
+def _forward(port: int, peer: str, method: str, route: str, payload: dict, trace: RequestTrace, *, portal=False):
     client_id = secrets.token_hex(8)
     headers = {
         "traceparent": f"00-{trace.trace_id}-{client_id}-{trace.flags}",
         "Content-Type": "application/json",
     }
+    if portal:
+        headers["X-Student-Portal"] = "1"
     start = now_ns()
     try:
         with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
@@ -1530,8 +1533,15 @@ def make_handler(
     emitter: OTelHttpEmitter,
     faults: FaultController,
     ports: dict[str, int],
+    *, portal_key: str | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     service = emitter.service_name
+
+    # The shared web account has its own durable enrollment, independent
+    # of the private port-forward data set. Only course-service opens SQLite.
+    portal_store = None
+    if service == "course-service" and store.database and os.environ.get("SITE_COURSES") == "1":
+        portal_store = StudentStore(store.database + ".portal")
 
     class StudentHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1560,7 +1570,7 @@ def make_handler(
                 }
             peer, path = _ROUTES[service][self.command, route]
             if peer in ports:
-                status, result = _forward(ports[peer], peer, self.command, path, payload, trace)
+                status, result = _forward(ports[peer], peer, self.command, path, payload, trace, portal=portal_key is not None)
                 if service != "tuition-service":
                     return status, result
                 if status != 200:
@@ -1572,12 +1582,17 @@ def make_handler(
             if path == "/v1/grades":
                 return 200, store.get_grades()
 
+            courses = store
+            if self.headers.get("X-Student-Portal") == "1":
+                if portal_store is None:
+                    return 503, {"error": "portal_unavailable"}
+                courses = portal_store
             start = now_ns()
             try:
                 if self.command == "POST":
-                    body = store.update_enrollment(str(payload.get("code", "")), str(payload.get("action", "enroll")))
+                    body = courses.update_enrollment(str(payload.get("code", "")), str(payload.get("action", "enroll")))
                 else:
-                    body = store.get_courses()
+                    body = courses.get_courses()
             except KeyError as exc:
                 return 404, {"error": "not_found", "message": str(exc)}
             except (ValueError, RuntimeError) as exc:
@@ -1594,6 +1609,12 @@ def make_handler(
         def _dispatch(self, payload: dict) -> None:
             parsed = urlparse(self.path)
             route = parsed.path
+            if portal_key is not None:
+                supplied = self.headers.get("Authorization", "").encode("latin-1")
+                if not secrets.compare_digest(supplied, ("Bearer " + portal_key).encode()):
+                    return self._send_json(403, {"error": "forbidden"})
+                if (self.command, route) not in _ROUTES[SERVICE_NAME]:
+                    return self._send_json(404, {"error": "not_found"})
             if (self.command, route) in _ROUTES[service]:
                 with emitter.request():
                     start = now_ns()
@@ -1678,7 +1699,15 @@ def main() -> None:
     parser.add_argument("--database")
     parser.add_argument("--otlp-endpoint", default=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"))
     args = parser.parse_args()
-    server, _, _ = create_server(**vars(args))
+    server, emitter, faults = create_server(**vars(args))
+    key = os.environ.get("SITE_STUDENT_KEY")
+    if key:
+        if args.service != SERVICE_NAME or not args.course_port or not args.grade_port or len(key) < 32:
+            raise ValueError("Portal requires a dedicated key and both academic services")
+        ports = {"course-service": args.course_port, "grade-service": args.grade_port}
+        handler = make_handler(StudentStore(), emitter, faults, ports, portal_key=key)
+        gateway = ThreadingHTTPServer(("0.0.0.0", 8105), handler)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
     print(f"{args.service} listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()

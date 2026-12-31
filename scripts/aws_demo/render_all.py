@@ -112,7 +112,7 @@ def endpoint_with_port(value):
     return urlunsplit(parsed._replace(netloc=parsed.netloc + (':443' if parsed.port is None else '')))
 
 
-def render(images, tf, runtime):
+def render(images, tf, runtime, *, hosted_sites=False):
     early_warning = runtime.get('early_warning', False)
     if type(early_warning) is not bool:
         raise ValueError('early_warning must be an explicit boolean')
@@ -183,6 +183,15 @@ def render(images, tf, runtime):
         from scripts.aws_demo.education import attach_workspaces
 
         groups['25-workspaces.yaml'] = attach_workspaces(tf, images, api_docs, worker_docs)
+    if hosted_sites:
+        from scripts.aws_demo.education import attach_sites
+        if '25-workspaces.yaml' not in groups:
+            raise ValueError('Hosted sites require both EKS workspaces')
+        def deployment(docs, name):
+            return next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == name)
+        workspaces = groups['25-workspaces.yaml']
+        workspaces.extend(attach_sites(deployment(worker_docs, 'remediation-controller'),
+                                       deployment(workspaces, 'student-api')))
     # One Namespace definition per namespace; keep dependencies in numbered files.
     namespaces = {}
     for documents in groups.values():
@@ -205,11 +214,12 @@ def main():
     parser.add_argument('--output', type=Path, default=Path('artifacts/aws-demo/k8s'))
     parser.add_argument('--k8s-schema', type=Path,
                         help=f'Path to pinned Kubernetes 1.36.0 swagger.json (or set {SPEC_ENV})')
+    parser.add_argument('--hosted-sites', action='store_true', help='Require the website-access Secrets in both namespaces')
     args = parser.parse_args()
     output = args.output.absolute()
     if output.exists() or output.is_symlink():
         parser.error('output must be a new directory; choose --output for another run')
-    groups = render(read_json(args.images), terraform_values(read_json(args.terraform_outputs)), read_json(args.runtime))
+    groups = render(read_json(args.images), terraform_values(read_json(args.terraform_outputs)), read_json(args.runtime), hosted_sites=args.hosted_sites)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Validate in a sibling staging directory; failed validation never publishes k8s/.
     with tempfile.TemporaryDirectory(prefix='.k8s-render-', dir=output.parent) as private:

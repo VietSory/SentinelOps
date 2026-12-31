@@ -188,7 +188,7 @@ def render(images: dict[str, str]) -> list[dict]:
             'imagePullPolicy': 'IfNotPresent',
             'command': ['python', '-u', '-m', 'scripts.admin_demo.student_api',
                         '--service', name, '--host', '127.0.0.1', '--port', str(port), *extra_args],
-            'env': student_env,
+            'env': list(student_env),
             'ports': [{'name': port_name, 'containerPort': port}],
             'readinessProbe': _loopback_probe(port),
             'livenessProbe': _loopback_probe(port),
@@ -412,3 +412,27 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
                              {'name': 'tmp', 'emptyDir': {'sizeLimit': '64Mi'}}]),
         service,
     ]
+
+
+def attach_sites(controller: dict, student: dict) -> list[dict]:
+    """Enable the authenticated storefront and student portal on an existing edge."""
+    def container(deployment, name):
+        return next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == name)
+
+    def reference(key):
+        return {"name": key, "valueFrom": {"secretKeyRef": {"name": "website-access", "key": key}}}
+
+    ui = container(controller, "operator-ui")
+    ui["env"].extend([reference("SITE_CREDENTIAL"), reference("SITE_STUDENT_KEY")])
+    container(student, "student-api")["env"].append(reference("SITE_STUDENT_KEY"))
+    container(student, "course-service")["env"].append({"name": "SITE_COURSES", "value": "1"})
+    student["spec"]["template"]["metadata"]["annotations"]["sentinelops.io/access"] = "private-portal"
+    service = _service("student-portal", [("portal", 8105)])
+    service["spec"]["selector"] = {"app": "student-api"}
+    policy = _network_policy("student-portal", [("portal", 8105)])
+    policy["spec"]["podSelector"] = {"matchLabels": {"app": "student-api"}}
+    policy["spec"]["ingress"][0]["from"] = [{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": controller["metadata"]["namespace"]}},
+        "podSelector": {"matchLabels": {"app": "remediation-controller"}},
+    }]
+    return [policy, service]

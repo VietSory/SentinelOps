@@ -1,0 +1,7 @@
+# Overlay for EKS only. Credentials are supplied by the deployment.
+ARG LIVE_IMAGE
+FROM ${LIVE_IMAGE}
+COPY scripts/commerce_demo/ ./scripts/commerce_demo/
+COPY scripts/admin_demo/__init__.py scripts/admin_demo/otel.py scripts/admin_demo/student_api.py ./scripts/admin_demo/
+COPY scripts/public_sites.py scripts/sites.html ./scripts/
+RUN python -B -c 'from scripts.public_sites import site_pages; site_pages()'
