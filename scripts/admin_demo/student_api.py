@@ -184,7 +184,7 @@ PORTAL_HTML = """<!doctype html>
       --shadow-xs: 0 1px 2px rgba(11, 25, 44, 0.05);
       --shadow-sm: 0 4px 12px rgba(11, 25, 44, 0.06);
       --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
-      --font-serif: Georgia, "Times New Roman", Cambria, serif;
+      --font-serif: Cambria, "Times New Roman", serif;
     }
 
     *, *::before, *::after { box-sizing: border-box; }

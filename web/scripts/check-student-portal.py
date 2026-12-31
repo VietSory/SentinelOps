@@ -46,6 +46,15 @@ def check(page):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/*", handle)
     page.goto("https://student.test/")
+    heading = page.get_by_role("heading", name="Bảng điểm học phần")
+    expect(heading).to_be_visible()
+    # A detached grave accent in Windows Georgia adds space after the vowel.
+    assert heading.evaluate("""el => {
+        const ctx = document.createElement('canvas').getContext('2d');
+        const style = getComputedStyle(el);
+        ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+        return Math.abs(ctx.measureText('ầ').width - ctx.measureText('â').width) < 1;
+    }"""), "Detached Vietnamese accent in the grade heading"
     banner = page.locator("#status-text")
     retry = page.locator("#retry-btn")
     credits = page.locator("#kpi-enrolled")
