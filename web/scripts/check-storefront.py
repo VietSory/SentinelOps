@@ -12,7 +12,7 @@ import json
 import sys
 import threading
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from scripts.commerce_demo.storefront import create_server
 
@@ -35,7 +35,9 @@ def _start_mocks():
                 self._json(200, {"status": "ready"})
                 return
             sku = self.path.split("/v1/inventory/", 1)[-1]
-            if sku in inv_data:
+            if self.server.inventory_down:
+                self._json(503, {"detail": "unavailable"})
+            elif sku in inv_data:
                 self._json(200, inv_data[sku])
             else:
                 self._json(404, {"detail": "sku not found"})
@@ -85,6 +87,7 @@ def _start_mocks():
             self.wfile.write(raw)
 
     inv_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockInventory)
+    inv_srv.inventory_down = False
     chk_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockCheckout)
     for srv in (inv_srv, chk_srv):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -171,8 +174,51 @@ def check_retry_reuses_client_request_id(page, base_url: str) -> None:
         page.unroute(f"{base_url}/api/checkout", handle_checkout)
 
 
+def check_inventory_recovery(page, inventory, rules, calls) -> None:
+    """A failed order and inventory outage must not erase the cart or resend payment."""
+    page.locator(".product-card .btn-add").first.click()
+    page.locator("#cart-toggle").click()
+    page.locator("#open-confirm-btn").click()
+    submit = page.locator("#confirm-submit-btn")
+    original_total = page.locator("#confirm-vnd").inner_text()
+    page.clock.install()
+    prior_count = len(calls)
+    posts = []
+    page.on("request", lambda request: posts.append(request.method) if request.method == "POST" else None)
+    inventory.inventory_down = True
+    rules["sku-001"] = (503, {"detail": "unavailable"})
+    try:
+        submit.click()
+        expect(submit).to_have_text("Cập nhật tồn kho")
+        expect(page.locator("#confirm-error")).to_contain_text("kiểm tra giao dịch")
+        expect(page.locator("#confirm-error")).to_contain_text("Giỏ hàng vẫn được giữ")
+        expect(page.locator("#cart-count")).to_have_text("1")
+        expect(page.locator("#confirm-vnd")).to_have_text(original_total)
+        assert len(calls) == prior_count + 1
+    finally:
+        inventory.inventory_down = False
+        rules.clear()
+    submit.click()
+    expect(submit).to_have_text("Chờ xác nhận")
+    expect(submit).to_be_disabled()
+    expect(page.locator("#confirm-vnd")).to_have_text(original_total)
+    expect(page.locator("#confirm-error")).not_to_contain_text("tồn kho")
+    page.locator("#confirm-cancel-btn").click()
+    page.locator("#cart-toggle").click()
+    page.locator("#cart-items .qty-btn").last.click()
+    page.locator("#open-confirm-btn").click()
+    expect(page.locator("#cart-count")).to_have_text("2")
+    expect(submit).to_be_disabled()
+    assert len(calls) == prior_count + 1
+    page.clock.fast_forward(301000)
+    expect(submit).to_be_enabled()
+    expect(page.locator("#confirm-error")).to_contain_text("kiểm tra giao dịch")
+    assert posts == ["POST"]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def main() -> int:
-    inv_srv, chk_srv, chk_rules, _chk_calls = _start_mocks()
+    inv_srv, chk_srv, chk_rules, chk_calls = _start_mocks()
     sf_srv = create_server(
         port=0,
         checkout_port=chk_srv.server_address[1],
@@ -188,6 +234,7 @@ def main() -> int:
             browser = p.chromium.launch(headless=True)
             for name, fn in (
                 ("partial_failure", lambda pg: check_partial_failure(pg, chk_rules)),
+                ("inventory_recovery", lambda pg: check_inventory_recovery(pg, inv_srv, chk_rules, chk_calls)),
                 ("retry_idempotency", lambda pg: check_retry_reuses_client_request_id(pg, base_url)),
             ):
                 ctx = browser.new_context(locale="vi-VN", viewport={"width": 1280, "height": 800})

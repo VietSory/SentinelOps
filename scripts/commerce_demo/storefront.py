@@ -358,6 +358,18 @@ class StorefrontBackend:
         }
 
     def checkout(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        status, result = self._checkout(body)
+        if status >= 500 and body.get("client_request_id"):
+            # Payment may have completed. Keep the guard and tell the UI to pause
+            # new submissions for this product, even if the quantity changes.
+            return status, {
+                **result,
+                "order_hold_seconds": IDEMPOTENCY_TTL_SECONDS,
+                "message": "Chưa xác nhận được đơn hàng. Vui lòng kiểm tra giao dịch trước khi đặt lại.",
+            }
+        return status, result
+
+    def _checkout(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         allowed_keys = {"sku", "quantity", "client_request_id"}
         extra_keys = set(body.keys()) - allowed_keys
         if extra_keys:
