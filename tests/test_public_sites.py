@@ -31,6 +31,7 @@ def test_shared_login_restart_scope_and_revocation(monkeypatch, tmp_path):
         assert 'Đăng nhập' in response.text and 'no-store' in response.headers['cache-control']
     for target in ['shop/api/catalog', 'student/api/grades', 'shop/static/app.js', 'student/student.js']:
         assert client.get(ROOT + target).status_code == 401
+    assert '<meta name="referrer" content="same-origin">' in client.get(ROOT).text
     login = {'username': user, 'password': password, 'next': 'student/'}
     headers = {'Origin': origin}
     assert client.post(ROOT + 'login', data=login).status_code == 403
