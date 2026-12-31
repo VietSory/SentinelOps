@@ -64,7 +64,7 @@ from sentinelops.admin.registry import (
     ServiceValidationError,
     validate_endpoint,
 )
-from sentinelops.telemetry.core import histogram_quantile, timestamp
+from sentinelops.telemetry.core import BUSINESS_ROUTES, histogram_quantile, timestamp
 from sentinelops.telemetry.prometheus import DURATION, DURATION_COUNT, DURATION_SUM, REQUESTS
 
 REQUEST_METRIC = "sentinelops_http_requests"
@@ -146,6 +146,8 @@ def _validate_endpoint_labels(name: str, method: str, route: str, *, allow_core:
             raise ValueError("method must be an uppercase HTTP method")
         if not _is_valid_route(route):
             raise ValueError("route must be a valid path starting with '/'")
+        if name in CORE_SERVICES and (method, route) != BUSINESS_ROUTES[name]:
+            raise ValueError("core service identity must match BUSINESS_ROUTES")
         return
     try:
         validate_endpoint(name, method, route)
@@ -346,6 +348,7 @@ class PrometheusAdminTelemetry:
         self.bucket_count = bucket_count
         self.allow_core = allow_core
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._source_policy: Callable[[], Mapping[str, bool]] | None = None
         self._slots = asyncio.Semaphore(8)
         self._timeout = timeout
         self._scrapes = {}
@@ -366,6 +369,25 @@ class PrometheusAdminTelemetry:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def set_source_policy(self, callback: Callable[[], Mapping[str, bool]] | None) -> None:
+        self._source_policy = callback
+
+    def _check_metrics_enabled(self) -> None:
+        if self._source_policy is None:
+            return
+        try:
+            policy = self._source_policy()
+        except Exception as exc:
+            raise TelemetrySourceError("source policy unavailable") from exc
+        if (
+            not isinstance(policy, Mapping)
+            or not isinstance(policy.get("prometheus"), bool)
+            or not isinstance(policy.get("otel"), bool)
+        ):
+            raise TelemetrySourceError("invalid source policy")
+        if not policy["prometheus"] or not policy["otel"]:
+            raise TelemetrySourceError("telemetry source disabled by policy")
 
     def _now(self) -> datetime:
         current = self._clock()
@@ -420,6 +442,7 @@ class PrometheusAdminTelemetry:
 
     async def latency_history(self, name, method, route, *, effective_at, end):
         _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
+        self._check_metrics_enabled()
         last = int(end.timestamp())
         first = max(last - 64 * 60, math.ceil(effective_at.timestamp() / 60) * 60 + 60)
         if first > last:
@@ -501,6 +524,7 @@ class PrometheusAdminTelemetry:
 
     async def discover(self) -> list[dict[str, str]]:
         """Discover HTTP endpoints with valid canonical labels."""
+        self._check_metrics_enabled()
         now = self._now()
         expression = f"max by (job, service, method, route) (timestamp({REQUESTS}))"
         samples = await self._query(expression, now)
@@ -515,6 +539,8 @@ class PrometheusAdminTelemetry:
                 and _is_valid_method(method)
                 and _is_valid_route(route)
             ):
+                continue
+            if name in CORE_SERVICES and (method, route) != BUSINESS_ROUTES[name]:
                 continue
             if job_label not in _allowed_jobs(self.job, name, self.service_namespace):
                 continue
@@ -531,6 +557,7 @@ class PrometheusAdminTelemetry:
     async def verify(self, name: str, method: str, route: str) -> dict[str, Any]:
         """Verify telemetry freshness and completeness for one endpoint."""
         _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
+        self._check_metrics_enabled()
         now = self._now()
         sel = self._endpoint_selector(name, method, route)
         last_seen_expr = f"max(timestamp({REQUESTS}{{{sel}}}))"
@@ -572,6 +599,7 @@ class PrometheusAdminTelemetry:
     async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]:
         """Return valid completed 60s buckets in ascending ``end_at`` order."""
         _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
+        self._check_metrics_enabled()
         now = self._now()
         latest = _latest_completed_bucket(now, self.watermark_seconds)
         ends = [latest - timedelta(minutes=offset) for offset in range(self.bucket_count - 1, -1, -1)]

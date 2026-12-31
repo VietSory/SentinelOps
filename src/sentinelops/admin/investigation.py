@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -89,7 +90,7 @@ async def investigate(incident, url, slots, *, transport=None):
     return result
 
 
-def install_investigation_route(app, runtime, authorize_operator, url):
+def install_investigation_route(app, runtime, authorize_operator, url, *, source_policy=None):
     slots = asyncio.Semaphore(3)
 
     @app.get("/v1/operations/external-incidents/{incident_id}/investigation")
@@ -102,4 +103,13 @@ def install_investigation_route(app, runtime, authorize_operator, url):
             raise ApiError(503, "external_incidents_unavailable", "External storage unavailable") from None
         if not incident:
             raise ApiError(404, "incident_not_found", "External incident not found")
-        return await investigate(incident, url, slots)
+        effective_url = url
+        if source_policy is not None:
+            try:
+                policy = source_policy()
+                jaeger_enabled = isinstance(policy, Mapping) and policy.get("jaeger") is True
+            except Exception:
+                jaeger_enabled = False
+            if not jaeger_enabled:
+                effective_url = None
+        return await investigate(incident, effective_url, slots)
