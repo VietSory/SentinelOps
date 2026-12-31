@@ -38,12 +38,20 @@ async def read_signal(registry, provider, endpoint_id, bundle, lane_b):
     if end != _latest_completed_bucket(now, provider.watermark_seconds):
         raise ApiError(409, "anchor_changed", "A newer observation is available")
     expires = end + timedelta(minutes=1)
+    # A historical value is display-only during the watermark gap. Never extend
+    # the live risk window or carry a forecast across buckets or revisions.
+    last_forecast = None
+    if prediction and prediction.get("risk_state") is not None:
+        last_forecast = {"at": end.isoformat(), "state": prediction["risk_state"],
+                         "score": prediction["xgboost_score"]}
     if prediction and now >= expires:
         prediction.update(risk_state=None, xgboost_score=None)
     return {"source": "prometheus", "mode": "live-shadow", "endpoint_id": endpoint_id,
             "revision": current["revision"], "service": target["name"], "method": target["method"],
             "route": target["route"], "end_utc": end.isoformat(), "minutes": len(observations),
             "required_minutes": minimum, "risk_expires_at": expires.isoformat(),
+            "last_forecast": last_forecast,
+            "next_bucket_at": (expires + timedelta(seconds=provider.watermark_seconds)).isoformat(),
             "observed_at": now.isoformat(), "status": "ready" if prediction else "insufficient",
             "mean_ms": observations[int(end.timestamp()) // 60][0] if observations else None,
             "prediction": prediction}

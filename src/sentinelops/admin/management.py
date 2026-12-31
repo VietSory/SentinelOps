@@ -131,8 +131,12 @@ class Management:
             if self.sns:
                 self.publish_policy()
 
-    def install(self, app, admin, operator):
+    def install(self, app, admin, operator, runtime=None):
         self.admin, self.operator = admin, operator
+        if runtime is not None and self.workspace.kind != "ecommerce":
+            from sentinelops.admin.operations import install_workspace_operations
+
+            install_workspace_operations(app, runtime, operator, self.sources, self.settings.admin_jaeger_url)
 
         @app.get("/v1/admin/preferences")
         async def read(actor=Depends(admin)):
@@ -242,7 +246,7 @@ class Management:
             with store_errors():
                 return self.catalog.update(key, **body, archived=False, actor=actor)
 
-        management.install(child, admin, operator)
+        management.install(child, admin, operator, runtime)
         install_routes(child, self.settings, authorize_admin=admin, registry=registry, provider=provider)
         install_operations_routes(child, runtime=runtime, authorize_operator=operator)
         install_investigation_route(child, runtime, operator, self.settings.admin_jaeger_url,

@@ -61,7 +61,7 @@ def _decode(raw, service, received_ns):
                 status, attrs.get("peer.service"), error, int(attrs.get("http.request.resend_count", 0)))
 
 
-def decode_search(body: bytes, received_ns: int):
+def decode_search(body: bytes, received_ns: int, *, allow_core: bool = False):
     """Group by actual trace and span IDs across Jaeger v3 NDJSON frames."""
     traces = defaultdict(dict)
     count = 0
@@ -73,7 +73,7 @@ def decode_search(body: bytes, received_ns: int):
             raise ValueError("source-unavailable")
         for resource in frame["result"].get("resourceSpans", []):
             service = _attributes(resource["resource"]["attributes"]).get("service.name")
-            if not _is_valid_service(service):
+            if not _is_valid_service(service, allow_core=allow_core):
                 raise ValueError("invalid-trace")
             for scope in resource.get("scopeSpans", []):
                 for raw in scope.get("spans", []):

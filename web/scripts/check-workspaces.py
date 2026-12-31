@@ -537,6 +537,12 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
 
             ops.on("request", on_edu_ops_req)
             _login(ops, edu["op"], ecom["port"])
+            # App loads lazily after login. Wait for a real result before auditing the requests.
+            if edu_auth.get("workspace_operations_enabled"):
+                dashboard = ops.get_by_test_id("workspace-operations")
+                expect(dashboard.get_by_text(EDU_SERVICE, exact=True).first).to_be_visible(timeout=10000)
+            else:
+                expect(ops.get_by_test_id("external-incidents-section")).to_be_visible(timeout=10000)
             assert_edu_prefix(edu_ops_paths, "/v1/operations/", "education-ops")
             if ops_ecom_leaks:
                 raise AssertionError(f"Ecommerce token sent to Education prefix: {ops_ecom_leaks}")
@@ -546,6 +552,20 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             edu_ops_text = ops.locator("main").inner_text()
             if any(svc in edu_ops_text for svc in CORE_SERVICES):
                 raise AssertionError("Ecommerce core service leaked into Education Operations")
+            if edu_auth.get("workspace_operations_enabled"):
+                nav = ops.locator("nav:visible").first.get_by_role("button")
+                expect(nav).to_have_count(6)
+                for index in (1, 2, 3, 4, 5, 0):
+                    nav.nth(index).click()
+                    expect(nav.nth(index)).to_have_attribute("aria-current", "page")
+                    if index == 1:
+                        expect(ops.get_by_test_id("external-incidents-section")).to_be_visible()
+                    elif index == 2:
+                        expect(ops.get_by_role("combobox", name="Endpoint", exact=True)).to_be_visible()
+                    else:
+                        expect(dashboard).to_be_visible()
+                    _check_no_overflow(ops, f"education-section-{index}")
+                results["checks"]["education_operations_sections"] = 6
             _check_no_overflow(ops, "education-ops")
             ops.screenshot(path=str(out_dir / "education-ops.png"), full_page=True)
             results["screenshots"].append("education-ops.png")

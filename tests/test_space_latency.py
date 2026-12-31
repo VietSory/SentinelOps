@@ -182,3 +182,37 @@ def test_child_spaces_share_model_bundle_namespace_cache_and_spawn_no_poll_tasks
         assert list_a.status_code == 200
         assert list_a.json()["items"][0]["endpoint_id"] == ep_id
         assert list_a.json()["items"][0]["adsketch_flag"] is False
+
+
+def test_workspace_health_is_read_only_scoped_and_revision_checked(tmp_path):
+    app = _build_app(tmp_path, with_models=False)
+    admin = _bearer(ADMIN_TOKEN)
+    op = _bearer(OPERATOR_TOKEN)
+    with TestClient(app, base_url="http://127.0.0.1:8012") as client:
+        assert client.get("/ui/auth-config").json()["workspace_operations_enabled"]
+        child = client.post("/v1/admin/spaces", headers=admin, json={"name": "Lab", "slug": "lab"}).json()["id"]
+        endpoint = client.post("/v1/admin/endpoints", headers=admin, json=ENDPOINT).json()
+        runtime = app.state.dynamic_slo_runtime
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        buckets = [
+            {"end_at": (now-timedelta(minutes=delta)).isoformat(), "requests": 100,
+             "errors": 5, "p95_ms": 900.0}
+            for delta in (1, 0)
+        ]
+        evaluator = runtime._require_evaluator()
+        runtime._locked(evaluator.evaluate_buckets, endpoint, buckets, evaluated_at=now)
+        health = "/v1/operations/endpoint-health"
+        assert client.get(health).status_code == 401
+        row = client.get(health, headers=op).json()["items"][0]
+        assert row["minutes"][0]["outcome"] == "breach"
+        assert len(row["minutes"]) == 2
+        assert client.get(f"/v1/operations/space/{child}/endpoint-health", headers=op).json()["items"] == []
+        traces = f"{health}/{endpoint['endpoint_id']}/traces?revision=1"
+        assert client.get(traces).status_code == 401
+        assert client.get(traces.replace("/operations/", f"/operations/space/{child}/"), headers=op).status_code == 404
+        assert client.get(traces.replace("revision=1", "revision=2"), headers=op).status_code == 404
+        assert client.post(health, headers=admin).status_code == 405
+        assert client.put(f"/v1/admin/endpoints/{endpoint['endpoint_id']}",
+                          headers={**admin, "If-Match": '"1"'},
+                          json={**ENDPOINT, "endpoint_id": endpoint["endpoint_id"], "p95_ms": 300}).status_code == 200
+        assert client.get(health, headers=op).json()["items"][0]["minutes"] == []

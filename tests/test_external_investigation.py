@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from sentinelops.admin.investigation import install_investigation_route, investi
 from sentinelops.admin.telemetry import PrometheusAdminTelemetry, TelemetrySourceError
 from sentinelops.admin.trace_rca import Span, decode_search, rank
 from sentinelops.api_settings import Settings
+from sentinelops.telemetry.core import BUSINESS_ROUTES
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 NS = int(START.timestamp()) * 10**9
@@ -86,6 +88,37 @@ def test_split_frame_dedup_and_rejections():
                  frame(replace(ROOT,end=ROOT.end+1)), b'{"error":{}}']:
         with pytest.raises(ValueError):
             decode_search(body, ROOT.end)
+    for body in [frame(ROOT, "999"), frame(replace(ROOT, service="bad/name"))]:
+        with pytest.raises(ValueError, match="invalid-trace"):
+            decode_search(body, ROOT.end, allow_core=True)
+
+
+@pytest.mark.parametrize("service", BUSINESS_ROUTES)
+def test_core_investigation_uses_workspace_registry(monkeypatch, service):
+    method, route = BUSINESS_ROUTES[service]
+    incident = dict(ROW, service=service, method=method, route=route)
+    root = replace(ROOT, service=service, method=method, route=route)
+    body = b"\n".join(frame(replace(root, trace=t*32)) for t in "ab")
+
+    async def respond(self, request):
+        assert request.url.params["query.service_name"] == service
+        return httpx.Response(200, content=body)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    for allow_core in (True, False):
+        runtime = SimpleNamespace(registry=SimpleNamespace(allow_core=allow_core),
+                                  get_incident=lambda key: incident)
+        app = FastAPI()
+        install_investigation_route(app, runtime, lambda: True, "http://example.test")
+        with TestClient(app) as client:
+            path = f"/v1/operations/external-incidents/{ROW['incident_id']}/investigation"
+            result = client.get(path, params={"allow_core": "true"}).json()
+        assert not result["actions_allowed"]
+        assert "PRIVATE_TEST_VALUE" not in json.dumps(result)
+        if allow_core:
+            assert result["qualified_root"] == service and result["votes"] == 2
+        else:
+            assert result["abstention_reasons"] == ["invalid-trace"] and not result["evidence"]
 
 
 def test_query_bound_to_incident_and_no_upstream_fields():
@@ -217,3 +250,21 @@ def test_busy_is_not_a_source_failure_and_bad_length_is_unavailable():
         result = asyncio.run(investigate(ROW, "http://example.test", asyncio.Semaphore(slots),
                                          transport=httpx.MockTransport(respond)))
         assert result["abstention_reasons"] == [reason]
+
+
+def test_recent_samples_only_include_the_registered_server_and_no_private_attributes():
+    from sentinelops.admin.operations import recent_traces
+
+    def respond(request):
+        assert request.url.path == "/api/v3/traces"
+        assert request.url.params["query.service_name"] == "gateway"
+        spans = [ROOT, replace(ROOT, id="2"*16, route="/other"), replace(ROOT, id="3"*16, kind="client"),
+                 replace(ROOT, id="4"*16, service="other"), replace(ROOT, id="5"*16, start=NS-100)]
+        return httpx.Response(200, content=b"\n".join(frame(s) for s in spans))
+
+    rows = asyncio.run(recent_traces(
+        "http://127.0.0.1:16687", {"name": "gateway", "method": "GET", "route": "/pay"},
+        START, START + timedelta(seconds=1), transport=httpx.MockTransport(respond),
+    ))
+    assert len(rows) == 1 and rows[0]["span_id"] == ROOT.id
+    assert "PRIVATE_TEST_VALUE" not in json.dumps(rows)

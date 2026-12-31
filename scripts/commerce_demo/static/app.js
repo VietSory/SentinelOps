@@ -12,6 +12,9 @@
     category: "all",
     query: "",
     orderIds: new Map(),
+    paymentHolds: new Map(),
+    holdTimer: null,
+    catalogReady: false,
     cart: new Map(), // sku -> quantity
     draftQty: new Map(), // sku -> stepper value
     receipts: [],
@@ -244,10 +247,16 @@
       const resp = await fetch("/api/catalog", { headers: { Accept: "application/json" } });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      state.catalog = Array.isArray(data.items) ? data.items : [];
+      if (!Array.isArray(data.items) || [...state.cart.keys()].some(
+        (sku) => !data.items.some((item) => item.sku === sku)
+      )) throw new Error("Incomplete catalog");
+      state.catalog = data.items;
+      state.catalogReady = true;
       for (const item of state.catalog) {
         if (!state.draftQty.has(item.sku)) state.draftQty.set(item.sku, 1);
         const existing = state.cart.get(item.sku) || 0;
+        // Missing inventory is not proof that this item is sold out.
+        if (item.stock_status === "unavailable") continue;
         if (!item.available && existing > 0) {
           state.cart.delete(item.sku);
         } else if (typeof item.stock === "number" && existing > item.stock) {
@@ -260,6 +269,7 @@
       renderCatalog();
       renderCart();
     } catch (_err) {
+      state.catalogReady = false;
       els.catalogCount.textContent = "Chưa tải được";
       setGlobalAlert("Không thể tải danh sách sản phẩm lúc này. Vui lòng thử lại.", true);
       els.productGrid.textContent = "";
@@ -315,7 +325,7 @@
       const addBtn = el("button", {
         type: "button",
         class: "btn btn-primary btn-add",
-        text: item.available ? "Thêm vào giỏ" : item.stock_status === "not_seeded" ? "Chưa mở bán" : "Tạm hết hàng",
+        text: item.available ? "Thêm vào giỏ" : stockLabel(item),
       });
       addBtn.disabled = !item.available;
       addBtn.addEventListener("click", () => {
@@ -533,7 +543,15 @@
     closeCartDrawer();
     els.backdrop.classList.remove("hidden");
     els.confirmModal.classList.remove("hidden");
-    els.confirmSubmit.focus();
+    (els.confirmSubmit.disabled ? els.confirmCancel : els.confirmSubmit).focus();
+  }
+
+  function needsStockUpdate() {
+    return !state.catalogReady || [...state.cart.keys()].some((sku) => !findItem(sku)?.available);
+  }
+
+  function paymentHoldUntil() {
+    return Math.max(0, ...[...state.cart.keys()].map((sku) => state.paymentHolds.get(sku) || 0));
   }
 
   function renderConfirmation() {
@@ -549,10 +567,31 @@
       );
     }
     els.confirmVnd.textContent = vndFmt.format(cartTotals().vnd);
+
+    clearTimeout(state.holdTimer);
+    const remaining = paymentHoldUntil() - Date.now();
+    const refresh = needsStockUpdate();
+    els.confirmSubmit.disabled = state.submitting || (!refresh && remaining > 0);
+    els.confirmSubmitText.textContent = refresh ? "Cập nhật tồn kho"
+      : remaining > 0 ? "Chờ xác nhận" : "Đặt hàng ngay";
+    if (remaining > 0) {
+      els.confirmError.textContent = "Chưa xác nhận được đơn hàng. Vui lòng kiểm tra giao dịch trước khi đặt lại. "
+        + "Tạm khóa đặt lại sản phẩm này trong " + Math.ceil(remaining / 60000) + " phút.";
+      state.holdTimer = setTimeout(() => {
+        if (state.submitting) return;
+        els.confirmError.textContent = "Vui lòng kiểm tra giao dịch trước khi đặt lại.";
+        renderConfirmation();
+      }, Math.min(remaining, 60000));
+    }
+    if (refresh) {
+      els.confirmError.textContent += " Chưa cập nhật được tồn kho. Giỏ hàng vẫn được giữ.";
+    }
+    if (refresh || remaining > 0) els.confirmError.classList.remove("hidden");
   }
 
   function closeConfirmModal() {
     if (state.submitting) return;
+    clearTimeout(state.holdTimer);
     els.confirmModal.classList.add("hidden");
     els.backdrop.classList.add("hidden");
     els.cartToggle.focus();
@@ -560,15 +599,19 @@
 
   async function submitOrders() {
     if (state.submitting || state.cart.size === 0) return;
+    const refresh = needsStockUpdate();
+    if (!refresh && paymentHoldUntil() > Date.now()) return;
     state.submitting = true;
     els.confirmSubmit.disabled = true;
     els.confirmCancel.disabled = true;
     els.confirmClose.disabled = true;
     els.openConfirmBtn.disabled = true;
-    els.confirmSubmitText.textContent = "Đang xử lý...";
+    els.confirmSubmitText.textContent = refresh ? "Đang cập nhật..." : "Đang xử lý...";
+    els.confirmError.textContent = "";
     els.confirmError.classList.add("hidden");
 
-    const lines = Array.from(state.cart.entries());
+    // Refresh is GET-only. The customer must explicitly confirm any new total.
+    const lines = refresh ? [] : Array.from(state.cart.entries());
     let anyFailure = false;
     let successCount = 0;
 
@@ -595,6 +638,9 @@
           successCount += 1;
         } else {
           anyFailure = true;
+          if (resp.status >= 500 && data.order_hold_seconds > 0) {
+            state.paymentHolds.set(sku, Date.now() + data.order_hold_seconds * 1000);
+          }
           const msg = data.message || "Không thể hoàn tất đơn hàng. Vui lòng thử lại.";
           state.receipts.unshift({ ok: false, sku, name, quantity, message: msg });
           els.confirmError.textContent = msg;
@@ -621,7 +667,7 @@
     renderCart();
     renderReceipts();
 
-    if (anyFailure) {
+    if (anyFailure || refresh) {
       if (state.cart.size) renderConfirmation();
       else closeConfirmModal();
     } else {

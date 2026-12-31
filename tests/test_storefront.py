@@ -370,6 +370,7 @@ class StorefrontTest(unittest.TestCase):
         )
         self.assertEqual(st_to, 504)
         self.assertEqual(json.loads(raw_to)["code"], "upstream_timeout")
+        self.assertEqual(json.loads(raw_to)["order_hold_seconds"], 300)
 
         sent = len(self.checkout_state["calls"])
         retry, _, data = _request(

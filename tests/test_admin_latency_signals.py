@@ -168,12 +168,16 @@ def test_revision_change_and_expiry_boundary_invalidate_cache_hit(tmp_path, monk
             assert crossed.status_code == 200 and provider.calls.count("beta") == 1
             assert crossed.json()["prediction"]["risk_state"] is None
             assert crossed.json()["prediction"]["xgboost_score"] is None
+            assert crossed.json()["last_forecast"] == {
+                "at": "2026-12-29T12:01:00+00:00", "state": "watch", "score": 0.42}
+            assert crossed.json()["next_bucket_at"] == "2026-12-29T12:02:30+00:00"
 
             clock["now"] = datetime(2026, 12, 29, 12, 2, 40, tzinfo=timezone.utc)
             rolled = await client.get(f"{_ROOT}/{beta['endpoint_id']}")
             assert rolled.status_code == 200 and provider.calls.count("beta") == 2
             assert rolled.json()["end_utc"] == "2026-12-29T12:02:00+00:00"
             assert rolled.json()["prediction"]["risk_state"] == "watch"
+            assert rolled.json()["last_forecast"]["at"] == rolled.json()["end_utc"]
 
             registry.save_endpoint({"name": "beta", "method": "GET", "route": "/beta", "p95_ms": 250,
                                     "error_rate_pct": 1.0, "enabled": True, "revision": beta["revision"]}, actor="op")
