@@ -193,7 +193,7 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
       aws_cloudfront_distribution.education[0].default_cache_behavior[0].cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
       aws_cloudfront_distribution.education[0].default_cache_behavior[0].origin_request_policy_id == "216adef6-5c7f-47e4-b989-5492eafa07d3" &&
       one(aws_cloudfront_distribution.education[0].default_cache_behavior[0].function_association).function_arn == aws_cloudfront_function.education_paths[0].arn &&
-      toset([for b in aws_cloudfront_distribution.education[0].ordered_cache_behavior : b.path_pattern]) == toset(["/v1/*", "/ui/*"]) &&
+      toset([for b in aws_cloudfront_distribution.education[0].ordered_cache_behavior : b.path_pattern]) == toset(["/ui/assets/*", "/v1/*", "/ui/*"]) &&
       length(aws_cloudfront_distribution.education[0].custom_error_response) == 11 &&
       alltrue([for err in aws_cloudfront_distribution.education[0].custom_error_response : err.error_caching_min_ttl == 0])
     )

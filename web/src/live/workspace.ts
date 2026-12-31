@@ -365,7 +365,13 @@ function unavailableSelection(
 }
 
 export async function loadWorkspaceSession(): Promise<WorkspaceSession> {
-  const config = await readConfig('/ui/auth-config');
+  // Only speculate on a previously validated dual-workspace origin. This is
+  // a scheduling hint, never an authority for client, issuer or API routing.
+  const dualKey = 'sentinelops.dual-workspace.v1';
+  const readPeer = () => readConfig(EDUCATION_API + '/ui/auth-config').catch(() => null);
+  const primaryRequest = readConfig('/ui/auth-config');
+  const peerRequest = sessionStorage.getItem(dualKey) === '1' ? readPeer() : null;
+  const config = await primaryRequest;
   const catalog = parseWorkspaceConfig(config);
   const parent = catalog.workspace;
   const primary: WorkspaceSession = { config, ...catalog, prefix: '', spaceId: null };
@@ -393,9 +399,11 @@ export async function loadWorkspaceSession(): Promise<WorkspaceSession> {
   let eduSpaces: WorkspaceInfo[] = [];
   if (shouldFetchEdu && eduEntry) {
     try {
-      const candidate = await readConfig(EDUCATION_API + '/ui/auth-config');
+      const candidate = await (peerRequest ?? readPeer());
+      if (!candidate) throw new Error('Education configuration unavailable');
       const validated = isValidEducationPeer(candidate, config, eduEntry);
       if (validated) {
+        try { sessionStorage.setItem(dualKey, '1'); } catch { /* Optional hint only. */ }
         eduConfig = candidate;
         eduActive = validated;
         eduSpaces = parseActiveSpaces(candidate, validated);

@@ -69,3 +69,29 @@ Workspace con dùng chung mô hình với cha và chấm điểm khi có yêu c�
 Sau khi thêm hoặc sửa endpoint, cần đủ cửa sổ dữ liệu liên tiếp kể từ lúc cấu hình có hiệu lực.
 Trạng thái thiếu dữ liệu không đồng nghĩa với dịch vụ bình thường. Các điểm dự báo này chỉ để quan sát,
 không kích hoạt khắc phục tự động.
+
+### Cổng ứng dụng trên AWS
+
+Trên tên miền CloudFront chính, mở `/ui/sites/` để đăng nhập và chọn ứng dụng.
+Hai đường dẫn trực tiếp là `/ui/sites/shop/` và `/ui/sites/student/`.
+Nút Ứng dụng đưa người dùng về trang chọn để chuyển ứng dụng hoặc đăng xuất.
+Tài khoản dùng chung chỉ truy cập hai ứng dụng mẫu. Admin, Incident và Grafana tiếp tục dùng Cognito.
+Đăng xuất thu hồi mã đăng nhập trên trình duyệt đó cho cả hai ứng dụng.
+Cookie HTTPS chỉ gửi tới `/ui/sites/`, có HttpOnly và SameSite=Lax.
+Khi mở trang, thời hạn được gia hạn 400 ngày, tùy giới hạn của trình duyệt.
+Xóa cookie hoặc đổi thông tin đăng nhập sẽ yêu cầu đăng nhập lại.
+Dữ liệu đăng ký học phần của tài khoản dùng chung nằm trong tệp SQLite riêng trên PVC của course-service.
+Đơn hàng chạy qua checkout-service và payment-service của môi trường mô phỏng, không thu tiền thật.
+
+Dùng `web/deployment/Dockerfile.sites` với build context ở gốc repo và LIVE_IMAGE là ảnh giao diện đã đóng gói.
+Khi dùng `scripts/aws_demo/render_all.py --hosted-sites`, tạo trước Secret `website-access`
+trong từng namespace. Cả hai cần cùng một SITE_STUDENT_KEY ngẫu nhiên ít nhất 32 byte.
+Chỉ namespace Ecommerce có SITE_CREDENTIAL dạng `username:salt_hex:verifier_hex`.
+Dùng salt 16 byte ngẫu nhiên và scrypt với n=32768, r=8, p=3, dklen=32.
+Không ghi mật khẩu, cookie hoặc nội dung Secret vào Git hay log.
+Service student-portal chỉ cho gateway gọi ba đường dẫn học vụ trên cổng nội bộ 8105.
+Các cổng quản lý lỗi, cơ sở dữ liệu và công cụ quan sát không dùng thông tin đăng nhập này.
+
+Bộ nhớ đệm CloudFront chỉ dùng cho `/ui/assets/*` với TTL mặc định bằng 0.
+Origin chỉ đánh dấu tệp JS/CSS có mã phiên bản Vite là immutable.
+Khóa bộ nhớ đệm phân tách Host và dạng nén. HTML, callback, cấu hình, API và cổng ứng dụng giữ no-store.

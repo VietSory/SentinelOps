@@ -835,18 +835,31 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
         if len(origin_config) != 1 or _assignments(origin_config[0]).get('vpc_origin_id') != ['aws_cloudfront_vpc_origin.edge[0].id']:
             raise ValueError('edge CloudFront must bind its internal ALB VPC origin')
         for field, expected in (
-            ('viewer_protocol_policy', ['"https-only"', '"https-only"']),
-            ('cache_policy_id', ['local.edge_cache_policy_id', 'local.edge_cache_policy_id']),
+            ('viewer_protocol_policy', ['"https-only"'] * 3),
+            ('cache_policy_id', ['local.edge_cache_policy_id', 'aws_cloudfront_cache_policy.assets[0].id', 'local.edge_cache_policy_id']),
             ('origin_request_policy_id', ['local.edge_origin_request_policy_id', 'local.edge_origin_request_policy_id']),
-            ('function_arn', [fn_arn, fn_arn]),
+            ('function_arn', [fn_arn] * 3),
             ('for_each', [ordered_patterns, '[400, 403, 404, 405, 414, 416, 500, 501, 502, 503, 504]']),
         ):
             if _assignments(distribution).get(field) != expected:
                 raise ValueError('edge CloudFront requires HTTPS-only, disabled caching and path filtering on every behavior')
+        static = _child_blocks(distribution, 'ordered_cache_behavior')
+        if len(static) != 1:
+            raise ValueError('only one static UI behavior may enable caching')
+        asset = _assignments(static[0])
+        for key, value in [('path_pattern', '"/ui/assets/*"'), ('allowed_methods', '["GET", "HEAD"]'),
+                           ('compress', 'true'), ('cache_policy_id', 'aws_cloudfront_cache_policy.assets[0].id')]:
+            if asset.get(key) != [value]:
+                raise ValueError('only static UI assets may use compressed caching')
         require(dist_key, 'error_caching_min_ttl', '0')
         require(dist_key, 'error_code', 'custom_error_response.value')
     require('aws_cloudfront_distribution.education', 'count', 'var.edge_enabled && var.workspaces_enabled ? 1 : 0')
     require('aws_cloudfront_distribution.education', 'depends_on', '[aws_vpc_security_group_ingress_rule.edge_from_cloudfront]')
+    for key, value in [('default_ttl', '0'), ('min_ttl', '0'), ('cookie_behavior', '"none"'),
+                       ('query_string_behavior', '"none"'), ('header_behavior', '"whitelist"'),
+                       ('items', '["Host"]'), ('enable_accept_encoding_brotli', 'true'),
+                       ('enable_accept_encoding_gzip', 'true')]:
+        require('aws_cloudfront_cache_policy.assets', key, value)
     require('aws_cloudfront_response_headers_policy.edge', 'header', '"Cache-Control"')
     require('aws_cloudfront_response_headers_policy.edge', 'value', '"no-store"')
     if _locals().get('edge_cache_policy_id') != ['"4135ea2d-6df8-44a3-9df3-4b5a84be39ad"']:
@@ -867,7 +880,7 @@ def assert_edge(blocks: dict[str, dict]) -> list[str]:
             raise ValueError('edge path function must reject traversal, encoded paths and all non-allowlisted routes')
     if 'default_action' not in listener:
         raise ValueError('edge listener must deny by default')
-    return ['edge default-off; private ALB, VPC-origin-only ingress, HTTPS-only uncached allowlisted routes; NodePort/ASG binding; isolated Education host routing']
+    return ['edge default-off; private ALB, VPC-origin-only ingress, HTTPS-only allowlisted routes, caching limited to versioned assets; NodePort/ASG binding; isolated Education host routing']
 
 
 EDGE_FUNCTION_SHA256 = '378a11ecb375f2df637c69554f738b14b54f17c096808df32c2333de27f63b40'  # WP6: + /ready, /ready/incidents

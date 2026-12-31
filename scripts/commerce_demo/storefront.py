@@ -257,6 +257,12 @@ class StorefrontBackend:
         self.catalog = dict(CATALOG if catalog is None else catalog)
         self.guard = IdempotencyGuard()
 
+    def inventory_url(self, sku: str) -> str:
+        return _loopback_url(self.inventory_port, f"/v1/inventory/{sku}")
+
+    def checkout_url(self) -> str:
+        return _loopback_url(self.checkout_port, "/v1/checkout")
+
     def check_status(self) -> dict[str, Any]:
         services: dict[str, dict[str, Any]] = {}
         for name, port in (
@@ -297,7 +303,7 @@ class StorefrontBackend:
             try:
                 code, data = _http_json(
                     "GET",
-                    _loopback_url(self.inventory_port, f"/v1/inventory/{sku}"),
+                    self.inventory_url(sku),
                     timeout=self.timeout,
                 )
                 if code == 200 and isinstance(data.get("quantity"), int) and not isinstance(data.get("quantity"), bool):
@@ -403,7 +409,7 @@ class StorefrontBackend:
         try:
             code, upstream = _http_json(
                 "POST",
-                _loopback_url(self.checkout_port, "/v1/checkout"),
+                self.checkout_url(),
                 payload={
                     "sku": sku,
                     "quantity": quantity,

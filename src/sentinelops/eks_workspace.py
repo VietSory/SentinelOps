@@ -185,6 +185,10 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
     # forwarded headers. Disable automatic slash redirects so noncanonical API
     # paths return 404 instead of emitting an absolute http:// 307 Location.
     app.router.redirect_slashes = False
+    if key == "ecommerce" and os.environ.get("SITE_CREDENTIAL"):
+        from scripts.public_sites import install_sites
+
+        install_sites(app, root, origins[key])
 
     app.add_middleware(
         _WorkspaceBoundaryMiddleware,

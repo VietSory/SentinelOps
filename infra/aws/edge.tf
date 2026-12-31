@@ -377,6 +377,32 @@ resource "aws_cloudfront_response_headers_policy" "edge" {
   }
 }
 
+# No cookies, Authorization, or OAuth query parameters reach the asset origin.
+# Host separates the two workspaces and is required by the origin boundary.
+resource "aws_cloudfront_cache_policy" "assets" {
+  count       = var.edge_enabled ? 1 : 0
+  name        = "${var.name_prefix}-${var.environment}-ui-assets"
+  min_ttl     = 0
+  default_ttl = 0
+  max_ttl     = 31536000
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_brotli = true
+    enable_accept_encoding_gzip   = true
+    cookies_config {
+      cookie_behavior = "none"
+    }
+    query_strings_config {
+      query_string_behavior = "none"
+    }
+    headers_config {
+      header_behavior = "whitelist"
+      headers {
+        items = ["Host"]
+      }
+    }
+  }
+}
+
 resource "aws_cloudfront_distribution" "edge" {
   count               = var.edge_enabled ? 1 : 0
   enabled             = !var.edge_vpc_origin_bootstrap
@@ -399,6 +425,19 @@ resource "aws_cloudfront_distribution" "edge" {
     cache_policy_id            = local.edge_cache_policy_id
     origin_request_policy_id   = local.edge_origin_request_policy_id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.edge[0].id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.edge_paths[0].arn
+    }
+  }
+  ordered_cache_behavior {
+    path_pattern           = "/ui/assets/*"
+    target_origin_id       = "internal-alb"
+    viewer_protocol_policy = "https-only"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = aws_cloudfront_cache_policy.assets[0].id
     function_association {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.edge_paths[0].arn
@@ -482,6 +521,19 @@ resource "aws_cloudfront_distribution" "education" {
     cache_policy_id            = local.edge_cache_policy_id
     origin_request_policy_id   = local.edge_origin_request_policy_id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.edge[0].id
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.education_paths[0].arn
+    }
+  }
+  ordered_cache_behavior {
+    path_pattern           = "/ui/assets/*"
+    target_origin_id       = "internal-alb"
+    viewer_protocol_policy = "https-only"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    cache_policy_id        = aws_cloudfront_cache_policy.assets[0].id
     function_association {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.education_paths[0].arn

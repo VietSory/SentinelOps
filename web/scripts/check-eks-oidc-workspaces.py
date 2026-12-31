@@ -549,6 +549,8 @@ def run_browser_check(dist_dir: Path, repo_root: Path, out_dir: Path) -> dict[st
 
             # 1) Select Education on ECOM_ORIGIN /ui/?lang=vi (focus/Escape + reload preserves URL & selection)
             page.goto(f"{ECOM_ORIGIN}/ui/?lang=vi", wait_until="networkidle")
+            initial_assets = page.evaluate("performance.getEntriesByType('resource').map(r => new URL(r.name).pathname)")
+            assert not any(re.search(r'/assets/(?:App|AdminApp)-', path) for path in initial_assets), initial_assets
             check_dialog_focus_escape(page, "ecommerce", "ops_gate_focus_escape")
             switch_workspace(page, "ecommerce", "education", "select_edu_ops_gate")
             state["flows"].append("dialog_focus_escape_and_edu_selection_reload")

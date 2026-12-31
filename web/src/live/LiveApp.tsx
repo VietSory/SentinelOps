@@ -1,6 +1,5 @@
 import * as React from 'react';
 import {ArrowLeft,LogIn,LogOut,ShieldAlert} from 'lucide-react';
-import App from '@/App';
 import {
   ADMIN_PATH,
   OPERATIONS_PATH,
@@ -40,6 +39,7 @@ import { canonicalWorkspaceLink, loadWorkspaceSession, workspaceDestination, wor
 // Tokens stay in their private instances; React receives only incident state.
 const clientPath = '/ui/assets/client.js';
 const workspacePath = '/ui/assets/workspace.js';
+const App = React.lazy(() => import('@/App'));
 const AdminApp = React.lazy(() => import('../admin/AdminApp'));
 const MAX_INCIDENT_PAGES = 20;
 const CONTEXT_HYDRATE_LIMIT = 60;
@@ -484,14 +484,16 @@ export default function LiveApp() {
     }
     async function boot(){
       try{
-        const [api,workspace]=await Promise.all([import(/* @vite-ignore */ clientPath),import(/* @vite-ignore */ workspacePath)]);
+        const [api,workspace,sessionConfig]=await Promise.all([
+          import(/* @vite-ignore */ clientPath),
+          import(/* @vite-ignore */ workspacePath),
+          loadWorkspaceSession(),
+        ]);
         if(disposed)return;
         validProposal.current=api.validProposal;
         memoryReview.current=typeof api.memoryReview==='function'?api.memoryReview:()=>null;
         memoryRecoveryReview.current=typeof api.memoryRecoveryReview==='function'?api.memoryRecoveryReview:()=>null;
         engine.current=new workspace.Workspace((s:Row)=>{if(!disposed)setState({...s});},(token:string)=>{client.current=new api.IncidentClient(token,undefined,{incidentsOnly:workspaceRef.current?.kind==='ecommerce'});return client.current;});
-        const sessionConfig=await loadWorkspaceSession();
-        if(disposed)return;
         if(!callback&&!sessionConfig.prefix){
           const canonical=canonicalWorkspaceLink(sessionConfig,routeRef.current);
           if(canonical){window.location.replace(canonical);return;}
@@ -1114,10 +1116,12 @@ export default function LiveApp() {
       if(exportAbortRef.current===controller)exportAbortRef.current=null;
     }
   },[state.session,detail,isEn,overview?.environment,lead,onsetRecord?.service,disconnect,commerceProposalsEnabled,commerceActionsEnabled]);
-  if (isAdmin) {
+  // The sign-in screen must not download charts, traces or the incident dashboard.
+  const incidentGate=!isAdmin&&!hasSession&&commerceAuthState==='idle'&&(workspace||mode==='loading');
+  if (isAdmin || incidentGate) {
     const forbidden = Boolean(hasSession && adminScope && (tokenHasAdmin === false || adminForbidden));
     const unconfigured = Boolean(hasSession && !adminScope);
-    if (hasSession && adminScope && !forbidden) {
+    if (isAdmin && hasSession && adminScope && !forbidden) {
       return (
         <AdminErrorBoundary onExit={exitAdmin} isEn={isEn}>
           <React.Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
@@ -1153,7 +1157,7 @@ export default function LiveApp() {
                 </button>
               )}
               <span className="text-slate-300" aria-hidden="true">/</span>
-              <span className="text-sm font-semibold text-orange-700 truncate">{tr('Cấu hình Admin','Admin Settings')}</span>
+              <span className="text-sm font-semibold text-orange-700 truncate">{isAdmin?tr('Cấu hình Admin','Admin Settings'):tr('Sự cố','Incidents')}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0 min-w-0">
               {workspaceSelector}
@@ -1169,7 +1173,7 @@ export default function LiveApp() {
           </div>
         </header>
         <main className="flex-1 mx-auto w-full max-w-[1440px] px-4 sm:px-6 lg:px-8 py-6 md:py-7">
-          {error && <div className="mb-4"><Notice error>{error}</Notice></div>}
+          {incidentGate ? notices : error && <div className="mb-4"><Notice error>{error}</Notice></div>}
           {!hasSession ? gate : unconfigured ? (
             <Card className="p-6 sm:p-8 max-w-2xl mx-auto mt-6 space-y-4">
               <div className="flex items-start gap-3">

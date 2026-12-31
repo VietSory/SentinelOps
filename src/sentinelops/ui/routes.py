@@ -27,6 +27,13 @@ HEADERS = {
 }
 
 
+def asset_headers(name: str):
+    # Only Vite content-addressed assets are reusable across releases.
+    if re.fullmatch(r"[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.(?:js|css)", name):
+        return {**HEADERS, "Cache-Control": "public, max-age=31536000, immutable"}
+    return {**HEADERS, "Cache-Control": "no-store"}
+
+
 def _serve_legacy_index():
     return FileResponse(ASSETS/'index.html',headers=HEADERS)
 
@@ -36,7 +43,7 @@ def _serve_legacy_asset(name: str):
     if name not in ASSET_NAMES or not path.is_file():
         raise HTTPException(404,'UI asset not found')
     media_type = 'text/css' if name.endswith('.css') else 'text/javascript'
-    return FileResponse(path,headers=HEADERS,media_type=media_type)
+    return FileResponse(path,headers=asset_headers(name),media_type=media_type)
 
 
 def build_ui_router(admin_ui_dist: str | Path | None = None):
@@ -81,7 +88,7 @@ def build_ui_router(admin_ui_dist: str | Path | None = None):
         media_type = DIST_MEDIA_TYPES.get(candidate.suffix.lower())
         if media_type is None:
             raise HTTPException(404,'UI asset not found')
-        return FileResponse(candidate,headers=HEADERS,media_type=media_type)
+        return FileResponse(candidate,headers=asset_headers(name),media_type=media_type)
 
     return ui_router, serve_index
 

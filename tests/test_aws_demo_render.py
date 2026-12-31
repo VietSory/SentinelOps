@@ -461,3 +461,25 @@ def test_eks_education_proxy_prefix_strips_scope_and_enforces_host_boundary(monk
     shop_app = setup('ecommerce')
     with TestClient(shop_app, base_url='http://d111aaa.cloudfront.net', follow_redirects=False) as shop_client:
         assert shop_client.get(f'{prefix}/ui/auth-config').status_code == 404
+
+
+def test_website_access_is_opt_in_and_restricted_to_the_gateway():
+    baseline = pipeline.render(*workspace_inputs())
+    assert 'website-access' not in str(baseline)
+    groups = pipeline.render(*workspace_inputs(), hosted_sites=True)
+    records = {(d['kind'], d['metadata']['name']): d for docs in groups.values() for d in docs}
+    service = records['Service', 'student-portal']['spec']
+    assert service['type'] == 'ClusterIP' and service['selector'] == {'app': 'student-api'}
+    assert [p['port'] for p in service['ports']] == [8105]
+    rule = records['NetworkPolicy', 'student-portal-ingress']['spec']['ingress'][0]
+    assert rule['ports'] == [{'protocol': 'TCP', 'port': 8105}]
+    assert rule['from'][0]['podSelector']['matchLabels'] == {'app': 'remediation-controller'}
+    refs = {}
+    for (kind, name), item in records.items():
+        if kind == 'Deployment':
+            for container in item['spec']['template']['spec']['containers']:
+                for env in container.get('env', []):
+                    if env['name'].startswith('SITE_'):
+                        refs.setdefault(container['name'], set()).add(env['name'])
+    assert refs == {'operator-ui': {'SITE_CREDENTIAL', 'SITE_STUDENT_KEY'},
+                    'student-api': {'SITE_STUDENT_KEY'}, 'course-service': {'SITE_COURSES'}}
