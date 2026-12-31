@@ -334,6 +334,13 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
             for panel in dashboard['panels']:
                 assert panel['datasource']['uid'] == uid
                 assert all(t['datasource']['uid'] == uid for t in panel['targets'])
+            if not suffix:
+                table, = [p for p in dashboard['panels'] if p['id'] == 8]
+                expr = table['targets'][0]['expr']
+                assert 'sum by(service,method,route) (increase(sentinelops_http_requests_total[15m]))' in expr
+                assert 'present_over_time(' in expr and ' == 0' in expr and ' > 0' in expr
+                for label in ('Có yêu cầu', 'Không có yêu cầu', 'Chưa đủ mẫu', 'Chưa có dữ liệu', 'Chưa có endpoint'):
+                    assert f'"telemetry", "{label}"' in expr
             if suffix:
                 assert dashboard['templating']['list'][0]['current']['value'] == service
     bridge = resource(docs, 'Deployment', 'jaeger-grafana-compat')
