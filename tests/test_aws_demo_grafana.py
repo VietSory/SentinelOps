@@ -336,6 +336,10 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
                 assert all(t['datasource']['uid'] == uid for t in panel['targets'])
             if not suffix:
                 table, = [p for p in dashboard['panels'] if p['id'] == 8]
+                labels = table['transformations'][1]['options']['renameByName']
+                assert labels['p95_ms'].startswith('SLO') and labels['error_rate_pct'].startswith('SLO')
+                assert any(o['matcher']['options'] == labels['telemetry'] and o['properties'][0]['value'] >= 160
+                           for o in table['fieldConfig']['overrides'])
                 expr = table['targets'][0]['expr']
                 assert 'sum by(service,method,route) (increase(sentinelops_http_requests_total[15m]))' in expr
                 assert 'present_over_time(' in expr and ' == 0' in expr and ' > 0' in expr

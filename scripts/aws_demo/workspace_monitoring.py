@@ -62,9 +62,11 @@ def _registry_panel(source):
         f'label_replace(({recent}) unless {match} {samples}, "telemetry", "Chưa có dữ liệu", "service", ".+") or '
         f'label_replace(({spaces}) unless on(workspace) ({recent}), "telemetry", "Chưa có endpoint", "workspace", ".+")'
     )
-    labels = {'workspace_name': 'Workspace', 'workspace': 'ID', 'service': 'Dịch vụ',
-              'method': 'Phương thức', 'route': 'Endpoint', 'p95_ms': 'p95 (ms)',
-              'error_rate_pct': 'Lỗi (%)', 'enabled': 'Bật', 'telemetry': 'Dữ liệu 15 phút'}
+    labels = {'workspace_name': 'Workspace', 'service': 'Dịch vụ', 'method': 'HTTP', 'route': 'Endpoint',
+              'telemetry': 'Lưu lượng 15 phút', 'p95_ms': 'SLO p95 (ms)', 'error_rate_pct': 'SLO lỗi (%)',
+              'enabled': 'Bật', 'workspace': 'ID'}
+    widths = {'HTTP': 74, 'Dịch vụ': 156, 'Endpoint': 224, 'Lưu lượng 15 phút': 164,
+              'SLO p95 (ms)': 116, 'SLO lỗi (%)': 104, 'Bật': 92}
     return {
         'id': 8, 'type': 'table', 'title': 'Endpoint từ Admin · Ngưỡng SLO và dữ liệu thực tế',
         'description': 'Tự cập nhật từ Admin. Lưu lượng dựa trên mức tăng bộ đếm trong 15 phút. Cần ít nhất hai mẫu để tính mức tăng. Không bao gồm endpoint đã lưu trữ.',
@@ -77,12 +79,12 @@ def _registry_panel(source):
                                            'renameByName': labels}},
         ],
         'options': {'showHeader': True},
-        'fieldConfig': {'defaults': {'custom': {'minWidth': 100}}, 'overrides': [
+        'fieldConfig': {'defaults': {'custom': {'minWidth': 70}}, 'overrides': [
             {'matcher': {'id': 'byName', 'options': 'Bật'}, 'properties': [{
                 'id': 'mappings', 'value': [{'type': 'value', 'options': {
                     'true': {'text': 'Bật', 'color': 'green'}, 'false': {'text': 'Tạm tắt', 'color': 'orange'}}}]}]},
-            {'matcher': {'id': 'byName', 'options': 'Endpoint'},
-             'properties': [{'id': 'custom.width', 'value': 240}]},
+            *[{'matcher': {'id': 'byName', 'options': name},
+               'properties': [{'id': 'custom.width', 'value': width}]} for name, width in widths.items()],
         ]},
     }
 
