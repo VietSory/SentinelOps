@@ -11,6 +11,7 @@ from sentinelops.admin.migration import prepare_pair, slo_path, verify_pair
 from sentinelops.admin.registry import AdminServiceRegistry, endpoint_id
 from sentinelops.api import create_app
 from sentinelops.api_settings import LOCAL_ENVIRONMENTS, Settings
+from sentinelops.telemetry.core import BUSINESS_ROUTES
 from sentinelops.ui.routes import ASSETS
 from sentinelops.workspace_directory import WorkspaceDirectory
 from sentinelops.workspaces import (
@@ -26,6 +27,9 @@ EDUCATION_ENDPOINTS = (
     ("grade-service", "GET", "/v1/grades"),
     ("tuition-service", "GET", "/v1/tuition/estimate"),
 )
+ECOMMERCE_ENDPOINTS = tuple((name, method, route) for name, (method, route) in BUSINESS_ROUTES.items())
+ECOMMERCE_PROMETHEUS_URL = "http://prometheus.sentinelops-b-actions.svc.cluster.local:9090"
+ECOMMERCE_JAEGER_URL = "http://jaeger.sentinelops-b-actions.svc.cluster.local:16686"
 
 
 def workspace_origins(shop: str, school: str) -> dict[str, str]:
@@ -70,7 +74,14 @@ class _WorkspaceBoundaryMiddleware:
         return await self.app(scope, receive, send)
 
 
-def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
+def _workspace_registry(
+    path: Path,
+    *,
+    label: str,
+    first_start: bool,
+    allow_core: bool = False,
+    seed_endpoints: tuple[tuple[str, str, str], ...] = (),
+) -> AdminServiceRegistry:
     for file in (path, slo_path(path), path.with_name(path.name + ".pair.json")):
         _check_store(file)
     if path.exists():
@@ -78,16 +89,26 @@ def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistr
     elif first_start:
         prepare_pair(path)
     else:
-        raise ValueError("Education workspace store missing. Restore the original database pair.")
-    registry = AdminServiceRegistry(path, endpoints_enabled=True)
+        raise ValueError(f"{label} workspace store missing. Restore the original database pair.")
+    registry = (
+        AdminServiceRegistry(path, endpoints_enabled=True, allow_core=True)
+        if allow_core
+        else AdminServiceRegistry(path, endpoints_enabled=True)
+    )
     # Reconcile only missing rows so an interrupted bootstrap can resume.
     # A disabled endpoint is intentional and must never be re-enabled here.
     existing = {row["endpoint_id"] for row in registry.list_endpoints()["items"]}
-    for name, method, route in EDUCATION_ENDPOINTS:
+    for name, method, route in seed_endpoints:
         if endpoint_id(name, method, route) not in existing:
             registry.save_endpoint(dict(name=name, method=method, route=route, revision=0,
                                         p95_ms=300, error_rate_pct=1, enabled=True), actor="eks-bootstrap")
     return registry
+
+
+def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
+    return _workspace_registry(
+        path, label="Education", first_start=first_start, allow_core=False, seed_endpoints=EDUCATION_ENDPOINTS
+    )
 
 
 def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/workspace")) -> FastAPI:
@@ -110,12 +131,18 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
     _check_store(catalog)
     settings = replace(settings, oidc=replace(settings.oidc, workspace_id=key),
                        admin_enabled=True, admin_ui_dist=str(ASSETS))
-    registry = None
+    path = root / "admin.db"
     if key == "education":
-        path = root / "admin.db"
         registry = _education_registry(path, first_start=not catalog.exists())
         settings = replace(settings, admin_endpoints_enabled=True, admin_database_path=str(path),
                            admin_prometheus_url="http://prometheus:9090", admin_jaeger_url="http://jaeger:16686")
+    else:
+        registry = _workspace_registry(
+            path, label="Ecommerce", first_start=not catalog.exists(),
+            allow_core=True, seed_endpoints=ECOMMERCE_ENDPOINTS,
+        )
+        settings = replace(settings, admin_endpoints_enabled=True, admin_database_path=str(path),
+                           admin_prometheus_url=ECOMMERCE_PROMETHEUS_URL, admin_jaeger_url=ECOMMERCE_JAEGER_URL)
     # Publish the catalog only after bootstrap. If startup stops before that,
     # a retry may create a new pair or verify one already published.
     directory = WorkspaceDirectory(catalog, [dict(id=key, kind=key, name=key.capitalize(), port=443)])

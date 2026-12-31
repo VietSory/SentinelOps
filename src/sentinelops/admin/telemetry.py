@@ -115,8 +115,13 @@ def _validate_endpoint(endpoint: str) -> str:
     return endpoint.rstrip("/")
 
 
-def _is_valid_service(name: Any) -> bool:
-    return isinstance(name, str) and 1 <= len(name) <= 63 and bool(_SERVICE_RE.fullmatch(name)) and name not in CORE_SERVICES
+def _is_valid_service(name: Any, *, allow_core: bool = False) -> bool:
+    return (
+        isinstance(name, str)
+        and 1 <= len(name) <= 63
+        and bool(_SERVICE_RE.fullmatch(name))
+        and (allow_core or name not in CORE_SERVICES)
+    )
 
 
 def _is_valid_method(method: Any) -> bool:
@@ -133,7 +138,15 @@ def _is_valid_route(route: Any) -> bool:
     return True
 
 
-def _validate_endpoint_labels(name: str, method: str, route: str) -> None:
+def _validate_endpoint_labels(name: str, method: str, route: str, *, allow_core: bool = False) -> None:
+    if allow_core:
+        if not _is_valid_service(name, allow_core=True):
+            raise ValueError("name must be a lowercase slug (1-63 chars)")
+        if not _is_valid_method(method):
+            raise ValueError("method must be an uppercase HTTP method")
+        if not _is_valid_route(route):
+            raise ValueError("route must be a valid path starting with '/'")
+        return
     try:
         validate_endpoint(name, method, route)
     except ServiceValidationError as exc:
@@ -302,6 +315,7 @@ class PrometheusAdminTelemetry:
         minimum_requests: int = DEFAULT_MINIMUM_REQUESTS,
         minimum_coverage: float = DEFAULT_MINIMUM_COVERAGE,
         bucket_count: int = DEFAULT_BUCKET_COUNT,
+        allow_core: bool = False,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.endpoint = _validate_endpoint(endpoint)
@@ -330,6 +344,7 @@ class PrometheusAdminTelemetry:
         self.minimum_requests = minimum_requests
         self.minimum_coverage = minimum_coverage
         self.bucket_count = bucket_count
+        self.allow_core = allow_core
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._slots = asyncio.Semaphore(8)
         self._timeout = timeout
@@ -404,7 +419,7 @@ class PrometheusAdminTelemetry:
             raise TelemetrySourceError("Invalid Prometheus minute range") from exc
 
     async def latency_history(self, name, method, route, *, effective_at, end):
-        _validate_endpoint_labels(name, method, route)
+        _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
         last = int(end.timestamp())
         first = max(last - 64 * 60, math.ceil(effective_at.timestamp() / 60) * 60 + 60)
         if first > last:
@@ -485,7 +500,7 @@ class PrometheusAdminTelemetry:
         }
 
     async def discover(self) -> list[dict[str, str]]:
-        """Discover non-core external HTTP endpoints with valid canonical labels."""
+        """Discover HTTP endpoints with valid canonical labels."""
         now = self._now()
         expression = f"max by (job, service, method, route) (timestamp({REQUESTS}))"
         samples = await self._query(expression, now)
@@ -495,7 +510,11 @@ class PrometheusAdminTelemetry:
             if set(labels) != {"job", "service", "method", "route"}:
                 continue
             job_label, name, method, route = labels["job"], labels["service"], labels["method"], labels["route"]
-            if not (_is_valid_service(name) and _is_valid_method(method) and _is_valid_route(route)):
+            if not (
+                _is_valid_service(name, allow_core=self.allow_core)
+                and _is_valid_method(method)
+                and _is_valid_route(route)
+            ):
                 continue
             if job_label not in _allowed_jobs(self.job, name, self.service_namespace):
                 continue
@@ -510,8 +529,8 @@ class PrometheusAdminTelemetry:
         ]
 
     async def verify(self, name: str, method: str, route: str) -> dict[str, Any]:
-        """Verify telemetry freshness and completeness for one external endpoint."""
-        _validate_endpoint_labels(name, method, route)
+        """Verify telemetry freshness and completeness for one endpoint."""
+        _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
         now = self._now()
         sel = self._endpoint_selector(name, method, route)
         last_seen_expr = f"max(timestamp({REQUESTS}{{{sel}}}))"
@@ -552,7 +571,7 @@ class PrometheusAdminTelemetry:
 
     async def buckets(self, name: str, method: str, route: str) -> list[dict[str, Any]]:
         """Return valid completed 60s buckets in ascending ``end_at`` order."""
-        _validate_endpoint_labels(name, method, route)
+        _validate_endpoint_labels(name, method, route, allow_core=self.allow_core)
         now = self._now()
         latest = _latest_completed_bucket(now, self.watermark_seconds)
         ends = [latest - timedelta(minutes=offset) for offset in range(self.bucket_count - 1, -1, -1)]

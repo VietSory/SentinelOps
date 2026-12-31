@@ -124,15 +124,21 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     bedrock_runtime = None
     llm_runtime = None
     owned_admin_provider = None
+    allow_core = bool(workspace is not None and workspace.kind == "ecommerce")
     resolved_admin_provider = admin_provider
     if resolved_admin_provider is None and settings.admin_enabled and settings.admin_prometheus_url:
-        owned_admin_provider = PrometheusAdminTelemetry(settings.admin_prometheus_url)
+        owned_admin_provider = PrometheusAdminTelemetry(settings.admin_prometheus_url, allow_core=allow_core)
         resolved_admin_provider = owned_admin_provider
     resolved_admin_registry = admin_registry
     if resolved_admin_registry is None and settings.admin_enabled and settings.admin_database_path:
-        resolved_admin_registry = AdminServiceRegistry(
-            settings.admin_database_path, endpoints_enabled=settings.admin_endpoints_enabled
-        )
+        if allow_core:
+            resolved_admin_registry = AdminServiceRegistry(
+                settings.admin_database_path, endpoints_enabled=settings.admin_endpoints_enabled, allow_core=True
+            )
+        else:
+            resolved_admin_registry = AdminServiceRegistry(
+                settings.admin_database_path, endpoints_enabled=settings.admin_endpoints_enabled
+            )
     dynamic_slo_runtime = None
     if (
         settings.admin_enabled
@@ -292,7 +298,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 payload['external_only'] = True
         # A standalone endpoint demo has no internal incident or observability feeds.
         # A configured but unhealthy store must still surface its errors.
-        if (dynamic_slo_runtime is not None and payload.get('endpoints_enabled')
+        if ((workspace is None or workspace.kind != "ecommerce")
+                and dynamic_slo_runtime is not None and payload.get('endpoints_enabled')
                 and repository is None and not settings.control_database_url
                 and not settings.runbook_proposal_store
                 and not any(route.path.startswith('/v1/observability/') for route in app.routes)):
@@ -672,7 +679,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.dynamic_slo_runtime = dynamic_slo_runtime
     if workspace is not None:
         workspace.install(app, authorize_admin, authorize_operator)
-    if workspace is None or workspace.kind != "ecommerce":
+    if workspace is None or workspace.kind != "ecommerce" or resolved_admin_registry is not None:
         install_admin_routes(app, settings, authorize_admin=authorize_admin,
                              registry=resolved_admin_registry, provider=resolved_admin_provider)
     if dynamic_slo_runtime is not None:
