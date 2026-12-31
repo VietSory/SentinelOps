@@ -27,7 +27,15 @@ class RequestSafetyMiddleware:
             nonlocal response_started
             if message["type"]=="http.response.start":
                 response_started = True
-                message["headers"] = list(message["headers"])+[(b"x-request-id",request_id.encode()),(b"cache-control",b"no-store")]
+                headers = list(message["headers"])
+                headers.append((b"x-request-id",request_id.encode()))
+                # Honor the asset handler's explicit policy only for successful static reads.
+                if not (scope["path"].startswith("/ui/assets/")
+                        and scope["method"] in ("GET", "HEAD") and message["status"] == 200
+                        and any(key == b"cache-control" for key, _ in headers)
+                        and not any(key == b"set-cookie" for key, _ in headers)):
+                    headers.append((b"cache-control",b"no-store"))
+                message["headers"] = headers
             await send(message)
         async def reject(status,code,message):
             response = JSONResponse({"code":code,"message":message,"request_id":request_id},status_code=status)

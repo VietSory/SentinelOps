@@ -182,3 +182,22 @@ def test_status_icon_text_pairs_meet_wcag_aa(white_theme_colors, status):
     assert ratio >= 4.5, (
         f'--{expected_text} on --{status}: {ratio:.4f}:1 < 4.5:1'
     )
+
+
+def test_request_safety_preserves_only_versioned_asset_caching(tmp_path):
+    from sentinelops.api_http import RequestSafetyMiddleware
+
+    assets = tmp_path/'assets'
+    assets.mkdir()
+    (tmp_path/'index.html').write_text('index')
+    (assets/'index-1234abcd.js').write_text('export default 1')
+    app = FastAPI()
+    app.add_middleware(RequestSafetyMiddleware)
+    app.include_router(routes.build_ui_router(tmp_path)[0])
+    with TestClient(app) as client:
+        for method in ('GET', 'HEAD'):
+            res = client.request(method, '/ui/assets/index-1234abcd.js')
+            assert res.status_code == 200 and res.headers['x-request-id']
+            assert res.headers.get_list('cache-control') == ['public, max-age=31536000, immutable']
+        for path in ('/ui/', '/ui/admin/', '/ui/assets/client.js', '/ui/assets/missing-1234abcd.js'):
+            assert client.get(path).headers.get_list('cache-control') == ['no-store']
