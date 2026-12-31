@@ -49,14 +49,16 @@ def _normalize_utc(value: Any) -> str:
     return timestamp(utc_time(value))
 
 
-def _validate_discovery_items(items: Any) -> list[dict[str, str]]:
+def _validate_discovery_items(items: Any, *, allow_core: bool = False) -> list[dict[str, str]]:
     if not isinstance(items, list):
         raise ValueError("discover() must return a list")
     normalized = []
     for item in items:
         if not isinstance(item, dict) or not DISCOVERY_KEYS <= set(item):
             raise ValueError("discovery item is missing required fields")
-        name, method, route = validate_endpoint(item["name"], item["method"], item["route"])
+        name, method, route = validate_endpoint(
+            item["name"], item["method"], item["route"], allow_core=allow_core
+        )
         normalized.append({
             "name": name,
             "method": method,
@@ -222,7 +224,8 @@ def install_routes(
         except Exception:
             raise ApiError(503, "telemetry_provider_unavailable", "Telemetry discovery failed") from None
         try:
-            return {"items": _validate_discovery_items(items)}
+            allow_core = bool(getattr(registry, "allow_core", False))
+            return {"items": _validate_discovery_items(items, allow_core=allow_core)}
         except (ValueError, TypeError):
             raise ApiError(503, "invalid_telemetry_response", "Telemetry discovery returned invalid data") from None
 
@@ -230,8 +233,11 @@ def install_routes(
     async def verify(body: dict, actor=Depends(authorize_admin)):
         if not isinstance(body, dict) or set(body) != VERIFY_REQUEST_KEYS:
             raise ApiError(422, "invalid_verify_request", "Supply only name, method and route")
+        allow_core = bool(getattr(registry, "allow_core", False))
         try:
-            name, method, route = validate_endpoint(body["name"], body["method"], body["route"])
+            name, method, route = validate_endpoint(
+                body["name"], body["method"], body["route"], allow_core=allow_core
+            )
         except ServiceValidationError as exc:
             raise ApiError(422, "invalid_verify_request", str(exc)[:300]) from None
         telemetry = require_provider()
