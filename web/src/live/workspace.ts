@@ -118,15 +118,21 @@ export function isValidWorkspace(raw: unknown): raw is WorkspaceInfo {
   return true;
 }
 
-function isActiveChildOf(item: unknown, parent: WorkspaceInfo): item is WorkspaceInfo {
-  if (!isValidWorkspace(item)) return false;
-  return (
-    item.kind === 'external' &&
-    item.parent_id === parent.id &&
-    item.archived === false &&
-    item.port === parent.port &&
-    item.origin === parent.origin
-  );
+function isActiveChildOf(item: unknown, parent: WorkspaceInfo): WorkspaceInfo | null {
+  if (!isValidWorkspace(item)) return null;
+  const parentId = item.parent_id ?? parent.id;
+  if (
+    item.kind !== 'external' ||
+    parentId !== parent.id ||
+    !SPACE_ID_PATTERN.test(item.id) ||
+    !item.id.startsWith(`${parent.id}--`) ||
+    item.archived !== false ||
+    item.port !== parent.port ||
+    item.origin !== parent.origin
+  ) {
+    return null;
+  }
+  return item.parent_id === undefined ? { ...item, parent_id: parent.id } : item;
 }
 
 function parseActiveSpaces(rawConfig: unknown, parent: WorkspaceInfo): WorkspaceInfo[] {
@@ -136,10 +142,10 @@ function parseActiveSpaces(rawConfig: unknown, parent: WorkspaceInfo): Workspace
   const result: WorkspaceInfo[] = [];
   const seen = new Set<string>();
   for (const candidate of raw.spaces) {
-    if (!isActiveChildOf(candidate, parent)) continue;
-    if (seen.has(candidate.id)) continue;
-    seen.add(candidate.id);
-    result.push(candidate);
+    const child = isActiveChildOf(candidate, parent);
+    if (!child || seen.has(child.id)) continue;
+    seen.add(child.id);
+    result.push(child);
   }
   return result;
 }
@@ -295,7 +301,7 @@ function childSessionConfig(parentConfig: Record<string, any>): Record<string, a
     external_incidents_enabled: true,
     endpoints_enabled: true,
     latency_signals_enabled: false,
-    management_enabled: false,
+    management_enabled: parentConfig.management_enabled === true,
   };
 }
 

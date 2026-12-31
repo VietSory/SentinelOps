@@ -284,7 +284,7 @@ test('logical child spaces combine across Ecommerce and Education without duplic
   assert.equal(childSession.config.external_incidents_enabled, true);
   assert.equal(childSession.config.endpoints_enabled, true);
   assert.equal(childSession.config.latency_signals_enabled, false);
-  assert.equal(childSession.config.management_enabled, false);
+  assert.equal(childSession.config.management_enabled, true);
 
   calls.length = 0;
   const ecomReq = ws.workspaceFetcher(childSession.prefix, childSession.spaceId);
@@ -304,6 +304,7 @@ test('logical child spaces combine across Ecommerce and Education without duplic
   assert.equal(eduChildSession.prefix, '/v1/workspaces/education');
   assert.equal(eduChildSession.config.client_id, 'school');
   assert.equal(eduChildSession.config.external_only, true);
+  assert.equal(eduChildSession.config.management_enabled, true);
 
   calls.length = 0;
   const eduReq = ws.workspaceFetcher(eduChildSession.prefix, eduChildSession.spaceId);
@@ -382,4 +383,47 @@ test('local external parent supports active child spaces at its own port', async
   assert.equal(session.config.endpoints_enabled, true);
   assert.equal(session.config.latency_signals_enabled, false);
   assert.equal(ws.workspaceApiPath('/v1/admin/endpoints', session.prefix, session.spaceId), '/v1/admin/space/ext-lab--api/endpoints');
+});
+
+test('optional parent_id is normalized and grandchildren are never parsed', async t => {
+  const parent = { id: 'ext-root', name: 'Ext Root', kind: 'external', port: 18060, revision: 1 };
+  const childNoParentId = {
+    id: 'ext-root--alpha',
+    kind: 'external',
+    name: 'Alpha',
+    port: 18060,
+    revision: 1,
+    archived: false,
+  };
+  const grandchild = {
+    id: 'ext-root--alpha--nested',
+    parent_id: 'ext-root--alpha',
+    kind: 'external',
+    name: 'Nested',
+    port: 18060,
+    revision: 1,
+    archived: false,
+  };
+  const cfg = {
+    mode: 'manual',
+    management_enabled: true,
+    workspace: parent,
+    workspaces: [parent],
+    spaces: [childNoParentId, grandchild],
+  };
+  const store = new Map([['sentinelops.workspace.v1', 'ext-root--alpha']]);
+  globalThis.location = { origin: 'http://127.0.0.1:18060', hash: '' };
+  globalThis.sessionStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { delete globalThis.location; delete globalThis.sessionStorage; });
+
+  t.mock.method(globalThis, 'fetch', async () => Response.json(cfg));
+  const session = await ws.loadWorkspaceSession();
+  assert.deepEqual(session.workspaces.map((item) => item.id), ['ext-root', 'ext-root--alpha']);
+  assert.equal(session.workspace.parent_id, 'ext-root');
+  assert.equal(session.config.external_only, true);
+  assert.equal(session.config.management_enabled, true);
 });
