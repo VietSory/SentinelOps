@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+from tempfile import NamedTemporaryFile
 
 from fastapi import Depends, FastAPI
 from starlette.responses import JSONResponse
@@ -21,6 +22,7 @@ from sentinelops.api_settings import Settings
 from sentinelops.workspace_directory import WorkspaceConflict, WorkspaceDirectory
 
 EDUCATION_PROXY_PREFIX = "/v1/workspaces/education"
+ECOMMERCE_ADMIN_MARKER = "ecommerce-admin.initialized"
 _UNSAFE_PROXY_RAW = re.compile(rb"(?:%2e|%2f|%5c|\\|[\x00-\x1f\x7f\s])", re.IGNORECASE)
 
 
@@ -157,6 +159,31 @@ def _check_store(path: Path) -> None:
             raise ValueError("Workspace stores cannot be linked or shared")
 
 
+def _write_marker(path: Path) -> None:
+    _check_store(path)
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", dir=path.parent, prefix=".marker-", delete=False, encoding="utf-8") as tmp:
+        tmp_path = Path(tmp.name)
+        json.dump({"version": 1, "workspace": "ecommerce"}, tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        tmp_path.chmod(0o600)
+        try:
+            os.link(tmp_path, path)
+        except FileExistsError:
+            pass
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def prepare_workspaces(profiles, root: Path, dist: Path, env):
     """Validate the whole catalog before opening stores. No global credential fallback."""
     if not isinstance(profiles, list) or not profiles:
@@ -199,6 +226,9 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
 
     catalog = root / "directory.db"
     _check_store(catalog)
+    ecommerce_marker = root / ECOMMERCE_ADMIN_MARKER
+    if "ecommerce" in configs:
+        _check_store(ecommerce_marker)
     stores = {key: Path(settings.admin_database_path) for key, settings in configs.items()
               if settings.admin_database_path}
     for path in stores.values():
@@ -209,9 +239,16 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
     directory = WorkspaceDirectory(catalog, public)
     pairs = set()
     for key, path in stores.items():
-        if not path.exists() and key not in directory.created_ids:
-            raise ValueError(f"Workspace store missing for {key}. Restore its original database pair.")
+        partial = slo_path(path).exists() or path.with_name(path.name + ".pair.json").exists()
+        if not path.exists():
+            if key == "ecommerce":
+                if ecommerce_marker.exists() or partial:
+                    raise ValueError("Workspace store missing for ecommerce. Restore its original database pair.")
+            elif key not in directory.created_ids:
+                raise ValueError(f"Workspace store missing for {key}. Restore its original database pair.")
         pair = verify_pair(path) if path.exists() else prepare_pair(path)
+        if key == "ecommerce":
+            _write_marker(ecommerce_marker)
         if pair in pairs:
             raise ValueError("Workspace database pairs must be distinct")
         pairs.add(pair)
