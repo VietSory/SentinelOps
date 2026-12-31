@@ -33,7 +33,7 @@ def main():
              "deployment": dict(idle),
              "oom": {**idle, "configured": False, "configuration_error": unavailable_oom},
              "terminal": {"entries": [], "logs": {"deployment": "", "oom": ""}}}
-    assert len(state["actions"]) == 9 and any(a["id"] == "oom" for a in state["actions"])
+    assert len(state["actions"]) == 12 and any(a["id"] == "oom" for a in state["actions"])
     reads, posts, errors = [], [], []
     disconnected = False
     response_lost = False
@@ -74,9 +74,10 @@ def main():
             assert request.headers["origin"] == origin
             assert request.headers["x-console-action"] == "apply"
             action = next(a for a in ACTIONS if a.id == path.rsplit("/", 1)[1])
+            assert request.headers.get("x-console-scope") == ("both" if state.get("pair_education") else None)
             posts.append(action.id)
             if action.mode:
-                for service in action.services:
+                for service in next(a["services"] for a in state["actions"] if a["id"] == action.id):
                     state["services"][service].update(action.payload())
                     journal(action, f'POST http://{service}-service:8000/internal/faults {action.payload()}')
             else:
@@ -105,7 +106,7 @@ def main():
             expect(page.locator("html")).to_have_attribute("lang", "en")
             expect(page.locator("html")).to_have_css("color-scheme", "light")
             expect(page.locator("html")).to_have_css("background-color", "rgb(255, 255, 255)")
-            expect(page.locator(".card")).to_have_count(9)
+            expect(page.locator(".card")).to_have_count(len(ACTIONS))
             expect(page.locator("#mode")).to_contain_text("Fault injection off")
             expect(page.get_by_role("heading", name="Commands and output", exact=True)).to_be_visible()
             expect(page.locator("#terminal-output")).to_contain_text("No commands have run")
@@ -195,6 +196,17 @@ def main():
             payment_button.click()
             expect(page.locator("#result")).to_contain_text("Response lost")
             expect(payment_card.locator(".state")).to_contain_text("mode=error")
+            response_lost = False
+            state["pair_education"] = True
+            state["services"]["grades"] = dict(state["services"]["inventory"])
+            for action in state["actions"]:
+                if action["id"] == "payment-error":
+                    action["services"] = ["payment", "grades"]
+            page.reload()
+            expect(payment_card.locator(".scope")).to_contain_text("Education · Grades")
+            payment_button.click()
+            expect(payment_card.locator(".state")).to_contain_text("Education · Grades: mode=error")
+            assert state["services"]["grades"]["mode"] == "error"
             assert not errors, errors
 
             page.set_viewport_size({"width": 390, "height": 844})
@@ -203,7 +215,7 @@ def main():
             expect(page.locator("#terminal-output")).to_be_focused()
             if args.screenshot:
                 page.screenshot(path=str(args.screenshot), full_page=True)
-            print("PASS: 9 cards, scenario readiness, HTTP/reset clicks, both script locks, terminal commands/output/exit state, inert HTML, response loss, polling, service/backend failures and desktop/mobile; all requests intercepted, no backend or cluster calls.")
+            print("PASS: 12 cards, scenario readiness, HTTP/reset clicks, both script locks, terminal commands/output/exit state, inert HTML, response loss, polling, service/backend failures and desktop/mobile; all requests intercepted, no backend or cluster calls.")
         finally:
             browser.close()
 

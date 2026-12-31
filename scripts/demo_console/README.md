@@ -5,7 +5,8 @@ runner, nối console và thu receipt gốc từ checkout mới. Credentials và
 runtime nằm ngoài repo; các công cụ vận hành dùng chung đã có trong Git.
 
 Trang HTML/CSS/JS tĩnh và backend FastAPI có sẵn trong repo, không thêm dependency.
-**Bấm nút sẽ làm service dev hỏng thật. Mặc định chỉ đọc, mọi POST bị khóa.**
+**Thao tác đã xác nhận có thể làm gián đoạn dịch vụ dev.** Khi chạy thủ công,
+backend khóa POST nếu chưa đặt `DEMO_CONSOLE_ENABLE_FAULTS=true`.
 Backend chỉ bind `127.0.0.1`, một worker, không có xác thực. Không đặt sau proxy,
 không mở tunnel ra Internet hoặc public ingress; chạy bằng entrypoint dưới đây,
 không đổi host qua uvicorn CLI.
@@ -13,7 +14,40 @@ không đổi host qua uvicorn CLI.
 Sau khi dựng lại AWS, dùng [runbook nối lại console](../../docs/runbooks/FAULT_CONSOLE_REDEPLOY.md)
 để kiểm target/health stream mới, clock OOM và quyền đọc đúng node sau thu hồi admin.
 
-## Mốc triển khai ngày 19/11/2026 và cấu hình hiện hành
+## Ghép Ecommerce với Education trên máy operator
+
+Dùng `--pair-education` cùng `--enable-faults` khi chạy `start_console`, hoặc đặt
+`DEMO_CONSOLE_PAIR_EDUCATION=true` và `DEMO_CONSOLE_ENABLE_FAULTS=true` trong
+service cục bộ để giữ cấu hình qua các lần khởi động. Dùng các script AWS
+do `start_console.wrappers` tạo. Kiểm tra đúng cluster dev cho cả ba port-forward.
+Giữ Payment ở `127.0.0.1:18081`, Inventory ở `127.0.0.1:18082` và nối Education
+sau khi xác nhận biến context.
+
+```bash
+kubectl --context "$SENTINELOPS_AWS_CONTEXT" -n sentinelops-education \
+  port-forward --address=127.0.0.1 deployment/student-api 18102:8102 18103:8103
+```
+
+Kiểm tra `/api/status` có `pair_education=true`, bốn dịch vụ đúng tên và
+`busy=false`. Khi đổi cấu hình, tải lại tab trước khi xác nhận phạm vi.
+
+- Payment đi cùng `GET /v1/grades`. Inventory đi cùng `GET /v1/courses`.
+  Kịch bản 503 cho cả hai tác động cả bốn đường dẫn. Đăng ký môn học nằm ngoài phạm vi.
+- Console kiểm tra danh tính trước khi gửi và đọc lại sau khi ghi. Các lần ghi
+  qua HTTP có thể thành công một phần. Nếu mất kết nối, kiểm tra từng dịch vụ.
+  Console chỉ hoàn tác những thay đổi quan sát được khớp với yêu cầu.
+- Với hai kịch bản deploy, chỉ Payment thay image. Console kiểm tra rollout
+  mỗi khoảng 10 giây. Tính từ lúc thấy image đã sẵn sàng, Grades chậm thêm
+  950 ms sau 130 giây hoặc tăng dần đến 1.200 ms trong 600 giây sau 60 giây chờ.
+  Hai bên có thể lệch thời điểm. Console yêu cầu xóa độ trễ Grades khi thấy
+  rollback hoặc khi tiến trình chạy kịch bản kết thúc.
+- **Reset fault modes** xóa lỗi HTTP ở các dịch vụ còn truy cập được. Kiểm tra
+  lại cả bốn sau khi nối lại. **Reset demo** còn khôi phục image Payment.
+  Nếu tiến trình bị ngắt đột ngột, kiểm tra và khôi phục thủ công.
+- OOM chỉ chạy trên workload riêng. Operator phải duyệt đề xuất khắc phục
+  Payment hoặc OOM. Console không tự duyệt.
+
+## Mốc triển khai ngày 19/11/2026
 
 Console đã được deploy riêng thành `fault-console` trên EKS `sentinelops-dev`,
 namespace `sentinelops-b-actions`; xem [receipt rollout](../../docs/delivery/FAULT_CONSOLE_DEPLOY_2026-11-19.md)

@@ -16,7 +16,9 @@ def wrappers(work, python):
         if mode != 'oom':
             command.append(mode)
         path = work / ('console-' + mode + '.sh')
-        path.write_text('#!/usr/bin/env bash\nset -euo pipefail\nexec ' + shlex.join(command) + '\n')
+        path.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
+                        'if (( $# )) && [[ $# != 1 || $1 != --check ]]; then exit 2; fi\n'
+                        'exec ' + shlex.join(command) + ' "$@"\n')
         path.chmod(0o700)
         paths[mode] = str(path)
     return paths
@@ -29,6 +31,7 @@ def main():
     parser.add_argument('--payment-url', default='http://127.0.0.1:18081')
     parser.add_argument('--inventory-url', default='http://127.0.0.1:18082')
     parser.add_argument('--enable-faults', action='store_true')
+    parser.add_argument('--pair-education', action='store_true')
     parser.add_argument('--enable-oom', action='store_true')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
@@ -41,6 +44,7 @@ def main():
         'SENTINELOPS_AWS_NAMESPACE': namespace(), 'KUBECONFIG': str(work / 'kubeconfig'),
         'PATH': os.environ.get('PATH', os.defpath), 'PYTHONPATH': str(root / 'src') + ':' + str(root),
         'PYTHONDONTWRITEBYTECODE': '1', 'DEMO_CONSOLE_PORT': str(args.port),
+        'DEMO_CONSOLE_PAIR_EDUCATION': str(args.pair_education).lower(),
         'DEMO_CONSOLE_ENABLE_FAULTS': str(args.enable_faults).lower(),
         'DEMO_CONSOLE_PAYMENT_URL': args.payment_url, 'DEMO_CONSOLE_INVENTORY_URL': args.inventory_url,
         'DEMO_CONSOLE_DEPLOY_SCRIPT': scripts['abrupt'], 'DEMO_CONSOLE_GRADUAL_SCRIPT': scripts['gradual'],
