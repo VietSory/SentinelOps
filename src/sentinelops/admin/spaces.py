@@ -21,7 +21,7 @@ from sentinelops.workspace_directory import (
 
 MAX_SPACES = 12
 MAX_SLUG_LENGTH = 32
-SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+SLUG_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 SELECT_SPACE = "SELECT id, parent_id, slug, name, archived, revision FROM spaces"
 
 
@@ -161,7 +161,7 @@ class SpaceCatalog:
                 raise KeyError(space_id)
             return self._to_public(row)
 
-    def create(self, slug: str, name: str, *, actor: str) -> dict[str, Any]:
+    def create(self, slug: str, name: str, *, actor: str, initialize=None) -> dict[str, Any]:
         clean_slug = _validate_slug(slug)
         clean_name, name_key = _normalize_name(name)
         clean_actor = _validate_text(actor, "actor", MAX_ACTOR_LENGTH)
@@ -185,6 +185,8 @@ class SpaceCatalog:
                     )
                 except sqlite3.IntegrityError:
                     raise SpaceConflict("space slug or name already exists") from None
+                if initialize is not None:
+                    initialize(space_id)
                 row = conn.execute(f"{SELECT_SPACE} WHERE id = ?", (space_id,)).fetchone()
                 after = self._to_public(row)
                 conn.execute(

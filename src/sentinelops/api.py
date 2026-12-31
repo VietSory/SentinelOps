@@ -139,6 +139,11 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             resolved_admin_registry = AdminServiceRegistry(
                 settings.admin_database_path, endpoints_enabled=settings.admin_endpoints_enabled
             )
+    management = None
+    if workspace is not None and getattr(resolved_admin_registry, "endpoints_enabled", False):
+        from sentinelops.admin.management import Management
+
+        management = Management(workspace, settings, resolved_admin_registry, resolved_admin_provider)
     dynamic_slo_runtime = None
     if (
         settings.admin_enabled
@@ -156,7 +161,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             db_path=runtime_db_path,
             registry=resolved_admin_registry,
             provider=resolved_admin_provider,
-            close_provider=False,
+            close_provider=False, skip_core=False,
         )
     signals_enabled = bool(
         dynamic_slo_runtime and getattr(resolved_admin_registry, "endpoints_enabled", False)
@@ -200,6 +205,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                     logger.error("action_reader_configuration_invalid")
             if dynamic_slo_runtime is not None:
                 await dynamic_slo_runtime.start()
+            if management:
+                await management.start()
             if poll_signals:
                 signal_task = asyncio.create_task(poll_signals(), name="external-latency-ml")
             yield
@@ -208,6 +215,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 if signal_task:
                     signal_task.cancel()
                     await asyncio.gather(signal_task, return_exceptions=True)
+                if management:
+                    await management.stop()
                 if dynamic_slo_runtime is not None:
                     await dynamic_slo_runtime.stop()
             finally:
@@ -285,6 +294,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             payload['latency_signals_enabled'] = True
         if workspace is not None:
             payload.update(await run_in_threadpool(workspace.public_config))
+            if management:
+                payload.update(management_enabled=True, spaces=await run_in_threadpool(management.catalog.list))
             if workspace.kind == "ecommerce":
                 payload.update(
                     commerce_feed_configured=repository is not None or bool(settings.control_database_url),
@@ -342,6 +353,10 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 raise ApiError(403,code,"The token does not carry the required SentinelOps scope") from None
             except VerifierUnavailable:
                 raise ApiError(503,"authentication_unavailable","The identity provider keys are unavailable") from None
+            if management:
+                management.restrict(subject, admin=required_scope == settings.oidc.admin_scope,
+                                    approval=required_scope == settings.oidc.approval_scope,
+                                    write=request.method not in ("GET", "HEAD"))
             return f"oidc-{role}:{subject}"
         if settings.environment not in LOCAL_ENVIRONMENTS:
             raise ApiError(503,"authentication_adapter_unavailable","Production identity adapter is not configured")
@@ -679,6 +694,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     app.state.dynamic_slo_runtime = dynamic_slo_runtime
     if workspace is not None:
         workspace.install(app, authorize_admin, authorize_operator)
+        if management:
+            management.install(app, authorize_admin, authorize_operator)
     if workspace is None or workspace.kind != "ecommerce" or resolved_admin_registry is not None:
         install_admin_routes(app, settings, authorize_admin=authorize_admin,
                              registry=resolved_admin_registry, provider=resolved_admin_provider)
@@ -689,7 +706,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         from sentinelops.admin.investigation import install_investigation_route
 
         if getattr(resolved_admin_registry, "endpoints_enabled", False):
-            install_investigation_route(app, dynamic_slo_runtime, authorize_operator, settings.admin_jaeger_url)
+            install_investigation_route(app, dynamic_slo_runtime, authorize_operator, settings.admin_jaeger_url,
+                                        source_policy=management.sources if management else None)
     if signals_enabled:
         from sentinelops.admin.latency_routes import install_latency_routes
 

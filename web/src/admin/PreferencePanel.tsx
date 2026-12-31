@@ -170,7 +170,8 @@ function isValidPreferencesResponse(raw: unknown): raw is PreferencesResponse {
   if (!preferences.notifications.events.every((e) => typeof e === 'string' && EVENTS.includes(e as NotificationEvent))) {
     return false;
   }
-  if (!isRecord(preferences.sources) || !SOURCES.every((k) => isBool(preferences.sources[k]))) return false;
+  const sources = preferences.sources;
+  if (!isRecord(sources) || !SOURCES.every((k) => isBool(sources[k]))) return false;
   return true;
 }
 
