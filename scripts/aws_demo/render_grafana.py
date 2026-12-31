@@ -222,7 +222,7 @@ enabled = false
         from scripts.aws_demo import workspace_monitoring
 
         extra = workspace_monitoring.infrastructure(education_bridge_image)
-        workspace_monitoring.configure(datasource, dashboards)
+        workspace_monitoring.configure(datasource, dashboards, ui_origin=f'https://{domain}')
         config += ('\n[dashboards]\ndefault_home_dashboard_path = '
                    '/var/lib/grafana/dashboards/sentinelops-workspaces.json\n')
     labels = {'app': NAME, 'app.kubernetes.io/name': NAME, 'app.kubernetes.io/part-of': 'sentinelops'}
