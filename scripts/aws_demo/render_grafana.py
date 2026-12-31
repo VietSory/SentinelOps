@@ -60,7 +60,7 @@ def render(*, cloudfront_domain: str, cognito_issuer: str, authorize_url: str,
            encryption_key_key: str = 'secret-key', service_type: str = 'ClusterIP',
            node_port: int | None = None, storage: str = 'pvc',
            emergency_admin_login: bool = False,
-           without_oom_workload: bool = False) -> list[dict]:
+           without_oom_workload: bool = False, education_bridge_image: str | None = None) -> list[dict]:
     domain = dns_name(cloudfront_domain, 'cloudfront_domain')
     issuer = public_url(cognito_issuer, 'cognito_issuer')
     # The issuer is the user-pool URL, NOT the hosted-login domain.
@@ -217,6 +217,14 @@ enabled = false
             }],
         }
         dashboards['sentinelops-oom.json'] = json.dumps(inactive_oom, ensure_ascii=False, indent=2) + '\n'
+    extra = []
+    if education_bridge_image is not None:
+        from scripts.aws_demo import workspace_monitoring
+
+        extra = workspace_monitoring.infrastructure(education_bridge_image)
+        workspace_monitoring.configure(datasource, dashboards)
+        config += ('\n[dashboards]\ndefault_home_dashboard_path = '
+                   '/var/lib/grafana/dashboards/sentinelops-workspaces.json\n')
     labels = {'app': NAME, 'app.kubernetes.io/name': NAME, 'app.kubernetes.io/part-of': 'sentinelops'}
 
     def metadata(name):
@@ -292,7 +300,7 @@ enabled = false
         documents.append({'apiVersion': 'v1', 'kind': 'PersistentVolumeClaim', 'metadata': metadata('grafana-data'),
                           'spec': {'accessModes': ['ReadWriteOnce'], 'storageClassName': STORAGE_CLASS,
                                    'resources': {'requests': {'storage': '1Gi'}}}})
-    return [*documents, service, deployment]
+    return [*extra, *documents, service, deployment]
 
 
 def main():
@@ -309,6 +317,7 @@ def main():
     parser.add_argument('--emergency-admin-login', action='store_true', help='Temporarily enable local password login')
     parser.add_argument('--without-oom-workload', action='store_true',
                         help='Replace OOM dashboard panels with an explicit Vietnamese inactive notice')
+    parser.add_argument('--education-bridge-image', help='Enable workspace dashboards using a pinned control-plane image')
     parser.add_argument('--output', type=Path, help='New YAML file; defaults to stdout')
     args = vars(parser.parse_args())
     output = args.pop('output')

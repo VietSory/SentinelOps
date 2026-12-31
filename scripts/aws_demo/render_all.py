@@ -69,12 +69,12 @@ def traffic(image):
     ]
 
 
-def jaeger_compat(image):
+def jaeger_compat(image, *, namespace=testbed.NAMESPACE):
     # The API trace endpoints read Jaeger v1 JSON; this Jaeger release only
     # serves v3. A read-only facade bridges the two inside the cluster.
     code = (Path(__file__).with_name('jaeger_compat.py')).read_text()
     labels = {'app': 'jaeger-grafana-compat', 'app.kubernetes.io/part-of': 'sentinelops'}
-    metadata = {'name': 'jaeger-grafana-compat', 'namespace': testbed.NAMESPACE, 'labels': labels}
+    metadata = {'name': 'jaeger-grafana-compat', 'namespace': namespace, 'labels': labels}
     import hashlib
     checksum = hashlib.sha256(code.encode()).hexdigest()
     return [

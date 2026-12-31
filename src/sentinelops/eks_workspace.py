@@ -180,7 +180,8 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
     # a retry may create a new pair or verify one already published.
     directory = WorkspaceDirectory(catalog, [dict(id=key, kind=key, name=key.capitalize(), port=443)])
     workspace = Workspace(directory, key, key, tuple(origins), origins)
-    app = create_app(settings, workspace=workspace, admin_registry=registry)
+    app = create_app(settings, workspace=workspace, admin_registry=registry,
+                     registry_metrics=os.getenv("SENTINELOPS_REGISTRY_METRICS") == "1")
     # CloudFront connects to the internal ALB over HTTP and uvicorn does not trust
     # forwarded headers. Disable automatic slash redirects so noncanonical API
     # paths return 404 instead of emitting an absolute http:// 307 Location.

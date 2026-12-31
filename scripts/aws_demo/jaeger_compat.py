@@ -12,7 +12,8 @@ import re
 from fastapi import FastAPI, HTTPException, Request
 import httpx
 
-UPSTREAM = 'http://jaeger.sentinelops-b-actions.svc.cluster.local:16686'
+# Each bridge resolves only its own namespace's Jaeger service.
+UPSTREAM = 'http://jaeger:16686'
 MAX_BODY = 4 * 1024 * 1024
 HEX_TRACE = re.compile(r'[0-9a-fA-F]{16}(?:[0-9a-fA-F]{16})?')
 
