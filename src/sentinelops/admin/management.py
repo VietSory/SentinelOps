@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 import httpx
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -62,10 +62,18 @@ async def connections(settings, sources):
             probe(prom and prom + '/api/v1/query?query=up{job="otel-collector"}'),
             probe(jaeger and jaeger + "/api/v3/services"),
         )
-    ready = isinstance(metrics, dict) and metrics.get("status") == "success"
-    rows = metrics["data"]["result"] if ready else []
-    return {"prometheus": ready, "otel": any(r["value"][1] == "1" for r in rows),
-            "jaeger": isinstance(traces, dict) and "result" in traces}
+    return source_status(metrics, traces)
+
+
+def source_status(metrics, traces):
+    data = metrics.get("data") if isinstance(metrics, dict) and metrics.get("status") == "success" else None
+    rows = data.get("result") if isinstance(data, dict) else None
+    collector = isinstance(rows, list) and any(
+        isinstance(row, dict) and isinstance(row.get("value"), list)
+        and len(row["value"]) == 2 and row["value"][1] == "1" for row in rows
+    )
+    return {"prometheus": isinstance(rows, list), "otel": collector,
+            "jaeger": isinstance(traces, dict) and isinstance(traces.get("services"), list)}
 
 
 class Management:
@@ -169,6 +177,11 @@ class Management:
                 raise ApiError(422, "invalid_space", "Supply name, revision and archived")
             async with self.lock:
                 with store_errors():
+                    if body["archived"] is False and key not in self.children:
+                        current = await run_in_threadpool(self.catalog.get, key)
+                        if current["archived"]:
+                            # Verify the original database pair before making it selectable again.
+                            await run_in_threadpool(self.verify_child, key)
                     item = await run_in_threadpool(self.catalog.update, key, **body, actor=actor)
                     if item["archived"]:
                         child = self.children.pop(key, None)
@@ -189,6 +202,11 @@ class Management:
             _check_store(file)
         return path
 
+    def verify_child(self, key):
+        from sentinelops.admin.migration import verify_pair
+
+        verify_pair(self.path(key))
+
     def build(self, key):
         # Only these routers are available in a child. No control/action database
         # or parent credentials are copied into child storage.
@@ -205,8 +223,12 @@ class Management:
             management.restrict(actor.split(":", 1)[-1], admin=True)
             return actor
 
+        async def operator(request: Request, actor=Depends(self.operator)):
+            management.restrict(actor.split(":", 1)[-1], write=request.method not in ("GET", "HEAD"))
+            return actor
+
         @child.get("/v1/admin/workspace", dependencies=[Depends(admin)])
-        @child.get("/v1/operations/workspace", dependencies=[Depends(self.operator)])
+        @child.get("/v1/operations/workspace", dependencies=[Depends(operator)])
         def current():
             return self.catalog.get(key)
 
@@ -217,17 +239,21 @@ class Management:
             with store_errors():
                 return self.catalog.update(key, **body, archived=False, actor=actor)
 
-        management.install(child, admin, self.operator)
+        management.install(child, admin, operator)
         install_routes(child, self.settings, authorize_admin=admin, registry=registry, provider=provider)
-        install_operations_routes(child, runtime=runtime, authorize_operator=self.operator)
-        install_investigation_route(child, runtime, self.operator, self.settings.admin_jaeger_url,
+        install_operations_routes(child, runtime=runtime, authorize_operator=operator)
+        install_investigation_route(child, runtime, operator, self.settings.admin_jaeger_url,
                                     source_policy=management.sources)
         return child
 
     async def activate(self, key):
         if key not in self.children:
             child = await run_in_threadpool(self.build, key)
-            await child.state.runtime.start()
+            try:
+                await child.state.runtime.start()
+            except BaseException:
+                await child.state.runtime.stop()
+                raise
             self.children[key] = child
 
     async def start(self):
@@ -235,11 +261,15 @@ class Management:
             await self.activate(item["id"])
 
     async def stop(self):
-        for child in self.children.values():
-            await child.state.runtime.stop()
-        self.children.clear()
+        children, self.children = self.children, {}
+        await asyncio.gather(*(child.state.runtime.stop() for child in children.values()))
 
     async def dispatch(self, scope, receive, send):
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if re.search(rb"%(?:2e|2f|5c|25)", scope.get("raw_path") or b"", re.I):
+            raise HTTPException(404)
         match = re.fullmatch(r"/v1/(admin|operations)/space/([a-z0-9-]+)/(.+)", scope["path"])
         if not match or match[2] not in self.children or ".." in scope["path"] or "//" in scope["path"]:
             raise HTTPException(404)

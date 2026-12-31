@@ -168,6 +168,27 @@ def test_parent_auth_config_spaces_crud_child_isolation_and_restart(tmp_path):
         assert shop.get(f"/v1/operations/space/{space_id}/workspace", headers=_bearer(env, "ecommerce", "operator")).status_code == 404
 
 
+        auth = _bearer(env, "ecommerce", "admin")
+        pair = root / "ecommerce" / "spaces" / space_id / "admin.slo.db"
+        held = pair.rename(pair.with_suffix(".offline"))
+        restore = {"revision": 3, "name": "Lab One Renamed", "archived": False}
+        assert shop.put(f"/v1/admin/spaces/{space_id}", headers=auth, json=restore).status_code == 503
+        assert shop.get("/ui/auth-config").json()["spaces"] == []
+        held.rename(pair)
+        assert shop.put(f"/v1/admin/spaces/{space_id}", headers=auth, json=restore).status_code == 200
+        assert shop.get(f"/v1/admin/space/{space_id}/endpoints", headers=auth).json()["items"] == child_eps
+        assert shop.get(f"/v1/admin/space/{space_id}%2Fworkspace", headers=auth).status_code == 404
+
+
+def test_source_status_handles_missing_and_malformed_samples():
+    from sentinelops.admin.management import source_status
+
+    metrics = {"status": "success", "data": {"result": [{"value": []}, None]}}
+    assert source_status(metrics, {}) == {"prometheus": True, "otel": False, "jaeger": False}
+    metrics["data"]["result"].append({"value": [123, "1"]})
+    assert all(source_status(metrics, {"services": ["checkout-service"]}).values())
+
+
 def test_preferences_and_audit_endpoints(tmp_path):
     root, dist, env = tmp_path / "data", _make_dist(tmp_path), _env()
     server = WorkspaceServer(prepare_workspaces(PROFILES, root, dist, env))
