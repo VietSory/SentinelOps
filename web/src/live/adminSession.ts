@@ -4,6 +4,10 @@ export const OPERATIONS_PATH = '/ui/';
 export const ADMIN_PATH = '/ui/admin/';
 export const CALLBACK_PATH = '/ui/callback';
 export const ADMIN_API_PREFIX = '/v1/admin/';
+const ADMIN_SPACE_API_PREFIX = '/v1/admin/space/';
+const ADMIN_SPACE_PATH_PATTERN =
+  /^\/v1\/admin\/space\/(?!.*--.*--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?--[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\/(?!space(?:\/|$)).+$/;
+const ALLOWED_ADMIN_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
 export const RETURN_TO_STORAGE_KEY = 'sentinelops.admin.return.v1';
 export const RETURN_TO_TTL_MS = 10 * 60 * 1000;
 const RETURN_TO_FUTURE_SKEW_MS = 5 * 1000;
@@ -194,6 +198,9 @@ export function validateAdminApiPath(path: string, origin: string): string {
   ) {
     throw new Error('Admin requests may only target same-origin /v1/admin/ paths');
   }
+  if (parsed.pathname.startsWith(ADMIN_SPACE_API_PREFIX) && !ADMIN_SPACE_PATH_PATTERN.test(parsed.pathname)) {
+    throw new Error('Invalid logical space Admin API path');
+  }
   return parsed.pathname + parsed.search;
 }
 
@@ -216,6 +223,10 @@ export function createAdminRequester({
 }: AdminRequesterOptions): (path: string, init?: RequestInit) => Promise<Response> {
   return async (path: string, init?: RequestInit): Promise<Response> => {
     const safePath = validateAdminApiPath(path, origin);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (!ALLOWED_ADMIN_METHODS.has(method)) {
+      throw new Error(`Unsupported Admin HTTP method: ${method}`);
+    }
     const token = getToken();
     if (!token) {
       const error = new Error('Authentication required') as Error & { status?: number; code?: string };
@@ -242,6 +253,7 @@ export function createAdminRequester({
     try {
       const response = await fetcher(safePath, {
         ...init,
+        method,
         headers,
         signal: controller.signal,
         credentials: 'omit',

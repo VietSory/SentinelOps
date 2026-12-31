@@ -19,6 +19,9 @@ export const ADMIN_PATHS = {
   discovery: '/v1/admin/discovery',
   verify: '/v1/admin/verify',
   workspace: '/v1/admin/workspace',
+  preferences: '/v1/admin/preferences',
+  audit: '/v1/admin/audit',
+  spaces: '/v1/admin/spaces',
   service: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}`,
   history: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}/history`,
 } as const;
