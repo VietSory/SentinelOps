@@ -301,3 +301,52 @@ def test_without_oom_workload_keeps_default_byte_identical_and_replaces_oom_pane
     rendered = subprocess.run([*command, '--without-oom-workload'], capture_output=True, text=True, check=True)
     cli_docs = list(yaml.safe_load_all(rendered.stdout))
     assert resource(cli_docs, 'ConfigMap', 'grafana-dashboards')['data']['sentinelops-oom.json'] == dash['sentinelops-oom.json']
+
+
+def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
+    image = 'registry/control-plane@sha256:' + 'a'*64
+    docs = grafana.render(**inputs(), without_oom_workload=True, education_bridge_image=image)
+    config = resource(docs, 'ConfigMap', 'grafana-config')['data']['grafana.ini']
+    assert 'viewers_can_edit = false' in config
+    assert 'default_home_dashboard_path = /var/lib/grafana/dashboards/sentinelops-workspaces.json' in config
+    provision = resource(docs, 'ConfigMap', 'grafana-provisioning')['data']
+    sources = yaml.safe_load(provision['prometheus.yaml'])['datasources']
+    sources = {d['uid']: d for d in sources}
+    assert len(sources) == 4
+    assert [s['uid'] for s in sources.values() if s['isDefault']] == ['sentinelops-prometheus']
+    assert all(s['access'] == 'proxy' and not s['editable'] for s in sources.values())
+    files = resource(docs, 'ConfigMap', 'grafana-dashboards')['data']
+    assert len(files) == 10
+    home = files['sentinelops-workspaces.json']
+    assert '/explore' not in home
+    for key, namespace, prom, service in (
+        ('education', 'sentinelops-education', 'education-prometheus', 'student-api'),
+        ('ecommerce', 'sentinelops-b-actions', 'sentinelops-prometheus', 'checkout-service'),
+    ):
+        assert sources[prom]['url'] == f'http://prometheus.{namespace}.svc.cluster.local:9090'
+        trace = key + '-traces'
+        assert sources[trace]['url'] == f'http://jaeger-grafana-compat.{namespace}.svc.cluster.local:16687'
+        for suffix, uid in [('', prom), ('-traces', trace)]:
+            name = f'sentinelops-{key}{suffix}'
+            assert '/grafana/d/' + name + '/' in home
+            dashboard = json.loads(files[name + '.json'])
+            assert dashboard['uid'] == name and not dashboard['editable']
+            for panel in dashboard['panels']:
+                assert panel['datasource']['uid'] == uid
+                assert all(t['datasource']['uid'] == uid for t in panel['targets'])
+            if suffix:
+                assert dashboard['templating']['list'][0]['current']['value'] == service
+    bridge = resource(docs, 'Deployment', 'jaeger-grafana-compat')
+    assert bridge['metadata']['namespace'] == 'sentinelops-education'
+    assert bridge['spec']['template']['spec']['containers'][0]['image'] == image
+    assert resource(docs, 'Service', 'jaeger-grafana-compat')['spec']['type'] == 'ClusterIP'
+    for app, port in [('prometheus', 9090), ('jaeger-grafana-compat', 16687)]:
+        policy = resource(docs, 'NetworkPolicy', app+'-grafana-read')
+        assert policy['metadata']['namespace'] == 'sentinelops-education'
+        assert policy['spec']['podSelector']['matchLabels'] == {'app': app}
+        rule, = policy['spec']['ingress']
+        assert rule['ports'] == [{'protocol': 'TCP', 'port': port}]
+        assert rule['from'] == [{
+            'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'sentinelops-b-actions'}},
+            'podSelector': {'matchLabels': {'app': 'grafana'}},
+        }]

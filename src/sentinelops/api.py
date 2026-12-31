@@ -111,7 +111,7 @@ def _reject_direct_inference(registry):
 def create_app(settings: Settings | None = None,*,repository=None,model_registry=None,action_reader=None,
                explanation_provider: ExplanationProvider | None = None, identity_verifier=None,
                admin_registry: AdminServiceRegistry | None = None, admin_provider=None,
-               workspace=None) -> FastAPI:
+               workspace=None, registry_metrics=False) -> FastAPI:
     settings = settings or Settings.from_env()
     if explanation_provider is not None and not isinstance(explanation_provider, ExplanationProvider):
         raise ValueError("explanation provider must use the bounded backend adapter")
@@ -182,6 +182,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     @asynccontextmanager
     async def lifespan(app):
         signal_task = None
+        registry_task = None
         pool = action_pool = None
         try:
             if repository is not None:
@@ -207,11 +208,17 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
                 await dynamic_slo_runtime.start()
             if management:
                 await management.start()
+                if registry_metrics:
+                    from sentinelops.admin.registry_metrics import publish
+                    registry_task = asyncio.create_task(publish(management), name="admin-registry-metrics")
             if poll_signals:
                 signal_task = asyncio.create_task(poll_signals(), name="external-latency-ml")
             yield
         finally:
             try:
+                if registry_task:
+                    registry_task.cancel()
+                    await asyncio.gather(registry_task, return_exceptions=True)
                 if signal_task:
                     signal_task.cancel()
                     await asyncio.gather(signal_task, return_exceptions=True)

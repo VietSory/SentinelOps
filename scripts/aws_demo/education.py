@@ -343,6 +343,7 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
 
     def workspace_env(key):
         return [{'name': 'SENTINELOPS_WORKSPACE_ID', 'value': key},
+                {'name': 'SENTINELOPS_REGISTRY_METRICS', 'value': '1'},
                 {'name': 'SENTINELOPS_ECOMMERCE_DOMAIN', 'value': shop},
                 {'name': 'SENTINELOPS_EDUCATION_DOMAIN', 'value': school}]
 

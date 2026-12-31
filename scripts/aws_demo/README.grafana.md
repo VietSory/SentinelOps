@@ -204,3 +204,13 @@ mount repo `/source:ro`, copy sang `/tmp`, loại `infra/aws/terraform.tfstate*`
 root:root` bản sao rồi `pip install '.[dev,ml]'`. Không mount Docker socket hay
 credential vào container. Kubeconform binary WSL có thể mount read-only vào
 `/usr/local/bin/kubeconform`. Không có thay đổi UI JS trong lane này.
+
+## Giám sát theo workspace
+
+Dùng cùng cấu hình Cognito và thêm `--education-bridge-image "$CONTROL_PLANE_IMAGE"` vào lệnh render ở trên với `PYTHONPATH=.`. Biến này chứa tham chiếu image control-plane đã ghim digest. Khi bật tùy chọn, hai namespace phải tồn tại. Áp dụng theo namespace có sẵn trong manifest. Hai NetworkPolicy chỉ cho pod Grafana đọc Prometheus và cầu nối Jaeger của Education. Giữ nguyên PVC và các UID dashboard Ecommerce.
+
+Mở `/grafana/` để chọn Ecommerce hoặc Education. Người có quyền Viewer xem cả hai. Mỗi workspace có dashboard Prometheus và Jaeger riêng. Jaeger cho chọn dịch vụ và tìm tối đa 50 trace trong khoảng thời gian không quá 24 giờ, tùy dữ liệu còn trong bộ nhớ.
+
+Hai UI trên EKS bật `SENTINELOPS_REGISTRY_METRICS=1`. Cứ 15 giây, UI gửi cấu hình endpoint của workspace và các không gian con đang hoạt động tới OpenTelemetry trong cùng namespace. Grafana làm mới sau mỗi 30 giây. Bảng loại cấu hình cũ khi có bản mới và ẩn bản đã quá 90 giây. Nếu không thấy bảng, kiểm tra metric `sentinelops_admin_snapshot_seconds` và kết nối collector.
+
+Tên dịch vụ, phương thức và route phải trùng nhãn telemetry. Dòng “Chưa có dữ liệu” nghĩa là không có mẫu trong 15 phút. Thêm endpoint không tự cài instrumentation trên dịch vụ. Các không gian con dùng chung nguồn của workspace cha, nên cùng bộ ba nhãn sẽ thấy cùng lưu lượng.
