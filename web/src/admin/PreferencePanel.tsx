@@ -438,22 +438,22 @@ export function PreferencePanel({ section, request, isEn, onSaved }: PreferenceP
       icon: Shield,
       title: isEn ? 'Access limits' : 'Giới hạn truy cập',
       desc: isEn
-        ? 'Restrict signed-in Cognito subject IDs within this workspace. Never elevates original roles; empty list inherits defaults.'
-        : 'Giới hạn quyền theo mã subject Cognito đã đăng nhập trong workspace này. Không nâng quyền gốc; để trống sẽ kế thừa mặc định.',
+        ? 'Only restricts existing Cognito privileges by subject ID in this workspace; cannot elevate roles. Empty list keeps existing privileges.'
+        : 'Chỉ thu hẹp quyền Cognito sẵn có theo mã subject trong workspace này; không thể nâng quyền. Để trống sẽ giữ nguyên quyền hiện có.',
     },
     sources: {
       icon: Database,
       title: isEn ? 'Telemetry sources' : 'Nguồn dữ liệu quan sát',
       desc: isEn
-        ? 'Control workspace monitoring switches. Core ingestion pipelines remain unaffected.'
-        : 'Bật/tắt theo dõi tại workspace này. Không làm gián đoạn pipeline thu thập lõi.',
+        ? 'Badges reflect actual backend connections; switches only toggle configured workspace use and do not change backend bindings or core pipelines.'
+        : 'Nhãn phản ánh kết nối thực tế; công tắc chỉ bật/tắt việc dùng trong workspace, không đổi liên kết hạ tầng hay pipeline lõi.',
     },
     notifications: {
       icon: Bell,
       title: isEn ? 'Notification events' : 'Sự kiện thông báo',
       desc: isEn
-        ? 'Admin notification events sent via the linked SNS email topic only.'
-        : 'Chỉ gửi email quản trị qua SNS topic đã liên kết.',
+        ? 'Admin alerts sent only via the linked SNS email topic. No delivery occurs if SNS is unset.'
+        : 'Chỉ gửi cảnh báo quản trị qua SNS email topic đã liên kết. Không gửi nếu chưa cấu hình SNS.',
     },
     audit: {
       icon: History,
@@ -688,8 +688,13 @@ export function PreferencePanel({ section, request, isEn, onSaved }: PreferenceP
                       </label>
                       <Badge tone={connected ? 'success' : 'neutral'} dot={connected}>
                         {connected
-                          ? isEn ? 'Connected' : 'Đã kết nối'
-                          : isEn ? 'Disconnected' : 'Chưa kết nối'}
+                          ? isEn ? 'Connected' : 'Kết nối thực'
+                          : isEn ? 'Not connected' : 'Chưa kết nối'}
+                      </Badge>
+                      <Badge tone={enabled ? 'orange' : 'neutral'} className="text-[11px]">
+                        {enabled
+                          ? isEn ? 'Enabled' : 'Đang bật'
+                          : isEn ? 'Disabled' : 'Đang tắt'}
                       </Badge>
                     </div>
                     <p className="text-xs text-slate-600 mt-0.5">{isEn ? label.descEn : label.descVi}</p>

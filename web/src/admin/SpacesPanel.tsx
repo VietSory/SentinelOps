@@ -20,6 +20,7 @@ import {
   validateWorkspaceName,
   type WorkspaceInfo,
 } from '@/live/workspace';
+import { isAbortError } from './api';
 import { AdminApiError, isNonEmptyString, type AdminRequestFn } from './types';
 
 export type SpaceWorkspace = WorkspaceInfo & { parent_id?: string };
@@ -146,15 +147,6 @@ async function requestSpacesJson<T>(
   return validate(body);
 }
 
-function isAbortError(error: unknown): boolean {
-  return (
-    (typeof DOMException !== 'undefined' &&
-      error instanceof DOMException &&
-      error.name === 'AbortError') ||
-    (error instanceof Error && error.name === 'AbortError')
-  );
-}
-
 function sortSpaces(items: SpaceItem[]): SpaceItem[] {
   return [...items].sort((a, b) => Number(a.archived) - Number(b.archived) || a.id.localeCompare(b.id));
 }
@@ -250,8 +242,8 @@ export function SpacesPanel({ workspace, request, isEn, onChanged }: SpacesPanel
             </p>
             <p className="text-xs text-slate-500">
               {isEn
-                ? `To create, rename, archive, or reactivate logical workspaces, switch to parent workspace "${workspace.parent_id}".`
-                : `Để tạo, đổi tên, lưu trữ hoặc kích hoạt lại workspace logic, hãy chuyển sang workspace gốc "${workspace.parent_id}".`}
+                ? `Nested child workspaces are not supported. To create, rename, archive, or reactivate logical workspaces, switch to parent "${workspace.parent_id}".`
+                : `Không hỗ trợ tạo workspace con lồng nhau. Để tạo, đổi tên, lưu trữ hoặc kích hoạt lại, hãy chuyển sang workspace gốc "${workspace.parent_id}".`}
             </p>
           </div>
         </CardContent>
