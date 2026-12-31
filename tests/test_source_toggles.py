@@ -161,7 +161,8 @@ def test_investigation_route_respects_jaeger_policy(monkeypatch):
 
     seen_urls: list[str | None] = []
 
-    async def fake_investigate(inc, url, slots, *, transport=None):
+    async def fake_investigate(inc, url, slots, *, transport=None, allow_core=False):
+        assert allow_core is False
         seen_urls.append(url)
         return {"incident_id": inc["incident_id"], "status": "unavailable" if url is None else "ok", "abstention_reasons": ["source-unavailable"] if url is None else []}
 

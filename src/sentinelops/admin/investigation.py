@@ -23,7 +23,7 @@ def _ns(value):
     return int(value.timestamp()) * 10**9 + value.microsecond * 1000
 
 
-async def investigate(incident, url, slots, *, transport=None):
+async def investigate(incident, url, slots, *, transport=None, allow_core: bool = False):
     start = utc_time(incident["started_at"])
     opening = [utc_time(e["bucket_end"]) for e in incident["evidence"]
                if e["kind"] == "bucket" and e["outcome"] == "breach"
@@ -60,7 +60,7 @@ async def investigate(incident, url, slots, *, transport=None):
                         remaining -= len(body)
                         received = time.time_ns()
                         result["received_at"] = timestamp(datetime.fromtimestamp(received / 1e9, timezone.utc))
-                        batch = await asyncio.to_thread(decode_search, body, received)
+                        batch = await asyncio.to_thread(decode_search, body, received, allow_core=allow_core)
                         if batch or attempt:
                             break
                         await asyncio.sleep(0.75)
@@ -92,6 +92,8 @@ async def investigate(incident, url, slots, *, transport=None):
 
 def install_investigation_route(app, runtime, authorize_operator, url, *, source_policy=None):
     slots = asyncio.Semaphore(3)
+    # A child may share the parent Jaeger instance but has its own registry.
+    allow_core = getattr(getattr(runtime, "registry", None), "allow_core", False) is True
 
     @app.get("/v1/operations/external-incidents/{incident_id}/investigation")
     async def investigation(incident_id: str, actor=Depends(authorize_operator)):
@@ -112,4 +114,4 @@ def install_investigation_route(app, runtime, authorize_operator, url, *, source
                 jaeger_enabled = False
             if not jaeger_enabled:
                 effective_url = None
-        return await investigate(incident, effective_url, slots)
+        return await investigate(incident, effective_url, slots, allow_core=allow_core)
