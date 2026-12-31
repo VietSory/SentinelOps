@@ -9,6 +9,8 @@ export interface WorkspaceInfo {
   port: number;
   revision: number;
   origin?: string;
+  parent_id?: string;
+  archived?: boolean;
 }
 
 export interface WorkspaceConfig {
@@ -16,10 +18,18 @@ export interface WorkspaceConfig {
   workspaces: WorkspaceInfo[];
 }
 
+export interface WorkspaceSession extends WorkspaceConfig {
+  config: Record<string, any>;
+  prefix: string;
+  spaceId: string | null;
+}
+
 export const WORKSPACE_NAME_MAX_LENGTH = 80;
 
 const CLOUDFRONT_HOST_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.cloudfront\.net$/i;
+const SPACE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}--[a-z0-9][a-z0-9-]{0,62}$/;
+const PARENT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export const ECOMMERCE_CORE_SERVICES = [
   'checkout-service',
@@ -94,7 +104,44 @@ export function isValidWorkspace(raw: unknown): raw is WorkspaceInfo {
   if (item.origin !== undefined && !isValidCloudOrigin(item.origin, item.port)) {
     return false;
   }
+  if (item.parent_id !== undefined) {
+    if (typeof item.parent_id !== 'string' || !PARENT_ID_PATTERN.test(item.parent_id)) {
+      return false;
+    }
+    if (!SPACE_ID_PATTERN.test(item.id) || !item.id.startsWith(`${item.parent_id}--`)) {
+      return false;
+    }
+  }
+  if (item.archived !== undefined && typeof item.archived !== 'boolean') {
+    return false;
+  }
   return true;
+}
+
+function isActiveChildOf(item: unknown, parent: WorkspaceInfo): item is WorkspaceInfo {
+  if (!isValidWorkspace(item)) return false;
+  return (
+    item.kind === 'external' &&
+    item.parent_id === parent.id &&
+    item.archived === false &&
+    item.port === parent.port &&
+    item.origin === parent.origin
+  );
+}
+
+function parseActiveSpaces(rawConfig: unknown, parent: WorkspaceInfo): WorkspaceInfo[] {
+  if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) return [];
+  const raw = rawConfig as { management_enabled?: unknown; spaces?: unknown };
+  if (raw.management_enabled !== true || !Array.isArray(raw.spaces)) return [];
+  const result: WorkspaceInfo[] = [];
+  const seen = new Set<string>();
+  for (const candidate of raw.spaces) {
+    if (!isActiveChildOf(candidate, parent)) continue;
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    result.push(candidate);
+  }
+  return result;
 }
 
 export function formatWorkspaceOrigin(workspace: WorkspaceInfo): string {
@@ -147,11 +194,18 @@ export function parseWorkspaceConfig(
   if (Array.isArray(raw.workspaces)) {
     for (const candidate of raw.workspaces) {
       if (!isValidWorkspace(candidate)) continue;
+      if (candidate.parent_id !== undefined) continue;
       if (candidate.id === current.id) pushUnique(current);
       else pushUnique(candidate);
     }
   }
   pushUnique(current);
+  for (const child of parseActiveSpaces(authConfig, current)) {
+    if (!seenIds.has(child.id)) {
+      seenIds.add(child.id);
+      list.push(child);
+    }
+  }
   return { workspace: current, workspaces: list };
 }
 
@@ -183,7 +237,13 @@ const EDUCATION_API = '/v1/workspaces/education';
 const CHOICE_KEY = 'sentinelops.workspace.v1';
 
 function sameWorkspace(a: WorkspaceInfo, b: WorkspaceInfo): boolean {
-  return a.id === b.id && a.kind === b.kind && a.port === b.port && a.origin === b.origin;
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.port === b.port &&
+    a.origin === b.origin &&
+    a.parent_id === b.parent_id
+  );
 }
 
 // Only a validated catalog entry can select a backend. Storage never supplies a URL.
@@ -195,9 +255,12 @@ export function workspaceDestination(
   storage: Pick<Storage, 'setItem'>,
 ): string | null {
   if (!catalog.some(item => sameWorkspace(item, target)) || !isValidWorkspace(target)) return null;
-  const home = catalog.find(item => normalizedWorkspaceOrigin(item) === location.origin);
+  const home = catalog.find(item => !item.parent_id && normalizedWorkspaceOrigin(item) === location.origin);
   if (!home || Boolean(home.origin) !== Boolean(target.origin)) return null;
-  const shared = home.kind === 'ecommerce' && (target.kind === 'education' || target.kind === 'ecommerce');
+  const shared =
+    (home.kind === 'ecommerce' &&
+      (target.kind === 'education' || target.kind === 'ecommerce' || Boolean(target.parent_id))) ||
+    (home.kind === 'external' && (target.id === home.id || target.parent_id === home.id));
   const url = new URL(route === 'admin' ? ADMIN_PATH : OPERATIONS_PATH,
     shared ? location.origin : normalizedWorkspaceOrigin(target));
   const lang = new URLSearchParams(location.search).get('lang');
@@ -225,46 +288,189 @@ async function readConfig(path: string) {
   return response.json();
 }
 
-export async function loadWorkspaceSession() {
-  const config = await readConfig('/ui/auth-config');
-  const catalog = parseWorkspaceConfig(config);
-  const primary = {config, ...catalog, prefix: ''};
-  if (catalog.workspace?.kind !== 'ecommerce') return primary;
-  if (location.hash === '#workspace=education') {
-    history.replaceState(null, '', location.pathname + location.search);
-    sessionStorage.setItem(CHOICE_KEY, 'education');
-  }
-  // Incident links sent by the commerce notifier always belong to Ecommerce.
-  if (location.hash.startsWith('#incident=')) sessionStorage.removeItem(CHOICE_KEY);
-  const id = sessionStorage.getItem(CHOICE_KEY);
-  const selected = catalog.workspaces.find(item => item.kind === 'education' && item.id === id);
-  if (!selected) return primary;
-  try {
-    const education = await readConfig(EDUCATION_API + '/ui/auth-config');
-    const active = parseWorkspaceConfig(education, selected.origin).workspace;
-    if (!active || !sameWorkspace(active, selected) || education.external_only !== true ||
-        education.external_incidents_enabled !== true || education.mode !== config.mode ||
-        (education.mode === 'oidc' && (!education.client_id || education.client_id === config.client_id ||
-          education.approval_scope || education.domain !== config.domain))) {
-      throw new Error('Invalid Education configuration');
-    }
-    return {
-      config: education,
-      workspace: active,
-      workspaces: catalog.workspaces.map(item => item.id === active.id ? active : item),
-      prefix: EDUCATION_API,
-    };
-  } catch {
-    // Keep the selector usable during an outage. Never sign in to the wrong client.
-    return {...catalog, workspace: selected, prefix: EDUCATION_API, config: {mode: 'unavailable'}};
-  }
+function childSessionConfig(parentConfig: Record<string, any>): Record<string, any> {
+  return {
+    ...parentConfig,
+    external_only: true,
+    external_incidents_enabled: true,
+    endpoints_enabled: true,
+    latency_signals_enabled: false,
+    management_enabled: false,
+  };
 }
 
-export function workspaceFetcher(prefix: string): typeof fetch {
+function isValidEducationPeer(
+  education: Record<string, any>,
+  primaryConfig: Record<string, any>,
+  expected: WorkspaceInfo,
+): WorkspaceInfo | null {
+  const active = parseWorkspaceConfig(education, expected.origin).workspace;
+  if (
+    !active ||
+    !sameWorkspace(active, expected) ||
+    education.external_only !== true ||
+    education.external_incidents_enabled !== true ||
+    education.mode !== primaryConfig.mode ||
+    (education.mode === 'oidc' &&
+      (!education.client_id ||
+        education.client_id === primaryConfig.client_id ||
+        education.approval_scope ||
+        education.domain !== primaryConfig.domain))
+  ) {
+    return null;
+  }
+  return active;
+}
+
+function mergeUniqueWorkspaces(base: WorkspaceInfo[], extra: WorkspaceInfo[]): WorkspaceInfo[] {
+  const seen = new Set(base.map(item => item.id));
+  const merged = [...base];
+  for (const item of extra) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function unavailableSelection(
+  catalog: WorkspaceConfig,
+  selectedId: string,
+  parent: WorkspaceInfo,
+  prefix: string,
+): WorkspaceSession {
+  const fallback: WorkspaceInfo = {
+    id: selectedId,
+    name: selectedId,
+    kind: 'external',
+    port: parent.port,
+    revision: 1,
+    ...(parent.origin !== undefined ? { origin: parent.origin } : {}),
+    archived: true,
+  };
+  return {
+    ...catalog,
+    workspace: fallback,
+    prefix,
+    spaceId: null,
+    config: { mode: 'unavailable' },
+  };
+}
+
+export async function loadWorkspaceSession(): Promise<WorkspaceSession> {
+  const config = await readConfig('/ui/auth-config');
+  const catalog = parseWorkspaceConfig(config);
+  const parent = catalog.workspace;
+  const primary: WorkspaceSession = { config, ...catalog, prefix: '', spaceId: null };
+  if (!parent || (parent.kind !== 'ecommerce' && parent.kind !== 'external')) return primary;
+
+  if (parent.kind === 'ecommerce') {
+    if (location.hash === '#workspace=education') {
+      history.replaceState(null, '', location.pathname + location.search);
+      sessionStorage.setItem(CHOICE_KEY, 'education');
+    }
+    // Incident links sent by the commerce notifier always belong to Ecommerce.
+    if (location.hash.startsWith('#incident=')) sessionStorage.removeItem(CHOICE_KEY);
+  }
+
+  const id = sessionStorage.getItem(CHOICE_KEY);
+  const eduEntry = parent.kind === 'ecommerce'
+    ? catalog.workspaces.find(item => item.kind === 'education')
+    : undefined;
+  const selectedIsEdu = Boolean(eduEntry && id === eduEntry.id);
+  const selectedIsEduChild = Boolean(eduEntry && id && id.startsWith(`${eduEntry.id}--`));
+  const shouldFetchEdu = Boolean(eduEntry && (selectedIsEdu || selectedIsEduChild || config.management_enabled === true));
+
+  let eduConfig: Record<string, any> | null = null;
+  let eduActive: WorkspaceInfo | null = null;
+  let eduSpaces: WorkspaceInfo[] = [];
+  if (shouldFetchEdu && eduEntry) {
+    try {
+      const candidate = await readConfig(EDUCATION_API + '/ui/auth-config');
+      const validated = isValidEducationPeer(candidate, config, eduEntry);
+      if (validated) {
+        eduConfig = candidate;
+        eduActive = validated;
+        eduSpaces = parseActiveSpaces(candidate, validated);
+      }
+    } catch {
+      // Allow primary workspace to keep working during an Education peer outage.
+    }
+  }
+
+  const baseWorkspaces = eduActive
+    ? catalog.workspaces.map(item => (item.id === eduActive!.id ? eduActive! : item))
+    : catalog.workspaces;
+  const combinedWorkspaces = mergeUniqueWorkspaces(baseWorkspaces, eduSpaces);
+  const combinedCatalog: WorkspaceConfig = { workspace: parent, workspaces: combinedWorkspaces };
+
+  if (!id || id === parent.id) {
+    return { config, ...combinedCatalog, prefix: '', spaceId: null };
+  }
+
+  if (eduEntry && id === eduEntry.id) {
+    if (eduConfig && eduActive) {
+      return {
+        config: eduConfig,
+        workspace: eduActive,
+        workspaces: combinedWorkspaces,
+        prefix: EDUCATION_API,
+        spaceId: null,
+      };
+    }
+    // Keep the selector usable during an outage. Never sign in to the wrong client.
+    return { ...combinedCatalog, workspace: eduEntry, prefix: EDUCATION_API, spaceId: null, config: { mode: 'unavailable' } };
+  }
+
+  const selected = combinedWorkspaces.find(item => item.id === id && item.kind === 'external' && item.parent_id);
+  if (!selected) {
+    // Archived, missing, or invalid stored selection fails closed; user can recover via selector.
+    return unavailableSelection(combinedCatalog, id, parent, selectedIsEduChild ? EDUCATION_API : '');
+  }
+
+  if (selected.parent_id === parent.id) {
+    return {
+      config: childSessionConfig(config),
+      workspace: selected,
+      workspaces: combinedWorkspaces,
+      prefix: '',
+      spaceId: selected.id,
+    };
+  }
+
+  if (eduEntry && selected.parent_id === eduEntry.id) {
+    if (eduConfig && eduActive) {
+      return {
+        config: childSessionConfig(eduConfig),
+        workspace: selected,
+        workspaces: combinedWorkspaces,
+        prefix: EDUCATION_API,
+        spaceId: selected.id,
+      };
+    }
+    return { ...combinedCatalog, workspace: selected, prefix: EDUCATION_API, spaceId: null, config: { mode: 'unavailable' } };
+  }
+
+  return unavailableSelection(combinedCatalog, id, parent, '');
+}
+
+export function workspaceApiPath(path: string, prefix: string, spaceId?: string | null): string {
+  const match = /^\/v1\/(admin|operations)\/(.+)$/.exec(path);
+  if (!match || (prefix !== '' && prefix !== EDUCATION_API)) {
+    throw new Error('Invalid workspace request');
+  }
+  if (!spaceId) return prefix + path;
+  if (!SPACE_ID_PATTERN.test(spaceId)) {
+    throw new Error('Invalid workspace space ID');
+  }
+  return `${prefix}/v1/${match[1]}/space/${spaceId}/${match[2]}`;
+}
+
+export function workspaceFetcher(prefix: string, spaceId?: string | null): typeof fetch {
   return (path, init) => {
-    if (typeof path !== 'string' || !/^\/v1\/(admin|operations)\//.test(path) ||
-        (prefix !== '' && prefix !== EDUCATION_API)) throw new Error('Invalid workspace request');
+    if (typeof path !== 'string') throw new Error('Invalid workspace request');
     // The Admin and Operations clients have already validated the relative path.
-    return fetch(prefix + path, init);
+    return fetch(workspaceApiPath(path, prefix, spaceId), init);
   };
 }

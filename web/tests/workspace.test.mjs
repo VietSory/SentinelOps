@@ -198,4 +198,188 @@ test('workspace UI never hardcodes 127.0.0.1 and Education OIDC stays external_o
   assert.equal(liveApp.includes("(mode==='manual'||mode==='oidc')&&externalIncidentsEnabled&&authConfig?.external_only===true"), true);
   assert.equal(liveApp.includes('}else if(configExternalOnly){'), true);
   assert.equal(liveApp.includes('if(externalOnlyRef.current){'), true);
+  assert.equal(liveApp.includes('managementEnabled={authConfig?.management_enabled===true}'), true);
+});
+
+test('logical child spaces combine across Ecommerce and Education without duplicate-origin blocking', async t => {
+  const ecomChild = {
+    id: 'ecommerce--foo',
+    parent_id: 'ecommerce',
+    kind: 'external',
+    name: 'Foo External',
+    port: 443,
+    origin: CLOUD_ECOM.origin,
+    revision: 1,
+    archived: false,
+  };
+  const archivedChild = { ...ecomChild, id: 'ecommerce--old', name: 'Old', archived: true };
+  const badOriginChild = { ...ecomChild, id: 'ecommerce--bad', origin: 'https://evil.cloudfront.net' };
+  const eduChild = {
+    id: 'education--xyz',
+    parent_id: 'education',
+    kind: 'external',
+    name: 'Edu Child',
+    port: 443,
+    origin: CLOUD_EDU.origin,
+    revision: 1,
+    archived: false,
+  };
+
+  const primary = {
+    mode: 'oidc',
+    client_id: 'shop',
+    domain: 'auth.example.com',
+    management_enabled: true,
+    workspace: CLOUD_ECOM,
+    workspaces: [CLOUD_ECOM, CLOUD_EDU],
+    spaces: [ecomChild, archivedChild, badOriginChild],
+  };
+  const education = {
+    mode: 'oidc',
+    client_id: 'school',
+    domain: 'auth.example.com',
+    external_only: true,
+    external_incidents_enabled: true,
+    management_enabled: true,
+    workspace: CLOUD_EDU,
+    workspaces: [CLOUD_ECOM, CLOUD_EDU],
+    spaces: [eduChild],
+  };
+
+  const store = new Map();
+  globalThis.location = { origin: CLOUD_ECOM.origin, hash: '', search: '?lang=vi' };
+  globalThis.sessionStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { delete globalThis.location; delete globalThis.sessionStorage; });
+
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    calls.push(path);
+    if (path === '/ui/auth-config') return Response.json(primary);
+    if (path === '/v1/workspaces/education/ui/auth-config') return Response.json(education);
+    return Response.json({ ok: true });
+  });
+
+  // Primary loads Education peer spaces in parallel when management_enabled=true.
+  const rootSession = await ws.loadWorkspaceSession();
+  assert.deepEqual(
+    rootSession.workspaces.map((item) => item.id),
+    ['ecommerce', 'education', 'ecommerce--foo', 'education--xyz'],
+  );
+
+  // Select ecommerce child -> stays on same fixed origin, inherits shop OIDC, forces external flags.
+  const dest = ws.workspaceDestination(ecomChild, rootSession.workspaces, 'admin', globalThis.location, globalThis.sessionStorage);
+  assert.equal(dest, CLOUD_ECOM.origin + '/ui/admin/?lang=vi');
+  assert.equal(store.get('sentinelops.workspace.v1'), 'ecommerce--foo');
+
+  const childSession = await ws.loadWorkspaceSession();
+  assert.equal(childSession.workspace.id, 'ecommerce--foo');
+  assert.equal(childSession.spaceId, 'ecommerce--foo');
+  assert.equal(childSession.prefix, '');
+  assert.equal(childSession.config.client_id, 'shop');
+  assert.equal(childSession.config.external_only, true);
+  assert.equal(childSession.config.external_incidents_enabled, true);
+  assert.equal(childSession.config.endpoints_enabled, true);
+  assert.equal(childSession.config.latency_signals_enabled, false);
+  assert.equal(childSession.config.management_enabled, false);
+
+  calls.length = 0;
+  const ecomReq = ws.workspaceFetcher(childSession.prefix, childSession.spaceId);
+  await ecomReq('/v1/admin/endpoints');
+  await ecomReq('/v1/operations/external-incidents');
+  assert.deepEqual(calls, [
+    '/v1/admin/space/ecommerce--foo/endpoints',
+    '/v1/operations/space/ecommerce--foo/external-incidents',
+  ]);
+  assert.throws(() => ecomReq('/v1/incidents'));
+
+  // Select education child -> inherits school OIDC and prefixes education API + space.
+  store.set('sentinelops.workspace.v1', 'education--xyz');
+  const eduChildSession = await ws.loadWorkspaceSession();
+  assert.equal(eduChildSession.workspace.id, 'education--xyz');
+  assert.equal(eduChildSession.spaceId, 'education--xyz');
+  assert.equal(eduChildSession.prefix, '/v1/workspaces/education');
+  assert.equal(eduChildSession.config.client_id, 'school');
+  assert.equal(eduChildSession.config.external_only, true);
+
+  calls.length = 0;
+  const eduReq = ws.workspaceFetcher(eduChildSession.prefix, eduChildSession.spaceId);
+  await eduReq('/v1/admin/endpoints');
+  await eduReq('/v1/operations/external-incidents');
+  assert.deepEqual(calls, [
+    '/v1/workspaces/education/v1/admin/space/education--xyz/endpoints',
+    '/v1/workspaces/education/v1/operations/space/education--xyz/external-incidents',
+  ]);
+
+  // Archived/missing/invalid stored selection fails closed with selector still intact.
+  store.set('sentinelops.workspace.v1', 'ecommerce--old');
+  const missingSession = await ws.loadWorkspaceSession();
+  assert.equal(missingSession.config.mode, 'unavailable');
+  assert.equal(missingSession.spaceId, null);
+  assert.ok(missingSession.workspaces.some((item) => item.id === 'ecommerce'));
+});
+
+test('primary workspace stays usable when Education peer config fails', async t => {
+  const primary = {
+    mode: 'oidc',
+    client_id: 'shop',
+    management_enabled: true,
+    workspace: CLOUD_ECOM,
+    workspaces: [CLOUD_ECOM, CLOUD_EDU],
+    spaces: [],
+  };
+  globalThis.location = { origin: CLOUD_ECOM.origin, hash: '' };
+  globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  t.after(() => { delete globalThis.location; delete globalThis.sessionStorage; });
+
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    if (path === '/ui/auth-config') return Response.json(primary);
+    throw new Error('peer down');
+  });
+
+  const session = await ws.loadWorkspaceSession();
+  assert.equal(session.config.mode, 'oidc');
+  assert.equal(session.workspace.id, 'ecommerce');
+  assert.deepEqual(session.workspaces.map((item) => item.id), ['ecommerce', 'education']);
+});
+
+test('local external parent supports active child spaces at its own port', async t => {
+  const extParent = { id: 'ext-lab', name: 'Ext Lab', kind: 'external', port: 18050, revision: 1 };
+  const extChild = {
+    id: 'ext-lab--api',
+    parent_id: 'ext-lab',
+    kind: 'external',
+    name: 'Ext API',
+    port: 18050,
+    revision: 1,
+    archived: false,
+  };
+  const cfg = {
+    mode: 'manual',
+    management_enabled: true,
+    workspace: extParent,
+    workspaces: [extParent],
+    spaces: [extChild],
+  };
+  const store = new Map([['sentinelops.workspace.v1', 'ext-lab--api']]);
+  globalThis.location = { origin: 'http://127.0.0.1:18050', hash: '' };
+  globalThis.sessionStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+    removeItem: (k) => store.delete(k),
+  };
+  t.after(() => { delete globalThis.location; delete globalThis.sessionStorage; });
+
+  t.mock.method(globalThis, 'fetch', async () => Response.json(cfg));
+  const session = await ws.loadWorkspaceSession();
+  assert.equal(session.workspace.id, 'ext-lab--api');
+  assert.equal(session.spaceId, 'ext-lab--api');
+  assert.equal(session.prefix, '');
+  assert.equal(session.config.external_only, true);
+  assert.equal(session.config.endpoints_enabled, true);
+  assert.equal(session.config.latency_signals_enabled, false);
+  assert.equal(ws.workspaceApiPath('/v1/admin/endpoints', session.prefix, session.spaceId), '/v1/admin/space/ext-lab--api/endpoints');
 });
