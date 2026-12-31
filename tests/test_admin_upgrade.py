@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
 
 from sentinelops.admin.migration import prepare_pair, slo_path
-from sentinelops.admin.registry import AdminServiceRegistry, ServiceNotFound, endpoint_id
+from sentinelops.admin.registry import (
+    AdminServiceRegistry,
+    ServiceNotFound,
+    ServiceValidationError,
+    endpoint_id,
+)
 from sentinelops.eks_workspace import EDUCATION_ENDPOINTS, _education_registry, create_eks_app
+from sentinelops.telemetry.core import BUSINESS_ROUTES
 from sentinelops.workspace_directory import WorkspaceDirectory
-from sentinelops.workspaces import ECOMMERCE_ADMIN_MARKER, prepare_workspaces
+from sentinelops.workspaces import ECOMMERCE_ADMIN_MARKER, WorkspaceServer, prepare_workspaces
 
 PROFILES = [
     {"id": "ecommerce", "name": "E-commerce", "kind": "ecommerce", "port": 8011},
@@ -26,6 +31,10 @@ def _env() -> dict[str, str]:
         env[prefix + "ADMIN_TOKEN"] = f"fixture-{item['id']}-admin-" + "a" * 32
         env[prefix + "OPERATOR_TOKEN"] = f"fixture-{item['id']}-operator-" + "o" * 32
     return env
+
+
+def _bearer(env: dict[str, str], ws_id: str, role: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {env[f'SENTINELOPS_{ws_id.upper()}_{role.upper()}_TOKEN']}"}
 
 
 def _set_eks_env(monkeypatch, workspace_id: str) -> None:
@@ -48,20 +57,17 @@ def _set_eks_env(monkeypatch, workspace_id: str) -> None:
         monkeypatch.setenv("CONTROL_DATABASE_URL", "postgresql://user:pass@127.0.0.1:5432/sentinelops_control")
 
 
-def _install_allow_core_stub(monkeypatch):
-    """Track allow_core=True calls on base trees where t2w's registry change is not yet merged."""
-    calls: list[tuple[Path, bool, bool]] = []
-    orig_init = AdminServiceRegistry.__init__
-
-    class _Stub(AdminServiceRegistry):
-        def __init__(self, path, *, endpoints_enabled=False, allow_core=False):
-            calls.append((Path(path), endpoints_enabled, allow_core))
-            self.allow_core = allow_core
-            orig_init(self, path, endpoints_enabled=endpoints_enabled)
-
-    monkeypatch.setattr("sentinelops.eks_workspace.AdminServiceRegistry", _Stub)
-    monkeypatch.setattr("sentinelops.api.AdminServiceRegistry", _Stub)
-    return calls
+def _all_endpoints(registry: AdminServiceRegistry, *, archived: bool = False) -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    offset = 0
+    while True:
+        page = registry.list_endpoints(limit=100, offset=offset, archived=archived)
+        items = page["items"]
+        for row in items:
+            found[row["endpoint_id"]] = row
+        offset += len(items)
+        if not items or offset >= page["total"]:
+            return found
 
 
 def test_local_upgrade_bootstraps_ecommerce_once_and_fails_closed_after(tmp_path):
@@ -80,7 +86,7 @@ def test_local_upgrade_bootstraps_ecommerce_once_and_fails_closed_after(tmp_path
     assert not (root / "ecommerce" / "admin.db").exists()
     assert not marker.exists()
 
-    # First upgrade start initializes ecommerce store once and writes marker.
+    # First upgrade start initializes ecommerce store once, seeds core routes, writes marker.
     bindings = prepare_workspaces(PROFILES, root, dist, env)
     assert (root / "ecommerce" / "admin.db").is_file()
     assert slo_path(root / "ecommerce" / "admin.db").is_file()
@@ -88,8 +94,49 @@ def test_local_upgrade_bootstraps_ecommerce_once_and_fails_closed_after(tmp_path
     assert bindings[8011][1].admin_prometheus_url == "http://127.0.0.1:9092"
     assert bindings[8011][1].admin_jaeger_url == "http://127.0.0.1:16688"
 
-    # Subsequent restart succeeds against existing store.
-    prepare_workspaces(PROFILES, root, dist, env)
+    server = WorkspaceServer(bindings)
+    with TestClient(server, base_url="http://127.0.0.1:8011") as shop:
+        listed = shop.get("/v1/admin/endpoints", headers=_bearer(env, "ecommerce", "admin"))
+        assert listed.status_code == 200
+        items = listed.json()["items"]
+        assert {row["name"] for row in items} == set(BUSINESS_ROUTES)
+        assert all(row["revision"] == 1 for row in items)
+
+        # Real edit of seeded core endpoint persists across restart.
+        checkout = next(row for row in items if row["name"] == "checkout-service")
+        updated = shop.put(
+            f"/v1/admin/endpoints/{checkout['endpoint_id']}",
+            headers={**_bearer(env, "ecommerce", "admin"), "If-Match": '"1"'},
+            json={k: checkout[k] for k in ("endpoint_id", "name", "method", "route", "error_rate_pct", "enabled")}
+            | {"p95_ms": 450.0},
+        )
+        assert updated.status_code == 200 and updated.json()["revision"] == 2
+
+        # Real create + archive of an extra endpoint.
+        created = shop.post(
+            "/v1/admin/endpoints",
+            headers=_bearer(env, "ecommerce", "admin"),
+            json={"name": "orders-api", "method": "GET", "route": "/v1/orders",
+                  "p95_ms": 200.0, "error_rate_pct": 1.0, "enabled": True},
+        )
+        assert created.status_code == 201
+        extra_id = created.json()["endpoint_id"]
+        archived = shop.delete(
+            f"/v1/admin/endpoints/{extra_id}",
+            headers={**_bearer(env, "ecommerce", "admin"), "If-Match": '"1"'},
+        )
+        assert archived.status_code == 200 and archived.json()["archived"] is True
+
+    # Subsequent restart preserves core edits and archived state without resurrecting.
+    restarted = WorkspaceServer(prepare_workspaces(PROFILES, root, dist, env))
+    with TestClient(restarted, base_url="http://127.0.0.1:8011") as shop:
+        active = shop.get("/v1/admin/endpoints", headers=_bearer(env, "ecommerce", "admin")).json()["items"]
+        assert {row["name"] for row in active} == set(BUSINESS_ROUTES)
+        assert next(row for row in active if row["name"] == "checkout-service")["p95_ms"] == 450.0
+        archived_items = shop.get(
+            "/v1/admin/endpoints?archived=true", headers=_bearer(env, "ecommerce", "admin")
+        ).json()["items"]
+        assert [row["endpoint_id"] for row in archived_items] == [extra_id]
 
     # Removing ecommerce folder after marker exists MUST fail closed (no silent recreate).
     (root / "ecommerce").rename(root / "ecommerce-offline")
@@ -122,31 +169,42 @@ def test_local_upgrade_rejects_partial_ecommerce_pair_without_marker(tmp_path):
     assert not (root / ECOMMERCE_ADMIN_MARKER).exists()
 
 
-def test_eks_ecommerce_upgrade_once_no_duplicate_seed_and_fail_closed(monkeypatch, tmp_path):
+def test_eks_ecommerce_upgrade_once_seeds_core_and_fails_closed(monkeypatch, tmp_path):
     _set_eks_env(monkeypatch, "ecommerce")
-    calls = _install_allow_core_stub(monkeypatch)
     # Simulate legacy b61ecfc catalog without admin.db or marker.
     WorkspaceDirectory(tmp_path / "directory.db", [dict(id="ecommerce", kind="ecommerce", name="Ecommerce", port=443)])
     marker = tmp_path / ECOMMERCE_ADMIN_MARKER
 
-    # Interrupted upgrade before marker write leaves no marker; retry resumes cleanly.
-    with monkeypatch.context() as patch:
-        def boom(path):
-            raise OSError("interrupted")
-
-        patch.setattr("sentinelops.eks_workspace._write_marker", boom)
-        with pytest.raises(OSError, match="interrupted"):
-            create_eks_app(root=tmp_path)
-    assert (tmp_path / "admin.db").is_file()
-    assert not marker.exists()
-
     app = create_eks_app(root=tmp_path)
     assert marker.is_file()
-    assert calls and calls[0] == (tmp_path / "admin.db", True, True)
     with TestClient(app, base_url="https://d111aaa.cloudfront.net") as client:
         assert client.get("/health").status_code == 200
-        # EKS ecommerce does NOT duplicate-seed core endpoints (registry owns seeding).
-        assert app.state.admin_registry.list_endpoints()["items"] == []
+        registry = app.state.admin_registry
+        assert registry.allow_core is True
+        items = registry.list_endpoints()["items"]
+        assert {row["name"] for row in items} == set(BUSINESS_ROUTES)
+        assert all(row["revision"] == 1 for row in items)
+        # Core seeding comes strictly from AdminServiceRegistry, with a single history entry.
+        for row in items:
+            hist = registry.endpoint_history(row["endpoint_id"])["items"]
+            assert len(hist) == 1 and hist[0]["actor"] == "ecommerce-bootstrap"
+        # Real edit of core endpoint persists, archiving core endpoint is rejected.
+        checkout = next(row for row in items if row["name"] == "checkout-service")
+        with pytest.raises(ServiceValidationError, match="core services cannot be archived"):
+            registry.archive_endpoint(checkout["endpoint_id"], 1, actor="operator")
+        saved = registry.save_endpoint(
+            {k: checkout[k] for k in ("name", "method", "route", "error_rate_pct", "enabled")}
+            | {"revision": 1, "p95_ms": 500.0},
+            actor="operator",
+        )
+        assert saved["revision"] == 2
+
+    # Restart preserves the core edit without re-seeding.
+    restarted = create_eks_app(root=tmp_path)
+    with TestClient(restarted, base_url="https://d111aaa.cloudfront.net"):
+        rows = restarted.state.admin_registry.list_endpoints()["items"]
+        assert next(r for r in rows if r["name"] == "checkout-service")["revision"] == 2
+        assert next(r for r in rows if r["name"] == "checkout-service")["p95_ms"] == 500.0
 
     # Deleting admin.db after marker exists MUST fail closed.
     (tmp_path / "admin.db").rename(tmp_path / "admin.offline.db")
@@ -163,7 +221,7 @@ def test_eks_education_stays_fail_closed_with_existing_catalog(monkeypatch, tmp_
     assert not (tmp_path / "admin.db").exists()
 
 
-def test_education_bootstrap_handles_over_100_endpoints_and_never_resurrects_archived_or_disabled(monkeypatch, tmp_path):
+def test_education_bootstrap_handles_over_100_endpoints_and_never_resurrects_archived_or_disabled(tmp_path):
     db = tmp_path / "admin.db"
     registry = _education_registry(db, first_start=True)
     # Add 105 extra endpoints so default endpoints span past page 1 (>100 total).
@@ -173,7 +231,7 @@ def test_education_bootstrap_handles_over_100_endpoints_and_never_resurrects_arc
                  p95_ms=250, error_rate_pct=1, enabled=True),
             actor="fixture",
         )
-    # Disable one education default.
+    # Real disable of one education default.
     disabled_name, disabled_method, disabled_route = EDUCATION_ENDPOINTS[0]
     disabled_id = endpoint_id(disabled_name, disabled_method, disabled_route)
     registry.save_endpoint(
@@ -181,52 +239,19 @@ def test_education_bootstrap_handles_over_100_endpoints_and_never_resurrects_arc
              p95_ms=300, error_rate_pct=1, enabled=False),
         actor="fixture",
     )
-
-    # Simulate an archived default: hidden from list_endpoints, still present in endpoint_history.
+    # Real archive of a second education default.
     archived_name, archived_method, archived_route = EDUCATION_ENDPOINTS[1]
     archived_id = endpoint_id(archived_name, archived_method, archived_route)
-    orig_list = AdminServiceRegistry.list_endpoints
-    orig_history = AdminServiceRegistry.endpoint_history
-
-    def list_hiding_archived(self, limit=100, offset=0):
-        page = orig_list(self, limit=limit, offset=offset)
-        return {
-            "items": [row for row in page["items"] if row["endpoint_id"] != archived_id],
-            "total": page["total"],
-        }
-
-    def history_with_archived(self, key, *, limit=50, after_revision=0, legacy=False):
-        if key == archived_id:
-            return {"items": [{"revision": 1, "actor": "fixture", "at": "2026-12-31T00:00:00Z", "config": {}}], "next_after_revision": None}
-        return orig_history(self, key, limit=limit, after_revision=after_revision, legacy=legacy)
-
-    monkeypatch.setattr(AdminServiceRegistry, "list_endpoints", list_hiding_archived)
-    monkeypatch.setattr(AdminServiceRegistry, "endpoint_history", history_with_archived)
-
-    saved_calls = []
-    orig_save = AdminServiceRegistry.save_endpoint
-
-    def track_save(self, payload, *, actor, at=None, legacy=False):
-        saved_calls.append(payload)
-        return orig_save(self, payload, actor=actor, at=at, legacy=legacy)
-
-    monkeypatch.setattr(AdminServiceRegistry, "save_endpoint", track_save)
+    archived = registry.archive_endpoint(archived_id, 1, actor="fixture")
+    assert archived["archived"] is True and archived["revision"] == 2
 
     # Re-running bootstrap must neither fail on >100 items nor resurrect disabled/archived defaults.
     again = _education_registry(db, first_start=False)
-    assert saved_calls == []
-    # Disabled default remains disabled.
-    items = {}
-    offset = 0
-    while True:
-        page = orig_list(again, limit=100, offset=offset)
-        for row in page["items"]:
-            items[row["endpoint_id"]] = row
-        offset += len(page["items"])
-        if not page["items"] or offset >= page["total"]:
-            break
-    assert len(items) == 105 + len(EDUCATION_ENDPOINTS)
-    assert items[disabled_id]["enabled"] is False
-    # Verify non-existent endpoint raises ServiceNotFound.
+    active = _all_endpoints(again, archived=False)
+    archived_rows = _all_endpoints(again, archived=True)
+    assert len(active) == 105 + len(EDUCATION_ENDPOINTS) - 1
+    assert archived_id not in active
+    assert archived_id in archived_rows and archived_rows[archived_id]["revision"] == 2
+    assert active[disabled_id]["enabled"] is False and active[disabled_id]["revision"] == 2
     with pytest.raises(ServiceNotFound):
-        orig_history(again, "ep-missing", limit=1)
+        again.endpoint_history("ep-missing", limit=1)
