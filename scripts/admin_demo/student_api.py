@@ -147,399 +147,968 @@ PORTAL_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cổng Sinh Viên — Xem điểm &amp; Đăng ký học phần</title>
+  <title>Cổng Thông Tin Đào Tạo — Trường Đại học Công nghệ &amp; Khoa học</title>
   <style>
     :root {
-      --color-primary: #1E3A5F;
-      --color-on-primary: #FFFFFF;
-      --color-secondary: #2563EB;
-      --color-accent: #A16207;
-      --color-bg: #F8FAFC;
-      --color-fg: #0F172A;
-      --color-card: #FFFFFF;
-      --color-muted: #E9EEF5;
-      --color-muted-fg: #475569;
-      --color-border: #CBD5E1;
-      --color-destructive: #DC2626;
-      --color-success: #15803D;
-      --color-success-bg: #ECFDF5;
-      --color-error-bg: #FEF2F2;
-      --radius: 8px;
+      --navy-950: #0B192C;
+      --navy-900: #10243D;
+      --navy-800: #173254;
+      --navy-700: #21446E;
+      --teal-700: #0F766E;
+      --teal-600: #0D9488;
+      --teal-500: #14B8A6;
+      --teal-100: #CCFBF1;
+      --teal-50: #F0FDFA;
+      --gold-400: #D4A853;
+      --canvas: #F4F7FA;
+      --surface: #FFFFFF;
+      --surface-subtle: #F8FAFC;
+      --ink: #0F172A;
+      --ink-secondary: #334155;
+      --ink-muted: #475569;
+      --border: #DCE4EE;
+      --border-strong: #C5D1DF;
+      --success: #0F766E;
+      --success-bg: #ECFDF5;
+      --success-border: #99F6E4;
+      --warning: #92400E;
+      --warning-bg: #FFFBEB;
+      --warning-border: #FCD34D;
+      --danger: #B91C1C;
+      --danger-bg: #FEF2F2;
+      --danger-border: #FECACA;
+      --sidebar-w: 272px;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --shadow-xs: 0 1px 2px rgba(11, 25, 44, 0.05);
+      --shadow-sm: 0 4px 12px rgba(11, 25, 44, 0.06);
       --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
       --font-serif: Georgia, "Times New Roman", Cambria, serif;
     }
-    * { box-sizing: border-box; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
     body {
-      margin: 0;
       font-family: var(--font-sans);
-      font-size: 16px;
+      font-size: 15px;
       line-height: 1.5;
-      background: var(--color-bg);
-      color: var(--color-fg);
+      background: var(--canvas);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
     }
+
     .skip-link {
       position: absolute;
       left: -9999px;
       top: 0;
-      background: var(--color-primary);
-      color: var(--color-on-primary);
-      padding: 8px 14px;
-      z-index: 100;
+      background: var(--teal-700);
+      color: #FFFFFF;
+      padding: 10px 16px;
+      border-radius: 0 0 var(--radius-sm) 0;
+      font-weight: 600;
+      z-index: 1000;
+      text-decoration: none;
     }
-    .skip-link:focus { left: 12px; top: 12px; }
+    .skip-link:focus { left: 0; top: 0; }
+
     :focus-visible {
-      outline: 3px solid var(--color-secondary);
+      outline: 3px solid var(--teal-500);
       outline-offset: 2px;
     }
-    header {
-      background: var(--color-primary);
-      color: var(--color-on-primary);
-      border-bottom: 3px solid var(--color-accent);
-    }
-    .container {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 0 20px;
-    }
-    .header-inner {
+
+    .shell {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 18px 0;
+      min-height: 100dvh;
+      width: 100%;
     }
-    .brand {
+
+    /* Dark navy academic sidebar */
+    .sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: var(--sidebar-w);
+      background: linear-gradient(180deg, var(--navy-950) 0%, var(--navy-900) 100%);
+      color: #E2E8F0;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid rgba(255, 255, 255, 0.07);
+      z-index: 40;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .sidebar-brand {
       display: flex;
       align-items: center;
       gap: 12px;
+      padding: 22px 20px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
-    .brand h1 {
+    .crest {
+      width: 42px;
+      height: 42px;
+      flex: 0 0 42px;
+    }
+    .brand-copy { min-width: 0; }
+    .brand-univ {
       margin: 0;
       font-family: var(--font-serif);
-      font-size: 1.5rem;
+      font-size: 0.9375rem;
       font-weight: 700;
-      letter-spacing: -0.01em;
+      line-height: 1.25;
+      color: #FFFFFF;
+      letter-spacing: 0.01em;
     }
-    .brand-sub {
-      margin: 2px 0 0;
-      font-size: 0.875rem;
-      color: #DCE6F2;
+    .brand-portal {
+      margin: 3px 0 0;
+      font-size: 0.75rem;
+      color: #94A3B8;
+      letter-spacing: 0.02em;
     }
-    .student-chip {
-      background: rgba(255, 255, 255, 0.12);
-      border: 1px solid rgba(255, 255, 255, 0.28);
-      border-radius: var(--radius);
-      padding: 8px 14px;
-      font-size: 0.875rem;
+
+    .sidebar-close {
+      display: none;
+      margin-left: auto;
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #E2E8F0;
+      width: 36px;
+      height: 36px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      align-items: center;
+      justify-content: center;
     }
-    main { padding: 24px 0 48px; }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
-    }
-    .card {
-      background: var(--color-card);
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius);
-      padding: 18px;
-    }
-    .kpi-label {
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--color-muted-fg);
+
+    .sidebar-section-label {
+      margin: 22px 20px 8px;
+      font-size: 0.6875rem;
+      font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.08em;
+      color: #7C92AD;
     }
-    .kpi-value {
-      margin: 6px 0 0;
-      font-size: 1.75rem;
-      font-weight: 700;
-      color: var(--color-primary);
-      font-variant-numeric: tabular-nums;
-    }
-    .tabs {
+
+    .nav-tabs {
       display: flex;
-      gap: 8px;
-      border-bottom: 1px solid var(--color-border);
-      margin-bottom: 20px;
+      flex-direction: column;
+      gap: 4px;
+      padding: 0 12px;
     }
     .tab-btn {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      padding: 11px 14px;
+      background: transparent;
+      border: none;
+      border-radius: var(--radius-sm);
+      color: #CBD5E1;
+      font: inherit;
+      font-size: 0.9375rem;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      min-height: 44px;
+      transition: background 160ms ease, color 160ms ease;
+    }
+    .tab-btn svg {
+      flex: 0 0 18px;
+      opacity: 0.85;
+    }
+    .tab-btn:hover {
+      background: rgba(255, 255, 255, 0.07);
+      color: #FFFFFF;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: rgba(20, 184, 166, 0.14);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+    .tab-btn[aria-selected="true"]::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--teal-500);
+    }
+    .tab-btn[aria-selected="true"] svg {
+      color: var(--teal-500);
+      opacity: 1;
+    }
+
+    .sidebar-term {
+      margin: 22px 16px 0;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+    }
+    .sidebar-term-label {
+      font-size: 0.6875rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: #8CA2BD;
+    }
+    .sidebar-term-value {
+      margin: 4px 0 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: #FFFFFF;
+    }
+    .sidebar-term-meta {
+      margin: 2px 0 0;
+      font-size: 0.78125rem;
+      color: #94A3B8;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .profile-card {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .avatar {
+      width: 38px;
+      height: 38px;
+      flex: 0 0 38px;
+      border-radius: 50%;
+      background: var(--teal-700);
+      border: 1px solid rgba(20, 184, 166, 0.5);
+      color: #FFFFFF;
+      font-weight: 700;
+      font-size: 0.8125rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      letter-spacing: 0.02em;
+    }
+    .profile-meta { min-width: 0; }
+    .profile-name {
+      margin: 0;
+      font-size: 0.84375rem;
+      font-weight: 600;
+      color: #FFFFFF;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .profile-sub {
+      margin: 1px 0 0;
+      font-size: 0.75rem;
+      color: #94A3B8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sidebar-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(11, 25, 44, 0.52);
+      z-index: 30;
+    }
+    .sidebar-backdrop.open { display: block; }
+
+    /* Workspace column */
+    .workspace {
+      flex: 1;
+      margin-left: var(--sidebar-w);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .topbar-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .menu-btn {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--navy-900);
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 40px;
+    }
+    .menu-btn:hover { background: var(--surface-subtle); }
+    .page-heading { min-width: 0; }
+    .page-eyebrow {
+      margin: 0;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--teal-700);
+      letter-spacing: 0.03em;
+    }
+    .page-title {
+      margin: 1px 0 0;
+      font-family: var(--font-serif);
+      font-size: 1.375rem;
+      font-weight: 700;
+      color: var(--navy-950);
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+
+    .student-chip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: transparent;
-      border: none;
-      border-bottom: 3px solid transparent;
-      color: var(--color-muted-fg);
-      font: inherit;
-      font-weight: 600;
-      padding: 12px 16px;
-      cursor: pointer;
-      transition: color 150ms ease, border-color 150ms ease;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      max-width: 100%;
+      overflow-wrap: anywhere;
     }
-    .tab-btn:hover { color: var(--color-primary); }
-    .tab-btn[aria-selected="true"] {
-      color: var(--color-primary);
-      border-bottom-color: var(--color-primary);
+
+    main {
+      flex: 1;
+      width: 100%;
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 26px 28px 44px;
+    }
+
+    /* KPI row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-xs);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::after {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--navy-800);
+      opacity: 0.85;
+    }
+    .kpi-card.accent::after {
+      background: var(--teal-600);
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .kpi-label {
+      font-size: 0.78125rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      letter-spacing: 0.02em;
+    }
+    .kpi-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: var(--radius-sm);
+      background: var(--teal-50);
+      color: var(--teal-700);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 30px;
+    }
+    .kpi-value {
+      margin: 10px 0 0;
+      font-size: 1.875rem;
+      font-weight: 700;
+      color: var(--navy-950);
+      line-height: 1.15;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .kpi-note {
+      margin: 6px 0 0;
+      font-size: 0.78125rem;
+      color: var(--ink-muted);
+    }
+    .progress-track {
+      margin-top: 10px;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #E2E8F0;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--teal-600);
+      transition: width 240ms ease;
+    }
+
+    /* Status / reconciliation banner */
+    .banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 13px 16px;
+      border-radius: var(--radius-md);
+      margin-bottom: 20px;
+      font-size: 0.90625rem;
+      line-height: 1.45;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-xs);
+    }
+    .banner.show { display: flex; }
+    .banner.error {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+    .banner.warning {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+    .banner.success {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    /* Content panel card */
+    .panel-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      overflow: hidden;
     }
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 14px;
+      gap: 14px;
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
     }
     .toolbar h2 {
       margin: 0;
       font-family: var(--font-serif);
-      font-size: 1.25rem;
-      color: var(--color-fg);
+      font-size: 1.1875rem;
+      font-weight: 700;
+      color: var(--navy-950);
     }
-    label { font-size: 0.875rem; font-weight: 600; color: var(--color-muted-fg); }
+    .toolbar-sub {
+      margin: 2px 0 0;
+      font-size: 0.8125rem;
+      color: var(--ink-muted);
+    }
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    label {
+      font-size: 0.84375rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
     select {
       font: inherit;
-      font-size: 0.9375rem;
-      padding: 6px 10px;
-      border: 1px solid var(--color-border);
-      border-radius: 6px;
-      background: var(--color-card);
-      color: var(--color-fg);
-      margin-left: 6px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      padding: 8px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--ink);
+      min-height: 40px;
+      cursor: pointer;
     }
-    .banner {
-      display: none;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 14px;
-      border-radius: var(--radius);
-      margin-bottom: 16px;
-      font-size: 0.9375rem;
-      border: 1px solid var(--color-border);
+    select:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }
-    .banner.show { display: flex; }
-    .banner.error {
-      background: var(--color-error-bg);
-      border-color: #FCA5A5;
-      color: #991B1B;
-    }
-    .banner.warning {
-      background: #FFFBEB;
-      border-color: #FCD34D;
-      color: #92400E;
-    }
-    .banner.success {
-      background: var(--color-success-bg);
-      border-color: #86EFAC;
-      color: #166534;
-    }
+
     .table-wrap {
       overflow-x: auto;
-      background: var(--color-card);
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius);
+      width: 100%;
     }
     table {
       width: 100%;
       border-collapse: collapse;
-      min-width: 600px;
+      min-width: 680px;
     }
-    th, td {
-      padding: 12px 14px;
+    thead th {
+      padding: 12px 18px;
       text-align: left;
-      border-bottom: 1px solid var(--color-muted);
-      font-size: 0.9375rem;
-    }
-    th {
-      background: var(--color-muted);
-      color: var(--color-fg);
-      font-size: 0.8125rem;
+      background: var(--surface-subtle);
+      color: var(--ink-muted);
+      font-size: 0.75rem;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.05em;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    tbody td {
+      padding: 14px 18px;
+      text-align: left;
+      border-bottom: 1px solid #EDF2F7;
+      font-size: 0.90625rem;
+      color: var(--ink-secondary);
+      vertical-align: middle;
     }
     tbody tr:last-child td { border-bottom: none; }
-    .num { text-align: right; font-variant-numeric: tabular-nums; }
-    .badge {
+    tbody tr:hover td { background: #F9FBFD; }
+
+    .course-code {
       display: inline-block;
-      padding: 2px 10px;
-      border-radius: 999px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: #EDF2F7;
+      color: var(--navy-900);
       font-size: 0.8125rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+    }
+    .course-name {
+      color: var(--ink);
       font-weight: 600;
     }
-    .badge-ok { background: var(--color-success-bg); color: var(--color-success); }
-    .badge-muted { background: var(--color-muted); color: var(--color-muted-fg); }
+    .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .nowrap { white-space: nowrap; }
+    .seat-cell {
+      white-space: nowrap;
+    }
+    .seat-bar {
+      margin-top: 4px;
+      width: 68px;
+      margin-left: auto;
+      height: 4px;
+      border-radius: 999px;
+      background: #E2E8F0;
+      overflow: hidden;
+    }
+    .seat-fill {
+      height: 100%;
+      background: var(--navy-700);
+      border-radius: 999px;
+    }
+    .seat-fill.high { background: var(--teal-600); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78125rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-ok {
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success-border);
+    }
+    .badge-navy {
+      background: #EEF3F8;
+      color: var(--navy-900);
+      border: 1px solid #CFDCE9;
+    }
+    .badge-muted {
+      background: #F1F5F9;
+      color: var(--ink-muted);
+      border: 1px solid #E2E8F0;
+    }
+    .badge-term {
+      background: var(--teal-50);
+      color: var(--teal-700);
+      border: 1px solid #99F6E4;
+      padding: 5px 12px;
+      font-size: 0.8125rem;
+    }
+
     .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
       font: inherit;
-      font-size: 0.875rem;
+      font-size: 0.84375rem;
       font-weight: 600;
       padding: 8px 14px;
-      border-radius: 6px;
+      min-height: 36px;
+      border-radius: var(--radius-sm);
       border: 1px solid transparent;
       cursor: pointer;
-      transition: background 150ms ease, opacity 150ms ease;
+      white-space: nowrap;
+      transition: background 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
     }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
     .btn-primary {
-      background: var(--color-primary);
-      color: var(--color-on-primary);
+      background: var(--teal-700);
+      color: #FFFFFF;
     }
-    .btn-primary:hover:not(:disabled) { background: #162C49; }
+    .btn-primary:hover:not(:disabled) {
+      background: #115E59;
+    }
     .btn-outline {
-      background: var(--color-card);
-      color: var(--color-destructive);
-      border-color: #FCA5A5;
+      background: var(--surface);
+      color: var(--danger);
+      border-color: var(--danger-border);
     }
-    .btn-outline:hover:not(:disabled) { background: var(--color-error-bg); }
+    .btn-outline:hover:not(:disabled) {
+      background: var(--danger-bg);
+    }
     .btn-retry {
-      background: var(--color-card);
-      color: var(--color-fg);
-      border-color: var(--color-border);
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border-strong);
+      flex: 0 0 auto;
     }
-    footer {
-      border-top: 1px solid var(--color-border);
-      padding: 18px 0;
-      font-size: 0.875rem;
-      color: var(--color-muted-fg);
+    .btn-retry:hover:not(:disabled) {
+      background: var(--surface-subtle);
     }
+
+    .portal-footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 16px 28px;
+      font-size: 0.8125rem;
+      color: var(--ink-muted);
+    }
+    .portal-footer-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
     .hidden { display: none; }
+
     @media (prefers-reduced-motion: reduce) {
-      * { transition: none !important; }
+      * { transition: none !important; animation: none !important; }
     }
-    @media (max-width: 640px) {
-      .header-inner { padding: 14px 0; }
-      .brand h1 { font-size: 1.25rem; }
-      main { padding: 18px 0 36px; }
+
+    @media (max-width: 1024px) {
+      .sidebar {
+        transform: translateX(-100%);
+        box-shadow: none;
+      }
+      .sidebar.open {
+        transform: translateX(0);
+        box-shadow: 0 12px 32px rgba(11, 25, 44, 0.35);
+      }
+      .sidebar-close { display: inline-flex; }
+      .menu-btn { display: inline-flex; }
+      .workspace { margin-left: 0; }
+      .topbar-inner { padding: 12px 18px; }
+      main { padding: 20px 18px 36px; }
+      .portal-footer { padding: 14px 18px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 600px) {
+      .topbar-inner {
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .student-chip {
+        width: 100%;
+        border-radius: var(--radius-sm);
+        font-size: 0.78125rem;
+      }
+      .page-title { font-size: 1.1875rem; }
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .kpi-card { padding: 14px; }
+      .kpi-value { font-size: 1.5rem; }
+      .kpi-icon { display: none; }
+      .toolbar { padding: 14px 16px; }
+      .banner {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .btn { min-height: 40px; }
     }
   </style>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Chuyển đến nội dung chính</a>
-  <header>
-    <div class="container header-inner">
-      <div class="brand">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M22 10 12 5 2 10l10 5 10-5z"/>
-          <path d="M6 12v5c3 3 9 3 12 0v-5"/>
+  <div class="shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+    <aside id="sidebar" class="sidebar" aria-label="Điều hướng cổng đào tạo">
+      <div class="sidebar-brand">
+        <svg class="crest" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M24 3L6 10.5V22.5C6 33.4 13.7 42.1 24 45C34.3 42.1 42 33.4 42 22.5V10.5L24 3Z" fill="#173254" stroke="#D4A853" stroke-width="2"/>
+          <path d="M24 8.5L10.5 14V22.2C10.5 30.3 16.2 37.2 24 39.7C31.8 37.2 37.5 30.3 37.5 22.2V14L24 8.5Z" stroke="#14B8A6" stroke-width="1.2" opacity="0.8"/>
+          <path d="M16 20.5C18.5 19.2 21.5 19.2 24 20.8C26.5 19.2 29.5 19.2 32 20.5V30.5C29.5 29.2 26.5 29.2 24 30.8C21.5 29.2 18.5 29.2 16 30.5V20.5Z" fill="#F0FDFA" fill-opacity="0.12" stroke="#F0FDFA" stroke-width="1.6" stroke-linejoin="round"/>
+          <line x1="24" y1="20.8" x2="24" y2="30.8" stroke="#14B8A6" stroke-width="1.5"/>
+          <path d="M24 12.2L25.5 15.6L29.1 16L26.3 18.2L27.1 21.7L24 19.8L20.9 21.7L21.7 18.2L18.9 16L22.5 15.6L24 12.2Z" fill="#D4A853"/>
         </svg>
-        <div>
-          <h1>Cổng Thông Tin Sinh Viên</h1>
-          <p class="brand-sub">Dịch vụ demo độc lập · student-api</p>
+        <div class="brand-copy">
+          <p class="brand-univ">Đại học Công nghệ &amp; Khoa học</p>
+          <p class="brand-portal">Cổng thông tin Đào tạo</p>
+        </div>
+        <button type="button" id="sidebar-close" class="sidebar-close" aria-label="Đóng thanh điều hướng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <p class="sidebar-section-label">Học vụ</p>
+      <div class="nav-tabs" role="tablist" aria-label="Chức năng học vụ">
+        <button type="button" class="tab-btn" role="tab" id="tab-grades" aria-selected="true" aria-controls="panel-grades">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+          Xem điểm
+        </button>
+        <button type="button" class="tab-btn" role="tab" id="tab-courses" aria-selected="false" aria-controls="panel-courses">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2"/>
+            <line x1="16" y1="2" x2="16" y2="6"/>
+            <line x1="8" y1="2" x2="8" y2="6"/>
+            <line x1="3" y1="10" x2="21" y2="10"/>
+          </svg>
+          Đăng ký học phần
+        </button>
+      </div>
+
+      <div class="sidebar-term">
+        <div class="sidebar-term-label">Học kỳ hiện tại</div>
+        <p class="sidebar-term-value" id="sidebar-semester">--</p>
+        <p class="sidebar-term-meta" id="sidebar-cohort">Hệ chính quy</p>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="profile-card">
+          <div class="avatar" id="profile-avatar" aria-hidden="true">SV</div>
+          <div class="profile-meta">
+            <p class="profile-name" id="profile-name">Đang tải...</p>
+            <p class="profile-sub" id="profile-sub">Hồ sơ sinh viên</p>
+          </div>
         </div>
       </div>
-      <div class="student-chip" id="student-chip">Đang tải hồ sơ sinh viên...</div>
-    </div>
-  </header>
+    </aside>
 
-  <main id="main-content" class="container">
-    <section class="kpi-grid" aria-label="Tổng quan học tập">
-      <div class="card">
-        <div class="kpi-label">GPA tích lũy (Hệ 10)</div>
-        <p class="kpi-value" id="kpi-gpa10">--</p>
-      </div>
-      <div class="card">
-        <div class="kpi-label">GPA quy đổi (Hệ 4)</div>
-        <p class="kpi-value" id="kpi-gpa4">--</p>
-      </div>
-      <div class="card">
-        <div class="kpi-label">Tín chỉ đã tích lũy</div>
-        <p class="kpi-value" id="kpi-credits">--</p>
-      </div>
-      <div class="card">
-        <div class="kpi-label">Tín chỉ đang đăng ký</div>
-        <p class="kpi-value" id="kpi-enrolled">--</p>
-      </div>
-    </section>
-
-    <div id="status-banner" class="banner" role="status" aria-live="polite">
-      <span id="status-text"></span>
-      <button type="button" class="btn btn-retry" id="retry-btn">Thử lại</button>
-    </div>
-
-    <div class="tabs" role="tablist" aria-label="Chức năng học vụ">
-      <button type="button" class="tab-btn" role="tab" id="tab-grades" aria-selected="true" aria-controls="panel-grades">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-        </svg>
-        Xem điểm
-      </button>
-      <button type="button" class="tab-btn" role="tab" id="tab-courses" aria-selected="false" aria-controls="panel-courses">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="18" rx="2"/>
-          <line x1="16" y1="2" x2="16" y2="6"/>
-          <line x1="8" y1="2" x2="8" y2="6"/>
-          <line x1="3" y1="10" x2="21" y2="10"/>
-        </svg>
-        Đăng ký học phần
-      </button>
-    </div>
-
-    <section id="panel-grades" role="tabpanel" aria-labelledby="tab-grades">
-      <div class="toolbar">
-        <h2>Bảng điểm học phần</h2>
-        <div>
-          <label for="semester-filter">Học kỳ</label>
-          <select id="semester-filter">
-            <option value="all">Tất cả học kỳ</option>
-          </select>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <button type="button" id="menu-btn" class="menu-btn" aria-label="Mở thanh điều hướng" aria-controls="sidebar" aria-expanded="false">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6"/>
+                <line x1="3" y1="12" x2="21" y2="12"/>
+                <line x1="3" y1="18" x2="21" y2="18"/>
+              </svg>
+            </button>
+            <div class="page-heading">
+              <p class="page-eyebrow">Phòng Đào tạo</p>
+              <h1 class="page-title">Cổng Thông Tin Sinh Viên</h1>
+            </div>
+          </div>
+          <div class="student-chip" id="student-chip">Đang tải hồ sơ sinh viên...</div>
         </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Mã HP</th>
-              <th>Tên học phần</th>
-              <th>Học kỳ</th>
-              <th class="num">Tín chỉ</th>
-              <th class="num">Điểm hệ 10</th>
-              <th>Điểm chữ</th>
-            </tr>
-          </thead>
-          <tbody id="grades-tbody">
-            <tr><td colspan="6">Đang tải bảng điểm...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+      </header>
 
-    <section id="panel-courses" role="tabpanel" aria-labelledby="tab-courses" class="hidden">
-      <div class="toolbar">
-        <h2>Học phần mở đăng ký</h2>
-        <span id="semester-label" class="badge badge-muted">HK1 2026-2027</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Mã HP</th>
-              <th>Tên học phần</th>
-              <th>Lịch học</th>
-              <th>Phòng</th>
-              <th class="num">TC</th>
-              <th class="num">Sĩ số</th>
-              <th>Trạng thái</th>
-              <th>Thao tác</th>
-            </tr>
-          </thead>
-          <tbody id="courses-tbody">
-            <tr><td colspan="8">Đang tải danh sách học phần...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-  </main>
+      <main id="main-content">
+        <section class="kpi-grid" aria-label="Tổng quan học tập">
+          <div class="kpi-card accent">
+            <div class="kpi-top">
+              <div class="kpi-label">GPA tích lũy (Hệ 10)</div>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-6"/>
+                </svg>
+              </span>
+            </div>
+            <p class="kpi-value" id="kpi-gpa10">--</p>
+            <p class="kpi-note">Trung bình tích lũy có trọng số</p>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <div class="kpi-label">GPA quy đổi (Hệ 4)</div>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/>
+                </svg>
+              </span>
+            </div>
+            <p class="kpi-value" id="kpi-gpa4">--</p>
+            <p class="kpi-note">Thang điểm quy đổi 4.00</p>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-top">
+              <div class="kpi-label">Tín chỉ đã tích lũy</div>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+                </svg>
+              </span>
+            </div>
+            <p class="kpi-value" id="kpi-credits">--</p>
+            <p class="kpi-note" id="kpi-course-count">Học phần đã hoàn thành</p>
+          </div>
+          <div class="kpi-card accent">
+            <div class="kpi-top">
+              <div class="kpi-label">Tín chỉ đang đăng ký</div>
+              <span class="kpi-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                  <rect x="8" y="2" width="8" height="4" rx="1"/>
+                </svg>
+              </span>
+            </div>
+            <p class="kpi-value" id="kpi-enrolled">--</p>
+            <div class="progress-track" aria-hidden="true">
+              <div class="progress-fill" id="kpi-enrolled-bar"></div>
+            </div>
+          </div>
+        </section>
 
-  <footer>
-    <div class="container">
-      Dữ liệu mô phỏng cục bộ cho kiểm thử telemetry OpenTelemetry HTTP. Không kết nối hệ thống đào tạo thật.
+        <div id="status-banner" class="banner" role="status" aria-live="polite">
+          <span id="status-text"></span>
+          <button type="button" class="btn btn-retry" id="retry-btn">Thử lại</button>
+        </div>
+
+        <section id="panel-grades" class="panel-card" role="tabpanel" aria-labelledby="tab-grades">
+          <div class="toolbar">
+            <div>
+              <h2>Bảng điểm học phần</h2>
+              <p class="toolbar-sub">Kết quả học tập chính thức theo từng học kỳ</p>
+            </div>
+            <div class="filter-group">
+              <label for="semester-filter">Học kỳ</label>
+              <select id="semester-filter">
+                <option value="all">Tất cả học kỳ</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mã HP</th>
+                  <th>Tên học phần</th>
+                  <th>Học kỳ</th>
+                  <th class="num">Tín chỉ</th>
+                  <th class="num">Điểm hệ 10</th>
+                  <th>Điểm chữ</th>
+                </tr>
+              </thead>
+              <tbody id="grades-tbody">
+                <tr><td colspan="6">Đang tải bảng điểm...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="panel-courses" class="panel-card hidden" role="tabpanel" aria-labelledby="tab-courses">
+          <div class="toolbar">
+            <div>
+              <h2>Học phần mở đăng ký</h2>
+              <p class="toolbar-sub">Theo dõi sĩ số và đăng ký học phần trong kỳ</p>
+            </div>
+            <span id="semester-label" class="badge badge-term">--</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mã HP</th>
+                  <th>Tên học phần</th>
+                  <th>Lịch học</th>
+                  <th>Phòng</th>
+                  <th class="num">TC</th>
+                  <th class="num">Sĩ số</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="courses-tbody">
+                <tr><td colspan="8">Đang tải danh sách học phần...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <footer class="portal-footer">
+        <div class="portal-footer-inner">
+          <span>© 2026 Trường Đại học Công nghệ &amp; Khoa học — Phòng Đào tạo</span>
+          <span>Cổng thông tin học vụ dành cho sinh viên</span>
+        </div>
+      </footer>
     </div>
-  </footer>
+  </div>
 
   <script>
     const state = {
@@ -557,13 +1126,26 @@ PORTAL_HTML = """<!doctype html>
     const banner = document.getElementById("status-banner");
     const statusText = document.getElementById("status-text");
     const retryBtn = document.getElementById("retry-btn");
+    const sidebar = document.getElementById("sidebar");
+    const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+    const menuBtn = document.getElementById("menu-btn");
+    const sidebarClose = document.getElementById("sidebar-close");
+
+    function setDrawerOpen(open) {
+      sidebar.classList.toggle("open", open);
+      sidebarBackdrop.classList.toggle("open", open);
+      menuBtn.setAttribute("aria-expanded", String(open));
+      if (!open && window.innerWidth <= 1024) {
+        menuBtn.focus();
+      }
+    }
 
     function showBanner(type, message, showRetry) {
       state.bannerType = type;
       banner.setAttribute("role", type === "error" || type === "warning" ? "alert" : "status");
       banner.className = "banner show " + type;
       statusText.textContent = message;
-      retryBtn.style.display = showRetry ? "inline-block" : "none";
+      retryBtn.style.display = showRetry ? "inline-flex" : "none";
     }
     function clearBanner() {
       state.bannerType = "";
@@ -617,6 +1199,9 @@ PORTAL_HTML = """<!doctype html>
       cell.textContent = message;
       const counters = panel === "grades" ? ["gpa10", "gpa4", "credits"] : ["enrolled"];
       counters.forEach(id => { document.getElementById("kpi-" + id).textContent = "--"; });
+      if (panel === "courses") {
+        document.getElementById("kpi-enrolled-bar").style.width = "0%";
+      }
       loadErrors.set(panel, message);
     }
 
@@ -633,6 +1218,14 @@ PORTAL_HTML = """<!doctype html>
       document.getElementById("tab-courses").setAttribute("aria-selected", String(!isGrades));
       document.getElementById("panel-grades").classList.toggle("hidden", !isGrades);
       document.getElementById("panel-courses").classList.toggle("hidden", isGrades);
+      if (sidebar.classList.contains("open")) {
+        setDrawerOpen(false);
+      }
+    }
+
+    function gradeBadgeClass(letter) {
+      if (typeof letter === "string" && letter.startsWith("A")) return "badge badge-ok";
+      return "badge badge-navy";
     }
 
     function renderGrades() {
@@ -645,12 +1238,12 @@ PORTAL_HTML = """<!doctype html>
       }
       tbody.innerHTML = rows.map(g => `
         <tr>
-          <td><strong>${g.code}</strong></td>
-          <td>${g.name}</td>
-          <td>${g.semester}</td>
+          <td><span class="course-code">${g.code}</span></td>
+          <td class="course-name">${g.name}</td>
+          <td class="nowrap">${g.semester}</td>
           <td class="num">${g.credits}</td>
-          <td class="num">${g.score_10.toFixed(1)}</td>
-          <td><span class="badge badge-ok">${g.letter}</span></td>
+          <td class="num"><strong>${g.score_10.toFixed(1)}</strong></td>
+          <td><span class="${gradeBadgeClass(g.letter)}">${g.letter}</span></td>
         </tr>`).join("");
     }
 
@@ -664,14 +1257,19 @@ PORTAL_HTML = """<!doctype html>
         const btnClass = c.enrolled ? "btn btn-outline" : "btn btn-primary";
         const btnText = c.enrolled ? "Hủy đăng ký" : "Đăng ký";
         const action = c.enrolled ? "drop" : "enroll";
+        const pct = c.seats_max > 0 ? Math.min(100, Math.round((c.seats_used / c.seats_max) * 100)) : 0;
+        const fillClass = pct >= 85 ? "seat-fill high" : "seat-fill";
         return `
           <tr>
-            <td><strong>${c.code}</strong></td>
-            <td>${c.name}</td>
+            <td><span class="course-code">${c.code}</span></td>
+            <td class="course-name">${c.name}</td>
             <td>${c.schedule}</td>
             <td>${c.room}</td>
             <td class="num">${c.credits}</td>
-            <td class="num">${c.seats_used}/${c.seats_max}</td>
+            <td class="num seat-cell">
+              ${c.seats_used}/${c.seats_max}
+              <div class="seat-bar" aria-hidden="true"><div class="${fillClass}" style="width:${pct}%"></div></div>
+            </td>
             <td>${statusBadge}</td>
             <td><button type="button" class="${btnClass}" data-code="${c.code}" data-action="${action}"${locked ? " disabled" : ""}>${btnText}</button></td>
           </tr>`;
@@ -686,11 +1284,24 @@ PORTAL_HTML = """<!doctype html>
       if (!res.ok) throw new Error("Không tải được bảng điểm (HTTP " + res.status + ").");
       if (!data) throw new SyntaxError("invalid JSON");
       state.grades = data.items;
+      const stu = data.student;
       document.getElementById("student-chip").textContent =
-        data.student.student_id + " · " + data.student.full_name + " (" + data.student.program + ")";
+        stu.student_id + " · " + stu.full_name + " (" + stu.program + ")";
+      document.getElementById("profile-name").textContent = stu.full_name;
+      document.getElementById("profile-sub").textContent = stu.student_id + " · " + stu.cohort;
+      const initials = stu.full_name.trim().split(/\\s+/).slice(-2).map(w => w[0]).join("").toUpperCase() || "SV";
+      document.getElementById("profile-avatar").textContent = initials;
+      if (stu.semester) {
+        document.getElementById("sidebar-semester").textContent = stu.semester;
+      }
+      if (stu.cohort) {
+        document.getElementById("sidebar-cohort").textContent = "Khóa " + stu.cohort + " · " + stu.program;
+      }
       document.getElementById("kpi-gpa10").textContent = data.summary.gpa_10.toFixed(2);
       document.getElementById("kpi-gpa4").textContent = data.summary.gpa_4.toFixed(2);
       document.getElementById("kpi-credits").textContent = String(data.summary.credits_completed);
+      document.getElementById("kpi-course-count").textContent =
+        data.summary.course_count + " học phần đã hoàn thành";
 
       const select = document.getElementById("semester-filter");
       const semesters = [...new Set(data.items.map(g => g.semester))];
@@ -707,7 +1318,10 @@ PORTAL_HTML = """<!doctype html>
       state.courses = data.items;
       state.maxCredits = data.max_credits;
       document.getElementById("semester-label").textContent = data.semester;
+      document.getElementById("sidebar-semester").textContent = data.semester;
       document.getElementById("kpi-enrolled").textContent = data.enrolled_credits + "/" + data.max_credits;
+      const pct = data.max_credits > 0 ? Math.min(100, Math.round((data.enrolled_credits / data.max_credits) * 100)) : 0;
+      document.getElementById("kpi-enrolled-bar").style.width = pct + "%";
       renderCourses();
       loadErrors.delete("courses");
     }
@@ -858,6 +1472,14 @@ PORTAL_HTML = """<!doctype html>
     document.getElementById("tab-courses").addEventListener("click", () => setTab("courses"));
     document.getElementById("semester-filter").addEventListener("change", renderGrades);
     retryBtn.addEventListener("click", loadAll);
+    menuBtn.addEventListener("click", () => setDrawerOpen(!sidebar.classList.contains("open")));
+    sidebarClose.addEventListener("click", () => setDrawerOpen(false));
+    sidebarBackdrop.addEventListener("click", () => setDrawerOpen(false));
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && sidebar.classList.contains("open")) {
+        setDrawerOpen(false);
+      }
+    });
     loadAll();
   </script>
 </body>
