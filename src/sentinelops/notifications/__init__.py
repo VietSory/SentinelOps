@@ -19,6 +19,42 @@ logger = logging.getLogger('sentinelops-notifier')
 KINDS = ('early_warning', 'warning_cleared', 'incident_opened', 'proposal_pending', 'outcome')
 TOPIC_ARN = re.compile(r'arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}')
 MAX_ATTEMPTS = 10
+POLICY_KEYS = frozenset({'enabled', 'events'})
+POLICY_MAX_BYTES = 65536
+INVALID_POLICY = object()
+
+
+def load_notification_policy(path: Path | None):
+    """Return None when absent (legacy behavior), (enabled, events) when valid, or INVALID_POLICY."""
+    if path is None:
+        return None
+    if path.is_symlink():
+        logger.warning('notification-policy-invalid: symlink rejected')
+        return INVALID_POLICY
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        logger.warning('notification-policy-invalid: %s', type(exc).__name__)
+        return INVALID_POLICY
+    if len(raw) > POLICY_MAX_BYTES:
+        logger.warning('notification-policy-invalid: policy file too large')
+        return INVALID_POLICY
+    try:
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict) or set(data) != POLICY_KEYS:
+            raise ValueError('invalid policy keys')
+        enabled = data['enabled']
+        events = data['events']
+        if not isinstance(enabled, bool) or not isinstance(events, list):
+            raise ValueError('invalid policy types')
+        if not all(isinstance(item, str) and item in KINDS for item in events):
+            raise ValueError('invalid policy event')
+        return enabled, frozenset(events)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        logger.warning('notification-policy-invalid: %s', type(exc).__name__)
+        return INVALID_POLICY
 
 
 def _record_path(root: Path, key: str) -> Path:
@@ -98,9 +134,10 @@ class NotificationMetrics:
 class Dispatcher:
     """Send each notification key once; record it only after the publish succeeded."""
 
-    def __init__(self, root, notifier, *, metrics=None, max_attempts=MAX_ATTEMPTS):
+    def __init__(self, root, notifier, *, metrics=None, max_attempts=MAX_ATTEMPTS, policy_file=None):
         self.root, self.notifier, self.metrics = Path(root), notifier, metrics
         self.max_attempts, self.attempts = max_attempts, {}
+        self.policy_file = Path(policy_file) if policy_file is not None else None
 
     def _path(self, key):
         return _record_path(self.root, key)
@@ -127,6 +164,14 @@ class Dispatcher:
             raise ValueError('unsupported notification kind')
         if self.sent(notification.key):
             return 'duplicate'
+        policy = load_notification_policy(self.policy_file)
+        if policy is INVALID_POLICY:
+            return 'policy-invalid'
+        if policy is not None:
+            enabled, events = policy
+            if not (enabled and notification.kind in events):
+                self.record(notification, 'suppressed-by-policy')
+                return 'suppressed'
         if self.attempts.get(notification.key, 0) >= self.max_attempts:
             return 'gave-up'
         try:

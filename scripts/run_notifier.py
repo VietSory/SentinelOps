@@ -28,6 +28,7 @@ logger = logging.getLogger('sentinelops-notifier')
 SERVICES = ('checkout-service', 'payment-service', 'inventory-service')
 PROMETHEUS = 'http://prometheus.sentinelops-b-actions.svc.cluster.local:9090'
 INCIDENT_DSN_ENV = 'SENTINELOPS_ACTION_READ_DATABASE_URL'
+NOTIFICATION_POLICY_ENV = 'SENTINELOPS_NOTIFICATION_POLICY_FILE'
 INCIDENT_BASELINE = '.incident-opened-seeded'
 WARNINGS_PROPOSALS_BASELINE = '.warnings-proposals-seeded'
 
@@ -138,6 +139,8 @@ def main():
                         help=f'Email new incidents when SNS is configured (reads {INCIDENT_DSN_ENV})')
     parser.add_argument('--ui-url', required=True)
     parser.add_argument('--prometheus', default=PROMETHEUS)
+    parser.add_argument('--policy-file', type=Path, default=os.getenv(NOTIFICATION_POLICY_ENV),
+                        help=f'Optional JSON notification policy file (env: {NOTIFICATION_POLICY_ENV})')
     parser.add_argument('--metrics-otlp-endpoint')
     parser.add_argument('--poll-seconds', type=float, default=10.)
     args = parser.parse_args()
@@ -162,7 +165,7 @@ def main():
             logger.warning('notifications-unavailable: no AWS identity (%s)', type(exc).__name__)
     metrics = NotificationMetrics.otlp(metrics_endpoint(args.metrics_otlp_endpoint)) if args.metrics_otlp_endpoint else None
     seed = should_seed_warning_and_proposals(args.notifier_store)
-    dispatcher = Dispatcher(args.notifier_store, notifier, metrics=metrics)
+    dispatcher = Dispatcher(args.notifier_store, notifier, metrics=metrics, policy_file=args.policy_file)
     proposals = ProposalStore(args.store)
     stop = threading.Event()
     for name in (signal.SIGINT, signal.SIGTERM):
