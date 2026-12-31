@@ -157,7 +157,9 @@ def render(images, tf, runtime):
         oidc['login_domain'] = tf.get('operator_login_domain')
         api_options.update(controller_sidecar=True, service_type='NodePort', node_port=tf.get('edge_api_node_port'))
         worker_options.update(early_warning=True, demo_ui=True, demo_ui_image=images['operator-ui'],
-            alerts_topic_arn=topic, ui_url=f'https://{edge_domain}/ui/', alerts_otlp_endpoint=f'http://{COLLECTOR}:4317')
+            alerts_topic_arn=topic, ui_url=f'https://{edge_domain}/ui/', alerts_otlp_endpoint=f'http://{COLLECTOR}:4317',
+            metrics_otlp_endpoint=f'http://{COLLECTOR}:4317',
+            health_metrics_instance='health-0', incident_metrics_instance='incidents-0')
     else:
         oidc = runtime['oidc']
         if runtime.get('api_action_read_secret'):

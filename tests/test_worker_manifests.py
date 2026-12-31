@@ -330,6 +330,29 @@ def test_metrics_reject_environments_rejected_by_both_runtime_exporters(environm
     assert all(allowed in str(error.value) for allowed in ('local', 'test', 'staging', 'production'))
 
 
+def test_dev_metrics_allows_only_approved_aws_collector():
+    approved = worker_metrics.AWS_DEV_COLLECTOR
+    docs = worker.render(IMAGE, **{**PARAMETERS, 'environment': 'dev'}, metrics_otlp_endpoint=approved)
+    containers = {
+        c['name']: c['args']
+        for d in docs if d['kind'] == 'Deployment'
+        for c in d['spec']['template']['spec']['containers']
+        if c['name'] in ('health-worker', 'incident-worker')
+    }
+    for name, slot in (('health-worker', 'health-0'), ('incident-worker', 'incidents-0')):
+        args = containers[name]
+        idx = args.index('--metrics-otlp-endpoint')
+        assert args[idx + 1] == approved
+        assert args[args.index('--metrics-instance') + 1] == slot
+    assert worker_metrics.validate_metrics_endpoint(approved, environment='dev') == approved
+    for bad_env in ('staging', 'production', 'local', 'test', 'aws-dev'):
+        with pytest.raises(ValueError):
+            worker_metrics.validate_metrics_endpoint(approved, environment=bad_env)
+    for bad_url in ('http://127.0.0.1:4317', 'http://otel-collector:4317', approved + '/'):
+        with pytest.raises(ValueError):
+            worker_metrics.validate_metrics_endpoint(bad_url, environment='dev')
+
+
 @pytest.mark.parametrize('endpoint', [
     'http://otel-collector:4317', 'http://otel-collector.sentinelops-b-actions.svc.cluster.local:4317',
     'http://10.0.0.1:4317', 'http://[::1]:4317', 'https://localhost:4317',

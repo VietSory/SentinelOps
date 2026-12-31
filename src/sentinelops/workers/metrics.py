@@ -21,7 +21,25 @@ from sentinelops.telemetry.store import ArtifactStore
 from sentinelops.workers.health import local_endpoint
 
 ENVIRONMENTS = frozenset({"local", "test", "staging", "production"})
+AWS_DEV_COLLECTOR = "http://otel-collector.sentinelops-b-actions.svc.cluster.local:4317"
 ERROR_COMPONENTS = frozenset({"source", "database", "artifact", "configuration", "runtime"})
+
+
+def validate_metrics_endpoint(endpoint: str, *, environment: str) -> str:
+    """Allow loopback for standard environments and only the approved collector for dev."""
+    if environment == "dev":
+        if isinstance(endpoint, str) and endpoint == AWS_DEV_COLLECTOR:
+            return AWS_DEV_COLLECTOR
+        raise ValueError(
+            "worker metrics environment 'dev' only allows "
+            f"{AWS_DEV_COLLECTOR}; accepted standard environments: {', '.join(sorted(ENVIRONMENTS))}"
+        )
+    if environment not in ENVIRONMENTS:
+        raise ValueError(
+            f"worker metrics environment {environment!r} is invalid; "
+            f"accepted environments: {', '.join(sorted(ENVIRONMENTS))}"
+        )
+    return local_endpoint(endpoint)
 
 
 class WorkerMetrics:
@@ -70,13 +88,15 @@ class WorkerMetrics:
 
     @staticmethod
     def validate_labels(environment: str, instance: str) -> None:
-        if environment not in ENVIRONMENTS or not re.fullmatch(r"health-(?:[0-9]|1[0-5])", instance):
+        if (environment not in ENVIRONMENTS and environment != "dev") or not re.fullmatch(
+            r"health-(?:[0-9]|1[0-5])", instance
+        ):
             raise ValueError("worker metrics require an approved environment and stable health-0..health-15 slot")
 
     @classmethod
     def otlp(cls, endpoint: str, *, environment: str, instance: str):
+        endpoint = validate_metrics_endpoint(endpoint, environment=environment)
         cls.validate_labels(environment, instance)
-        endpoint = local_endpoint(endpoint)
         exporter = OTLPMetricExporter(endpoint=endpoint, insecure=True, timeout=1.,
             # Empty headers fall back to OTEL_*_HEADERS in the pinned SDK.
             # A truthy noncredential allowlist prevents ambient token forwarding.
@@ -186,7 +206,9 @@ class IncidentWorkerMetrics(WorkerMetrics):
 
     @staticmethod
     def validate_labels(environment, instance):
-        if environment not in ENVIRONMENTS or not re.fullmatch(r"incidents-(?:[0-9]|1[0-5])", instance):
+        if (environment not in ENVIRONMENTS and environment != "dev") or not re.fullmatch(
+            r"incidents-(?:[0-9]|1[0-5])", instance
+        ):
             raise ValueError("incident metrics need an approved environment and incidents-0..incidents-15 slot")
 
     def observe_result(self, result, store):

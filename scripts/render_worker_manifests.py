@@ -72,16 +72,23 @@ def _server(value):
 def _validate_metrics(environment, endpoint, health_instance, incident_instance):
     # Share the runtime guards without creating exporters or reading credentials.
     # Import only for opt-in metrics so the default rendering path stays unchanged.
-    from sentinelops.workers.metrics import ENVIRONMENTS, IncidentWorkerMetrics, WorkerMetrics
-    if not isinstance(environment, str) or environment not in ENVIRONMENTS:
+    from sentinelops.workers.metrics import (
+        ENVIRONMENTS, IncidentWorkerMetrics, WorkerMetrics, validate_metrics_endpoint,
+    )
+    if not isinstance(environment, str) or (environment not in ENVIRONMENTS and environment != 'dev'):
         raise ValueError(f'worker metrics environment {environment!r} is invalid; '
                          f'accepted runtime environments: {", ".join(sorted(ENVIRONMENTS))}; '
                          'cloud workers require staging or production')
     try:
         if not isinstance(endpoint, str):
             raise ValueError('endpoint must be a string')
-        local_endpoint(endpoint)
+        validate_metrics_endpoint(endpoint, environment=environment)
     except ValueError:
+        if environment == 'dev':
+            raise ValueError(
+                f'worker metrics environment {environment!r} only allows the approved AWS collector '
+                f'(accepted runtime environments: {", ".join(sorted(ENVIRONMENTS))})'
+            ) from None
         raise ValueError(f'worker metrics endpoint {endpoint!r} is invalid; accepted: '
                          'credential-free HTTP loopback URLs with host 127.0.0.1 or localhost '
                          '(for example http://127.0.0.1:4317 or http://localhost:4317), '
