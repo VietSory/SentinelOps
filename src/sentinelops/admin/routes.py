@@ -117,12 +117,19 @@ def install_routes(
             raise ApiError(503, "admin_store_unavailable", "Admin service storage is unavailable") from None
 
     if getattr(registry, "endpoints_enabled", False):
+        def parse_if_match(if_match: str | None) -> int:
+            if if_match is None:
+                raise ApiError(428, "expected_revision_required", "Supply If-Match")
+            if not re.fullmatch(r'"[1-9][0-9]{0,18}"', if_match):
+                raise ApiError(412, "endpoint_revision_conflict", "Invalid If-Match")
+            return int(if_match[1:-1])
+
         @app.get("/v1/admin/endpoints", dependencies=[Depends(require_enabled)])
         async def list_endpoints(
             limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=MAX_REVISION),
-            actor=Depends(authorize_admin),
+            archived: bool = Query(False), actor=Depends(authorize_admin),
         ):
-            return await run_store(require_registry().list_endpoints, limit, offset)
+            return await run_store(lambda: require_registry().list_endpoints(limit, offset, archived=archived))
 
         @app.post("/v1/admin/endpoints", status_code=201, dependencies=[Depends(require_enabled)])
         async def create_endpoint(body: dict, response: Response, actor=Depends(authorize_admin)):
@@ -137,17 +144,40 @@ def install_routes(
             key: str, body: dict, response: Response, if_match: str | None = Header(None),
             actor=Depends(authorize_admin),
         ):
-            if if_match is None:
-                raise ApiError(428, "expected_revision_required", "Supply If-Match")
-            if not re.fullmatch(r'"[1-9][0-9]{0,18}"', if_match):
-                raise ApiError(412, "endpoint_revision_conflict", "Invalid If-Match")
+            expected = parse_if_match(if_match)
             if body.pop("endpoint_id", None) != key or "revision" in body:
                 raise ApiError(422, "invalid_service_config", "Invalid endpoint identity or revision")
-            config = await run_store(validate_service_payload, {**body, "revision": int(if_match[1:-1])})
+            store = require_registry()
+            config = await run_store(
+                lambda: validate_service_payload({**body, "revision": expected}, allow_core=store.allow_core)
+            )
             if endpoint_id(config["name"], config["method"], config["route"]) != key:
                 raise ApiError(409, "immutable_endpoint_identity", "Create a new endpoint for a different route")
             try:
-                saved = await run_in_threadpool(require_registry().save_endpoint, config, actor=actor)
+                saved = await run_in_threadpool(store.save_endpoint, config, actor=actor)
+            except ServiceValidationError as exc:
+                raise ApiError(422, "invalid_service_config", str(exc)[:300]) from None
+            except ServiceConflict:
+                raise ApiError(412, "endpoint_revision_conflict", "Reload the current endpoint") from None
+            except STORE_ERRORS:
+                raise ApiError(503, "admin_store_unavailable", "Admin service storage is unavailable") from None
+            response.headers["ETag"] = f'"{saved["revision"]}"'
+            return saved
+
+        @app.delete("/v1/admin/endpoints/{key}", dependencies=[Depends(require_enabled)])
+        async def delete_endpoint(
+            key: str, response: Response, if_match: str | None = Header(None),
+            actor=Depends(authorize_admin),
+        ):
+            expected = parse_if_match(if_match)
+            try:
+                saved = await run_in_threadpool(
+                    require_registry().archive_endpoint, key, expected, actor=actor
+                )
+            except ServiceNotFound:
+                raise ApiError(404, "service_not_found", "Service was not found") from None
+            except ServiceValidationError as exc:
+                raise ApiError(422, "invalid_service_config", str(exc)[:300]) from None
             except ServiceConflict:
                 raise ApiError(412, "endpoint_revision_conflict", "Reload the current endpoint") from None
             except STORE_ERRORS:

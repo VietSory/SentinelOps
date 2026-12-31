@@ -15,6 +15,8 @@ from typing import Any
 from sentinelops.telemetry.core import BUSINESS_ROUTES, stable_id, timestamp
 
 CORE_SERVICES = frozenset(BUSINESS_ROUTES)
+CORE_DEFAULT_P95_MS = 750.0
+CORE_DEFAULT_ERROR_RATE_PCT = 5.0
 HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 EXCLUDED_ROUTES = frozenset({"__unmatched__", "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/internal"})
 EXCLUDED_ROUTE_PREFIXES = ("/internal/",)
@@ -49,11 +51,14 @@ def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def validate_endpoint(name: Any, method: Any, route: Any) -> tuple[str, str, str]:
+def validate_endpoint(name: Any, method: Any, route: Any, *, allow_core: bool = False) -> tuple[str, str, str]:
     if not isinstance(name, str) or not 1 <= len(name) <= 63 or not SERVICE_NAME_RE.fullmatch(name):
         raise ServiceValidationError("name must be a lowercase slug (1-63 chars)")
     if name in CORE_SERVICES:
-        raise ServiceValidationError("core services cannot be managed via admin")
+        if not allow_core:
+            raise ServiceValidationError("core services cannot be managed via admin")
+        if (method, route) != BUSINESS_ROUTES[name]:
+            raise ServiceValidationError("core service identity must match BUSINESS_ROUTES")
     if not isinstance(method, str) or method not in HTTP_METHODS:
         raise ServiceValidationError("method must be an uppercase HTTP method")
     if (not isinstance(route, str) or not 1 <= len(route) <= 256
@@ -64,10 +69,12 @@ def validate_endpoint(name: Any, method: Any, route: Any) -> tuple[str, str, str
     return name, method, route
 
 
-def validate_service_payload(payload: Any, *, expected_name: str | None = None) -> dict[str, Any]:
+def validate_service_payload(
+    payload: Any, *, expected_name: str | None = None, allow_core: bool = False
+) -> dict[str, Any]:
     if not isinstance(payload, dict) or set(payload) != SERVICE_KEYS:
         raise ServiceValidationError("Service payload must contain exactly name, method, route, p95_ms, error_rate_pct, enabled, revision")
-    name, method, route = validate_endpoint(payload["name"], payload["method"], payload["route"])
+    name, method, route = validate_endpoint(payload["name"], payload["method"], payload["route"], allow_core=allow_core)
     if expected_name is not None and name != expected_name:
         raise ServiceValidationError("path and payload service names differ")
     p95_ms = payload["p95_ms"]
@@ -132,21 +139,30 @@ def endpoint_id(name: str, method: str, route: str) -> str:
     return "ep-" + stable_id({"name": name, "method": method, "route": route})[:32]
 
 
-def _endpoint_config(row: sqlite3.Row) -> dict[str, Any]:
+def _endpoint_config(row: sqlite3.Row, *, allow_core: bool = False) -> dict[str, Any]:
     try:
-        config = validate_service_payload(json.loads(row["config_json"]))
+        raw = json.loads(row["config_json"])
+        if not isinstance(raw, dict):
+            raise ValueError("config_json must be an object")
+        archived = raw.pop("archived", None)
+        if archived is not None and not isinstance(archived, bool):
+            raise ValueError("archived must be a boolean")
+        config = validate_service_payload(raw, allow_core=allow_core)
         if (endpoint_id(config["name"], config["method"], config["route"]) != row["endpoint_id"]
                 or config["revision"] != row["revision"]):
             raise ValueError("inconsistent endpoint history")
     except (ValueError, TypeError) as exc:
         raise RegistryIntegrityError("invalid endpoint configuration") from exc
-    return {**config, "endpoint_id": row["endpoint_id"]}
+    result = {**config, "endpoint_id": row["endpoint_id"]}
+    if archived is True:
+        result["archived"] = True
+    return result
 
 
 class AdminServiceRegistry:
     """Thread-safe and process-safe local SQLite store for admin service configs."""
 
-    def __init__(self, path: str | Path, *, endpoints_enabled: bool = False):
+    def __init__(self, path: str | Path, *, endpoints_enabled: bool = False, allow_core: bool = False):
         raw = str(path)
         if not raw.strip() or raw == ":memory:" or "://" in raw or "\x00" in raw:
             raise ValueError("admin registry requires a local SQLite file path")
@@ -154,10 +170,56 @@ class AdminServiceRegistry:
         self._lock = threading.Lock()
         self._initialized = False
         self.endpoints_enabled = endpoints_enabled
+        self.allow_core = bool(allow_core)
         if endpoints_enabled:
             from sentinelops.admin.migration import verify_pair
 
             self.pair_id = verify_pair(self.path)
+            if self.allow_core:
+                self._seed_core_endpoints()
+
+    def _has_archived_column(self, conn: sqlite3.Connection) -> bool:
+        return any(row[1] == "archived" for row in conn.execute("PRAGMA table_info(admin_endpoints)"))
+
+    def _ensure_archived_column(self, conn: sqlite3.Connection) -> None:
+        if not self._has_archived_column(conn):
+            conn.execute(
+                "ALTER TABLE admin_endpoints ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))"
+            )
+
+    def _seed_core_endpoints(self, *, actor: str = "ecommerce-bootstrap", at: str | None = None) -> None:
+        recorded_at = at if at is not None else timestamp(datetime.now(timezone.utc))
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for name in sorted(BUSINESS_ROUTES):
+                    method, route = BUSINESS_ROUTES[name]
+                    key = endpoint_id(name, method, route)
+                    if conn.execute("SELECT 1 FROM admin_endpoints WHERE endpoint_id=?", (key,)).fetchone():
+                        continue
+                    saved = {
+                        "name": name,
+                        "method": method,
+                        "route": route,
+                        "p95_ms": CORE_DEFAULT_P95_MS,
+                        "error_rate_pct": CORE_DEFAULT_ERROR_RATE_PCT,
+                        "enabled": True,
+                        "revision": 1,
+                    }
+                    conn.execute(
+                        "INSERT INTO admin_endpoints (endpoint_id,name,method,route,revision) VALUES (?,?,?,?,1)",
+                        (key, name, method, route),
+                    )
+                    conn.execute(
+                        "INSERT INTO admin_endpoint_history VALUES (?,?,?,?,?)",
+                        (key, 1, json.dumps(saved, sort_keys=True), actor, recorded_at),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,18 +290,29 @@ class AdminServiceRegistry:
             else:
                 conn.execute("SELECT 1 FROM admin_services LIMIT 1")
 
-    def list_endpoints(self, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    def list_endpoints(self, limit: int = 100, offset: int = 0, *, archived: bool = False) -> dict[str, Any]:
         if not 1 <= limit <= 100 or offset < 0:
             raise ServiceValidationError("invalid page")
         with self._lock, closing(self._connect()) as conn:
             self._ensure_schema(conn)
             conn.execute("BEGIN")
-            total = conn.execute("SELECT COUNT(*) FROM admin_endpoints").fetchone()[0]
-            rows = conn.execute(
-                "SELECT h.* FROM admin_endpoints e JOIN admin_endpoint_history h USING(endpoint_id,revision) "
-                "ORDER BY e.name,e.method,e.route LIMIT ? OFFSET ?", (limit, offset)
-            )
-            return {"items": [_endpoint_config(row) for row in rows], "total": total}
+            has_archived = self._has_archived_column(conn)
+            if not has_archived:
+                if archived:
+                    return {"items": [], "total": 0}
+                total = conn.execute("SELECT COUNT(*) FROM admin_endpoints").fetchone()[0]
+                rows = conn.execute(
+                    "SELECT h.* FROM admin_endpoints e JOIN admin_endpoint_history h USING(endpoint_id,revision) "
+                    "ORDER BY e.name,e.method,e.route LIMIT ? OFFSET ?", (limit, offset)
+                )
+            else:
+                flag = 1 if archived else 0
+                total = conn.execute("SELECT COUNT(*) FROM admin_endpoints WHERE archived=?", (flag,)).fetchone()[0]
+                rows = conn.execute(
+                    "SELECT h.* FROM admin_endpoints e JOIN admin_endpoint_history h USING(endpoint_id,revision) "
+                    "WHERE e.archived=? ORDER BY e.name,e.method,e.route LIMIT ? OFFSET ?", (flag, limit, offset)
+                )
+            return {"items": [_endpoint_config(row, allow_core=self.allow_core) for row in rows], "total": total}
 
     def list_services(self) -> list[dict[str, Any]]:
         if self.endpoints_enabled:
@@ -312,8 +385,10 @@ class AdminServiceRegistry:
 
     def save_endpoint(self, payload: Any, *, actor: str, at: str | None = None,
                       legacy: bool = False) -> dict[str, Any]:
-        config = validate_service_payload(payload)
+        config = validate_service_payload(payload, allow_core=self.allow_core and not legacy)
         name, method, route = config["name"], config["method"], config["route"]
+        if name in CORE_SERVICES and not config["enabled"]:
+            raise ServiceValidationError("core services cannot be disabled")
         key = endpoint_id(name, method, route)
         expected = config["revision"]
         if not actor.strip() or len(actor) > 256:
@@ -331,14 +406,24 @@ class AdminServiceRegistry:
                     raise AmbiguousService("Use /v1/admin/endpoints")
             if expected == 0:
                 try:
-                    conn.execute("INSERT INTO admin_endpoints VALUES (?,?,?,?,1)", (key, name, method, route))
+                    conn.execute(
+                        "INSERT INTO admin_endpoints (endpoint_id,name,method,route,revision) VALUES (?,?,?,?,1)",
+                        (key, name, method, route),
+                    )
                 except sqlite3.IntegrityError:
                     raise ServiceConflict("endpoint already exists") from None
             else:
-                cursor = conn.execute(
-                    "UPDATE admin_endpoints SET revision=revision+1 WHERE endpoint_id=? AND revision=? "
-                    "AND name=? AND method=? AND route=?", (key, expected, name, method, route)
-                )
+                if self._has_archived_column(conn):
+                    cursor = conn.execute(
+                        "UPDATE admin_endpoints SET revision=revision+1, archived=0 "
+                        "WHERE endpoint_id=? AND revision=? AND name=? AND method=? AND route=?",
+                        (key, expected, name, method, route),
+                    )
+                else:
+                    cursor = conn.execute(
+                        "UPDATE admin_endpoints SET revision=revision+1 WHERE endpoint_id=? AND revision=? "
+                        "AND name=? AND method=? AND route=?", (key, expected, name, method, route)
+                    )
                 if cursor.rowcount != 1:
                     raise ServiceConflict("stale endpoint revision")
             conn.execute(
@@ -346,6 +431,53 @@ class AdminServiceRegistry:
                 (key, expected + 1, json.dumps(saved, sort_keys=True), actor.strip(), recorded_at),
             )
             conn.commit()
+        return {**saved, "endpoint_id": key}
+
+    def archive_endpoint(self, key: str, expected_revision: int, *, actor: str,
+                         at: str | None = None) -> dict[str, Any]:
+        if not isinstance(expected_revision, int) or isinstance(expected_revision, bool) or not 1 <= expected_revision <= MAX_REVISION:
+            raise ServiceValidationError("expected_revision must be a positive integer within bounds")
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+            raise ServiceValidationError("invalid actor")
+        recorded_at = at if at is not None else timestamp(datetime.now(timezone.utc))
+        with self._lock, closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._ensure_archived_column(conn)
+                row = conn.execute(
+                    "SELECT e.archived, e.name AS endpoint_name, h.* "
+                    "FROM admin_endpoints e JOIN admin_endpoint_history h USING(endpoint_id,revision) "
+                    "WHERE e.endpoint_id=?",
+                    (key,),
+                ).fetchone()
+                if row is None:
+                    raise ServiceNotFound(key)
+                if row["endpoint_name"] in CORE_SERVICES:
+                    raise ServiceValidationError("core services cannot be archived")
+                if int(row["revision"]) != expected_revision:
+                    raise ServiceConflict("stale endpoint revision")
+                if int(row["archived"]) == 1:
+                    raise ServiceConflict("endpoint is already archived")
+                current = _endpoint_config(row, allow_core=self.allow_core)
+                saved = {k: v for k, v in current.items() if k != "endpoint_id"}
+                saved.update(enabled=False, archived=True, revision=expected_revision + 1)
+                cursor = conn.execute(
+                    "UPDATE admin_endpoints SET revision=revision+1, archived=1 "
+                    "WHERE endpoint_id=? AND revision=? AND archived=0",
+                    (key, expected_revision),
+                )
+                if cursor.rowcount != 1:
+                    raise ServiceConflict("stale endpoint revision")
+                conn.execute(
+                    "INSERT INTO admin_endpoint_history VALUES (?,?,?,?,?)",
+                    (key, expected_revision + 1, json.dumps(saved, sort_keys=True), actor.strip(), recorded_at),
+                )
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         return {**saved, "endpoint_id": key}
 
     def endpoint_history(self, key: str, *, limit: int = 50, after_revision: int = 0,
@@ -369,7 +501,8 @@ class AdminServiceRegistry:
                 "ORDER BY revision DESC LIMIT ?",
                 (key, after_revision - 1 if after_revision else MAX_REVISION + 1, limit + 1),
             ).fetchall()
-            items = [{"revision": r["revision"], "actor": r["actor"], "at": r["at"], "config": _endpoint_config(r)}
+            items = [{"revision": r["revision"], "actor": r["actor"], "at": r["at"],
+                      "config": _endpoint_config(r, allow_core=self.allow_core)}
                      for r in rows[:limit]]
             return {"items": items, "next_after_revision": items[-1]["revision"] if len(rows) > limit else None}
 
