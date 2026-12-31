@@ -116,7 +116,9 @@ export function validateExternalIncidentsPath(path: string, origin: string): str
     (/^[^/]+$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)) ||
      /^dslo-[a-f0-9]{16}\/investigation$/.test(rawPathname.slice(EXTERNAL_INCIDENTS_DETAIL_PREFIX.length)));
   const isSignal = /^\/v1\/operations\/latency-signals(?:\/ep-[a-f0-9]{32})?$/.test(path);
-  if (!isList && !isDetail && !isSignal) {
+  const isHealth = /^\/v1\/operations\/endpoint-health\/ep-[a-f0-9]{32}\/traces\?revision=[1-9]\d*$/.test(path) ||
+    /^\/v1\/operations\/endpoint-health(?:\?offset=\d{1,10})?$/.test(path);
+  if (!isList && !isDetail && !isSignal && !isHealth) {
     throw new Error('External incidents requests may only target /v1/operations/external-incidents');
   }
   if (
@@ -132,7 +134,7 @@ export function validateExternalIncidentsPath(path: string, origin: string): str
     parsed.origin !== origin ||
     parsed.username ||
     parsed.password ||
-    (!isSignal && parsed.pathname !== EXTERNAL_INCIDENTS_PATHS.list &&
+    (!isSignal && !isHealth && parsed.pathname !== EXTERNAL_INCIDENTS_PATHS.list &&
       !parsed.pathname.startsWith(EXTERNAL_INCIDENTS_DETAIL_PREFIX))
   ) {
     throw new Error('External incidents requests may only target same-origin Operations endpoints');
@@ -668,8 +670,8 @@ export default function ExternalIncidents({ request, investigationsEnabled, late
           </div>
           <CardDescription>
             {isEn
-              ? 'Threshold breach episodes from configured external endpoints. No AI RCA or automated remediation is attached.'
-              : 'Các đợt vi phạm ngưỡng SLO từ dịch vụ ngoài đã cấu hình. Không có AI RCA hoặc tự động khắc phục.'}
+              ? 'SLO breaches by endpoint. Open an incident to inspect trace evidence. No AI RCA or automated remediation is attached.'
+              : 'Các đợt vi phạm SLO theo endpoint. Mở sự cố để điều tra bằng trace. Không có AI RCA hoặc tự động khắc phục.'}
           </CardDescription>
         </div>
 

@@ -250,3 +250,21 @@ def test_busy_is_not_a_source_failure_and_bad_length_is_unavailable():
         result = asyncio.run(investigate(ROW, "http://example.test", asyncio.Semaphore(slots),
                                          transport=httpx.MockTransport(respond)))
         assert result["abstention_reasons"] == [reason]
+
+
+def test_recent_samples_only_include_the_registered_server_and_no_private_attributes():
+    from sentinelops.admin.operations import recent_traces
+
+    def respond(request):
+        assert request.url.path == "/api/v3/traces"
+        assert request.url.params["query.service_name"] == "gateway"
+        spans = [ROOT, replace(ROOT, id="2"*16, route="/other"), replace(ROOT, id="3"*16, kind="client"),
+                 replace(ROOT, id="4"*16, service="other"), replace(ROOT, id="5"*16, start=NS-100)]
+        return httpx.Response(200, content=b"\n".join(frame(s) for s in spans))
+
+    rows = asyncio.run(recent_traces(
+        "http://127.0.0.1:16687", {"name": "gateway", "method": "GET", "route": "/pay"},
+        START, START + timedelta(seconds=1), transport=httpx.MockTransport(respond),
+    ))
+    assert len(rows) == 1 and rows[0]["span_id"] == ROOT.id
+    assert "PRIVATE_TEST_VALUE" not in json.dumps(rows)

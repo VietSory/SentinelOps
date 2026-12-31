@@ -306,6 +306,8 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
         if workspace is not None:
             payload.update(await run_in_threadpool(workspace.public_config))
             if management:
+                if dynamic_slo_runtime is not None:
+                    payload['workspace_operations_enabled'] = True
                 payload.update(management_enabled=True, spaces=await run_in_threadpool(management.catalog.list))
             if workspace.kind == "ecommerce":
                 payload.update(
@@ -706,7 +708,7 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
     if workspace is not None:
         workspace.install(app, authorize_admin, authorize_operator)
         if management:
-            management.install(app, authorize_admin, authorize_operator)
+            management.install(app, authorize_admin, authorize_operator, dynamic_slo_runtime)
     if workspace is None or workspace.kind != "ecommerce" or resolved_admin_registry is not None:
         install_admin_routes(app, settings, authorize_admin=authorize_admin,
                              registry=resolved_admin_registry, provider=resolved_admin_provider)

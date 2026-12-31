@@ -1266,6 +1266,11 @@ export default function LiveApp() {
     workspaceSelector,
     sidebarWorkspaceSelector,
     showDemoLink,
+    workspaceOps:externalOnly && authConfig?.workspace_operations_enabled===true ? {
+      request:externalIncidentsRequest,
+      signals:authConfig?.latency_signals_enabled===true,
+    }:undefined,
+    monitoring:mode==='oidc' && !spaceId && (workspace?.id==='education'||workspace?.id==='ecommerce') ? workspace.id : undefined,
     externalIncidentsPanel:connected&&externalIncidentsEnabled&&!isAdmin?<ExternalIncidents latencySignalsEnabled={authConfig?.latency_signals_enabled===true} investigationsEnabled={authConfig?.endpoints_enabled===true} request={externalIncidentsRequest}/>:null,
     onRefresh:()=>{void engine.current?.loadList();if(commerceProposalsEnabled)void readProposals();if(detail)void engine.current.select(detail.incident_id);},onRecentTraces:()=>void loadTraces(true),
     verificationCompleteness,

@@ -388,3 +388,16 @@ test('operator tokens only reach exact latency list or endpoint paths', () => {
     assert.throws(() => validateExternalIncidentsPath(invalid, origin));
   }
 });
+
+test('workspace health and trace samples only use exact scoped paths', () => {
+  const root = '/v1/operations/endpoint-health';
+  const traces = root + '/ep-' + '1'.repeat(32) + '/traces';
+  const origin = 'https://example.test';
+  for (const path of [root, root + '?offset=100', traces + '?revision=2']) {
+    assert.equal(validateExternalIncidentsPath(path, origin), path);
+  }
+  for (const path of [root + '?offset=-1', root + '/..', root + '?url=x', traces,
+    traces + '?revision=0', traces + '?revision=1&url=x', traces + '?revision=1#x']) {
+    assert.throws(() => validateExternalIncidentsPath(path, origin));
+  }
+});
