@@ -1,6 +1,9 @@
 # Optional overlay. The build context contains only the two approved model artifacts.
 ARG LIVE_IMAGE
 FROM ${LIVE_IMAGE}
+USER root
+RUN mkdir -p /opt/latency/alibaba-v2022 /opt/latency/fit/b
+USER 10001:10001
 COPY --chmod=0444 alibaba-v2022/manifest.json alibaba-v2022/detector.joblib alibaba-v2022/risk.json alibaba-v2022/report.json /opt/latency/alibaba-v2022/
 COPY --chmod=0444 fit/b/fit.json /opt/latency/fit/b/fit.json
 ENV SENTINELOPS_EXTERNAL_ML_BUNDLE=/opt/latency/alibaba-v2022 \
