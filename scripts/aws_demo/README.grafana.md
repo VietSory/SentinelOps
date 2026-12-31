@@ -211,6 +211,8 @@ Dùng cùng cấu hình Cognito và thêm `--education-bridge-image "$CONTROL_PL
 
 Mở `/grafana/` để chọn Ecommerce hoặc Education. Người có quyền Viewer xem cả hai. Mỗi workspace có dashboard Prometheus và Jaeger riêng. Jaeger cho chọn dịch vụ và tìm tối đa 50 trace trong khoảng thời gian không quá 24 giờ, tùy dữ liệu còn trong bộ nhớ.
 
+Bấm **Trace ID** để mở các span trong SentinelOps bằng phiên Viewer của Grafana. Trang chỉ đọc lấy đúng trace từ nguồn Jaeger của workspace qua proxy Grafana. Nút Quay lại của trình duyệt giữ bộ lọc trên dashboard. Triển khai UI hỗ trợ `/ui/?view=trace` trên cùng tên miền trước khi cập nhật hai dashboard Jaeger. Khi nghiệm thu, bấm một mã ở mỗi workspace và đối chiếu mã trên trang chi tiết. Viewer không cần quyền Explore.
+
 Hai UI trên EKS bật `SENTINELOPS_REGISTRY_METRICS=1`. Cứ 15 giây, UI gửi cấu hình endpoint của workspace và các không gian con đang hoạt động tới OpenTelemetry trong cùng namespace. Grafana làm mới sau mỗi 30 giây. Bảng loại cấu hình cũ khi có bản mới và ẩn bản đã quá 90 giây. Nếu không thấy bảng, kiểm tra metric `sentinelops_admin_snapshot_seconds` và kết nối collector.
 
 Tên dịch vụ, phương thức và route phải trùng nhãn telemetry. Dòng “Chưa có dữ liệu” nghĩa là không có mẫu trong 15 phút. Thêm endpoint không tự cài instrumentation trên dịch vụ. Các không gian con dùng chung nguồn của workspace cha, nên cùng bộ ba nhãn sẽ thấy cùng lưu lượng.

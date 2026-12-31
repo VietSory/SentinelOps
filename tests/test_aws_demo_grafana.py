@@ -347,6 +347,13 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
                     assert f'"telemetry", "{label}"' in expr
             if suffix:
                 assert dashboard['templating']['list'][0]['current']['value'] == service
+                override, = dashboard['panels'][0]['fieldConfig']['overrides']
+                assert override['matcher'] == {'id': 'byName', 'options': 'Trace ID'}
+                prop, = override['properties']
+                assert prop['id'] == 'links'
+                link, = prop['value']
+                origin = 'https://' + inputs()['cloudfront_domain']
+                assert link['url'] == f'{origin}/ui/?view=trace&workspace={key}&traceId=' + '${__value.raw}'
     bridge = resource(docs, 'Deployment', 'jaeger-grafana-compat')
     assert bridge['metadata']['namespace'] == 'sentinelops-education'
     assert bridge['spec']['template']['spec']['containers'][0]['image'] == image

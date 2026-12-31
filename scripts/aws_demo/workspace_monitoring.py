@@ -133,24 +133,31 @@ def _overview(key):
     return panels, links
 
 
-def _traces(key):
+def _traces(key, ui_origin):
     source = {'type': 'jaeger', 'uid': key + '-traces'}
     services = SERVICES[key]
     variable = {'name': 'service', 'label': 'Dịch vụ', 'type': 'custom',
                 'query': ','.join(services), 'multi': False, 'includeAll': False,
                 'current': {'text': services[0], 'value': services[0]},
                 'options': [{'text': s, 'value': s, 'selected': s == services[0]} for s in services]}
+    # Jaeger's default Trace ID action opens Explore, which redirects Viewers to Home.
+    # Grafana prefixes relative data links with its own /grafana/ subpath.
+    detail = f'{ui_origin}/ui/?view=trace&workspace={key}&traceId=' + '${__value.raw}'
     panel = {'id': 1, 'title': 'Trace gần nhất · ${service}', 'type': 'table',
              'description': 'Chọn khoảng thời gian tối đa 24 giờ. Jaeger giữ các trace gần nhất trong bộ nhớ.',
              'gridPos': {'x': 0, 'y': 0, 'w': 24, 'h': 17}, 'datasource': source,
              'targets': [{'refId': 'A', 'datasource': source, 'queryType': 'search',
                           'service': '${service}', 'limit': 50}],
+             'fieldConfig': {'overrides': [{
+                 'matcher': {'id': 'byName', 'options': 'Trace ID'},
+                 'properties': [{'id': 'links', 'value': [{'title': 'Xem trace', 'url': detail}]}],
+             }]},
              'options': {'showHeader': True, 'sortBy': [{'displayName': 'startTime', 'desc': True}]}}
     return _dashboard('sentinelops-' + key + '-traces', key.capitalize() + ' · Jaeger',
                       [panel], _navigation(key, 'jaeger'), [key, 'sentinelops'], templating={'list': [variable]})
 
 
-def configure(datasource, dashboards):
+def configure(datasource, dashboards, *, ui_origin):
     sources = datasource['datasources']
     original, = sources
     sources.append({**original, 'name': 'Education · Prometheus', 'uid': PROM['education'],
@@ -170,7 +177,7 @@ def configure(datasource, dashboards):
         charts, links = _overview(key)
         dashboards[f'sentinelops-{key}.json'] = _dashboard(
             'sentinelops-' + key, title + ' · Prometheus', charts, links, [key, 'sentinelops'])
-        dashboards[f'sentinelops-{key}-traces.json'] = _traces(key)
+        dashboards[f'sentinelops-{key}-traces.json'] = _traces(key, ui_origin)
         description = ('Đặt hàng, tồn kho và thanh toán' if key == 'ecommerce' else
                        'Điểm, học phần và học phí')
         text = (f'## [{title}]({_tool(key, "prometheus")}) · {description}\n\n'
