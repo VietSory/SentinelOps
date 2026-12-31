@@ -3,6 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CheckCircle2,
   Clock,
@@ -29,6 +30,7 @@ import { useLocale, type Locale } from '@/i18n/LocaleContext';
 import { cn, formatNumber, formatRelativeMinutes, formatVietnamStamp } from '@/lib/utils';
 import { ECOMMERCE_CORE_SERVICES, validateWorkspaceName } from '@/live/workspace';
 import {
+  archiveEndpoint,
   createRequestGuard,
   fetchDiscovery,
   fetchServiceHistory,
@@ -38,6 +40,7 @@ import {
   fetchServices,
   fetchWorkspace,
   isAbortError,
+  restoreArchivedEndpoint,
   saveService,
   updateWorkspace,
   verifyEndpointKey,
@@ -54,6 +57,7 @@ import {
   ROUTE_MAX_LENGTH,
   SERVICE_NAME_MAX_LENGTH,
   buildServicePayload,
+  isCoreService,
   validateEndpointDraft,
   validateServiceDraft,
   type AdminAppProps,
@@ -66,7 +70,7 @@ import {
 } from './types';
 
 type AdminSection = 'services' | 'discovery';
-type EnabledFilter = 'all' | 'enabled' | 'disabled';
+type EnabledFilter = 'all' | 'enabled' | 'disabled' | 'archived';
 
 interface EditorState {
   mode: 'create' | 'edit';
@@ -359,9 +363,10 @@ export default function AdminApp({
 }: AdminAppProps) {
   const { locale, setLocale, isEn } = useLocale();
   const isEcommerce = workspace?.kind === 'ecommerce';
+  const isLegacyEcommerce = isEcommerce && !endpointsEnabled;
   const isEducation = workspace?.kind === 'education';
   const [section, setSection] = React.useState<AdminSection>('services');
-  const activeSection: AdminSection = isEcommerce ? 'services' : section;
+  const activeSection: AdminSection = isLegacyEcommerce ? 'services' : section;
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [workspaceDraft, setWorkspaceDraft] = React.useState(workspace?.name ?? '');
   const [workspaceSaving, setWorkspaceSaving] = React.useState(false);
@@ -421,8 +426,13 @@ export default function AdminApp({
   }, [workspace?.id, workspace?.revision, workspace?.name]);
 
   const [services, setServices] = React.useState<Service[]>([]);
+  const [archivedServices, setArchivedServices] = React.useState<Service[]>([]);
   const [servicesLoading, setServicesLoading] = React.useState(true);
   const [servicesError, setServicesError] = React.useState<AdminApiError | null>(null);
+  const [archiveTarget, setArchiveTarget] = React.useState<Service | null>(null);
+  const [archiving, setArchiving] = React.useState(false);
+  const [archiveError, setArchiveError] = React.useState<AdminApiError | null>(null);
+  const [restoringArchivedKey, setRestoringArchivedKey] = React.useState<string | null>(null);
 
   const [discovery, setDiscovery] = React.useState<DiscoveredService[]>([]);
   const [discoveryLoading, setDiscoveryLoading] = React.useState(true);
@@ -467,10 +477,19 @@ export default function AdminApp({
   const [restoreCandidate, setRestoreCandidate] = React.useState<ServiceHistoryEntry | null>(null);
   const [restoring, setRestoring] = React.useState(false);
 
+  const sortServices = (list: Service[]) =>
+    [...list].sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        a.method.localeCompare(b.method) ||
+        a.route.localeCompare(b.route),
+    );
+
   const loadServices = React.useCallback(
     async (signal?: AbortSignal) => {
-      if (isEcommerce) {
+      if (isLegacyEcommerce) {
         setServices([]);
+        setArchivedServices([]);
         setServicesError(null);
         setServicesLoading(false);
         return;
@@ -478,9 +497,15 @@ export default function AdminApp({
       setServicesLoading(true);
       setServicesError(null);
       try {
-        const items = await fetchServices(request, signal, endpointsEnabled);
+        const [items, archived] = endpointsEnabled
+          ? await Promise.all([
+              fetchServices(request, signal, true, false),
+              fetchServices(request, signal, true, true),
+            ])
+          : [await fetchServices(request, signal, false), []];
         if (signal?.aborted) return;
         setServices(items);
+        setArchivedServices(archived);
       } catch (err) {
         if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
         setServicesError(normalizeError(err, isEn));
@@ -488,12 +513,12 @@ export default function AdminApp({
         if (!signal?.aborted) setServicesLoading(false);
       }
     },
-    [request, isEn, endpointsEnabled, isEcommerce],
+    [request, isEn, endpointsEnabled, isLegacyEcommerce],
   );
 
   const loadDiscovery = React.useCallback(
     async (signal?: AbortSignal) => {
-      if (isEcommerce) {
+      if (isLegacyEcommerce) {
         setDiscovery([]);
         setDiscoveryError(null);
         setDiscoveryLoading(false);
@@ -512,7 +537,7 @@ export default function AdminApp({
         if (!signal?.aborted) setDiscoveryLoading(false);
       }
     },
-    [request, isEn, isEcommerce],
+    [request, isEn, isLegacyEcommerce],
   );
 
   const handleWorkspaceReload = React.useCallback(async () => {
@@ -571,13 +596,13 @@ export default function AdminApp({
 
   const refreshAll = React.useCallback(() => {
     setActionError(null);
-    if (isEcommerce) {
+    if (isLegacyEcommerce) {
       if (onReloadWorkspace) void handleWorkspaceReload();
       return;
     }
     void loadServices();
     void loadDiscovery();
-  }, [isEcommerce, onReloadWorkspace, handleWorkspaceReload, loadServices, loadDiscovery]);
+  }, [isLegacyEcommerce, onReloadWorkspace, handleWorkspaceReload, loadServices, loadDiscovery]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -613,7 +638,8 @@ export default function AdminApp({
 
   const filteredServices = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return services.filter((s) => {
+    const source = enabledFilter === 'archived' && endpointsEnabled ? archivedServices : services;
+    return source.filter((s) => {
       if (enabledFilter === 'enabled' && !s.enabled) return false;
       if (enabledFilter === 'disabled' && s.enabled) return false;
       if (!q) return true;
@@ -623,7 +649,7 @@ export default function AdminApp({
         s.method.toLowerCase().includes(q)
       );
     });
-  }, [services, searchQuery, enabledFilter]);
+  }, [services, archivedServices, endpointsEnabled, searchQuery, enabledFilter]);
 
   const filteredDiscovery = React.useMemo(() => {
     const q = discoveryQuery.trim().toLowerCase();
@@ -670,6 +696,7 @@ export default function AdminApp({
   };
 
   const handleToggleEnabled = async (service: Service) => {
+    if (isCoreService(service)) return;
     setTogglingName(serviceKey(service));
     setActionError(null);
     try {
@@ -690,6 +717,74 @@ export default function AdminApp({
     }
   };
 
+  const openArchiveDialog = (service: Service) => {
+    if (!endpointsEnabled || isCoreService(service) || !service.endpoint_id) return;
+    setArchiveError(null);
+    setArchiveTarget(service);
+  };
+
+  const closeArchiveDialog = () => {
+    if (archiving) return;
+    setArchiveTarget(null);
+    setArchiveError(null);
+  };
+
+  const confirmArchive = async () => {
+    if (!archiveTarget || isCoreService(archiveTarget)) return;
+    setArchiving(true);
+    setArchiveError(null);
+    try {
+      const archived = await archiveEndpoint(request, archiveTarget);
+      setServices((prev) => prev.filter((s) => !sameEndpoint(s, archived)));
+      setArchivedServices((prev) => {
+        const exists = prev.some((s) => sameEndpoint(s, archived));
+        return sortServices(
+          exists
+            ? prev.map((s) => (sameEndpoint(s, archived) ? archived : s))
+            : [...prev, archived],
+        );
+      });
+      setArchiveTarget(null);
+      setStatusNotice(
+        isEn
+          ? `Archived ${archived.name} (${archived.method} ${archived.route}, r${archived.revision}).`
+          : `Đã lưu trữ ${archived.name} (${archived.method} ${archived.route}, r${archived.revision}).`,
+      );
+    } catch (err) {
+      setArchiveError(normalizeError(err, isEn));
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleRestoreArchived = async (service: Service) => {
+    if (!endpointsEnabled) return;
+    const key = serviceKey(service);
+    setRestoringArchivedKey(key);
+    setActionError(null);
+    try {
+      const restored = await restoreArchivedEndpoint(request, service);
+      setArchivedServices((prev) => prev.filter((s) => !sameEndpoint(s, restored)));
+      setServices((prev) => {
+        const exists = prev.some((s) => sameEndpoint(s, restored));
+        return sortServices(
+          exists
+            ? prev.map((s) => (sameEndpoint(s, restored) ? restored : s))
+            : [...prev, restored],
+        );
+      });
+      setStatusNotice(
+        isEn
+          ? `Restored ${restored.name} (${restored.method} ${restored.route}, r${restored.revision}).`
+          : `Đã khôi phục ${restored.name} (${restored.method} ${restored.route}, r${restored.revision}).`,
+      );
+    } catch (err) {
+      setActionError(normalizeError(err, isEn));
+    } finally {
+      setRestoringArchivedKey(null);
+    }
+  };
+
   const resetEditorVerify = () => {
     editorVerifyGuardRef.current?.cancelAll();
     setEditorVerify(null);
@@ -697,7 +792,7 @@ export default function AdminApp({
   };
 
   const openCreateEditor = (prefill?: Pick<DiscoveredService, 'name' | 'method' | 'route'>) => {
-    if (isEcommerce) return;
+    if (isLegacyEcommerce) return;
     const draft = prefill ? draftFromDiscovery(prefill) : { ...EMPTY_DRAFT };
     resetEditorVerify();
     editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
@@ -713,7 +808,7 @@ export default function AdminApp({
   };
 
   const openEditEditor = (service: Service) => {
-    if (isEcommerce) return;
+    if (isLegacyEcommerce) return;
     const draft = draftFromService(service);
     resetEditorVerify();
     editorEndpointRef.current = verifyEndpointKey(draft.name, draft.method, draft.route);
@@ -738,10 +833,15 @@ export default function AdminApp({
     setTouchedFields({});
   };
 
+  const editorIsCore = Boolean(
+    editor?.mode === 'edit' && editor.source && isCoreService(editor.source),
+  );
+
   const updateDraftField = <K extends keyof ServiceDraft>(key: K, value: ServiceDraft[K]) => {
     editorVerifyGuardRef.current?.cancel('reload');
     setEditor((prev) => {
       if (!prev) return prev;
+      const allowCore = prev.mode === 'edit' && Boolean(prev.source && isCoreService(prev.source));
       const nextDraft = { ...prev.draft, [key]: value };
       if (key === 'name' || key === 'method' || key === 'route') {
         const nextEndpoint = verifyEndpointKey(nextDraft.name, nextDraft.method, nextDraft.route);
@@ -757,6 +857,7 @@ export default function AdminApp({
             isEditing: prev.mode === 'edit',
             existingNames,
             isEn,
+            allowCore,
           }),
         );
       }
@@ -772,6 +873,7 @@ export default function AdminApp({
         isEditing: editor.mode === 'edit',
         existingNames,
         isEn,
+        allowCore: editorIsCore,
       }),
     );
   };
@@ -782,6 +884,7 @@ export default function AdminApp({
       isEditing: editor.mode === 'edit',
       existingNames,
       isEn,
+      allowCore: editorIsCore,
     });
     if (Object.keys(endpointErrors).length > 0) {
       setTouchedFields((prev) => ({ ...prev, name: true, method: true, route: true }));
@@ -815,9 +918,17 @@ export default function AdminApp({
     const guard = editor ? editorVerifyGuardRef.current! : historyGuardRef.current!;
     const token = guard.start('reload');
     try {
-      const items = await fetchServices(request, token.signal, endpointsEnabled);
+      const [items, archived] = endpointsEnabled
+        ? await Promise.all([
+            fetchServices(request, token.signal, true, false),
+            fetchServices(request, token.signal, true, true),
+          ])
+        : [await fetchServices(request, token.signal, false), []];
       if (!guard.isCurrent('reload', token.id)) return;
       setServices(items);
+      setArchivedServices(archived);
+      setArchiveTarget(null);
+      setArchiveError(null);
       if (editor?.mode === 'create') {
         closeEditor();
         setStatusNotice(isEn ? 'Configuration list refreshed.' : 'Đã tải lại danh sách cấu hình.');
@@ -866,6 +977,7 @@ export default function AdminApp({
       isEditing: editor.mode === 'edit',
       existingNames,
       isEn,
+      allowCore: editorIsCore,
     });
     setFieldErrors(errors);
     setTouchedFields({ name: true, method: true, route: true, p95_ms: true, error_rate_pct: true });
@@ -877,6 +989,12 @@ export default function AdminApp({
     try {
       const payload = buildServicePayload(editor.draft, editor.revision);
       if (editor.source?.endpoint_id) payload.endpoint_id = editor.source.endpoint_id;
+      if (editorIsCore && editor.source) {
+        payload.name = editor.source.name;
+        payload.method = editor.source.method;
+        payload.route = editor.source.route;
+        payload.enabled = true;
+      }
       const saved = await saveService(request, payload, undefined, endpointsEnabled);
       setServices((prev) => {
         const exists = prev.some((s) => sameEndpoint(s, saved));
@@ -977,6 +1095,10 @@ export default function AdminApp({
       const payload: Service = {
         ...restoreCandidate.config,
         name: historyTarget.name,
+        method: endpointsEnabled ? historyTarget.method : restoreCandidate.config.method,
+        route: endpointsEnabled ? historyTarget.route : restoreCandidate.config.route,
+        endpoint_id: historyTarget.endpoint_id ?? restoreCandidate.config.endpoint_id,
+        enabled: isCoreService(historyTarget) ? true : restoreCandidate.config.enabled,
         revision: historyTarget.revision,
       };
       const saved = await saveService(request, payload, undefined, endpointsEnabled);
@@ -1005,7 +1127,7 @@ export default function AdminApp({
     pageSubtitle: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
-  }[] = isEcommerce
+  }[] = isLegacyEcommerce
     ? [
         {
           id: 'services',
@@ -1367,7 +1489,7 @@ export default function AdminApp({
                 </h1>
                 <p className="mt-1 text-sm text-slate-500">{currentNav.pageSubtitle}</p>
               </div>
-              {activeSection === 'services' && !isEcommerce && (
+              {activeSection === 'services' && !isLegacyEcommerce && (
                 <Button onClick={() => openCreateEditor()} disabled={servicesError?.kind === 'forbidden'}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   {endpointsEnabled ? (isEn ? 'Add endpoint' : 'Thêm endpoint') : (isEn ? 'Add service' : 'Thêm dịch vụ')}
@@ -1437,7 +1559,7 @@ export default function AdminApp({
             )}
 
             {/* KPI Summary Cards (Config only — no incident/health) */}
-            {!isEcommerce && (
+            {!isLegacyEcommerce && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <KpiCard
                   label={endpointsEnabled ? (isEn ? 'Configured endpoints' : 'Endpoint đã cấu hình') : (isEn ? 'Configured services' : 'Dịch vụ đã cấu hình')}
@@ -1464,7 +1586,7 @@ export default function AdminApp({
               </div>
             )}
 
-            {isEcommerce && <EcommerceCoreServicesCard isEn={isEn} />}
+            {isLegacyEcommerce && <EcommerceCoreServicesCard isEn={isEn} />}
 
             {isEducation && activeSection === 'services' && (
               <EducationSuggestedCard
@@ -1478,7 +1600,7 @@ export default function AdminApp({
             )}
 
             {/* SERVICES SECTION */}
-            {!isEcommerce && activeSection === 'services' && (
+            {!isLegacyEcommerce && activeSection === 'services' && (
               <div className="space-y-4">
                 {servicesError && (
                   <ErrorBanner
@@ -1518,6 +1640,9 @@ export default function AdminApp({
                         { id: 'all', label: isEn ? 'All' : 'Tất cả', count: services.length },
                         { id: 'enabled', label: isEn ? 'Enabled' : 'Đang bật', count: enabledCount },
                         { id: 'disabled', label: isEn ? 'Disabled' : 'Tạm tắt', count: disabledCount },
+                        ...(endpointsEnabled
+                          ? [{ id: 'archived' as const, label: isEn ? 'Archived' : 'Đã lưu trữ', count: archivedServices.length }]
+                          : []),
                       ]}
                     />
                   </div>
@@ -1536,15 +1661,23 @@ export default function AdminApp({
                     ) : filteredServices.length === 0 ? (
                       <div className="py-10 text-center space-y-3" role="status">
                         <p className="text-sm text-slate-600">
-                          {services.length === 0
-                            ? isEn
-                              ? 'No services configured yet.'
-                              : 'Chưa có service nào được cấu hình.'
-                            : isEn
-                              ? 'No services match the current filter.'
-                              : 'Không tìm thấy service phù hợp bộ lọc.'}
+                          {enabledFilter === 'archived'
+                            ? archivedServices.length === 0
+                              ? isEn
+                                ? 'No archived endpoints.'
+                                : 'Chưa có endpoint nào được lưu trữ.'
+                              : isEn
+                                ? 'No archived endpoints match the search.'
+                                : 'Không có endpoint lưu trữ nào khớp từ khóa.'
+                            : services.length === 0
+                              ? isEn
+                                ? 'No services configured yet.'
+                                : 'Chưa có service nào được cấu hình.'
+                              : isEn
+                                ? 'No services match the current filter.'
+                                : 'Không tìm thấy service phù hợp bộ lọc.'}
                         </p>
-                        {services.length === 0 && (
+                        {enabledFilter !== 'archived' && services.length === 0 && (
                           <div className="flex flex-wrap justify-center gap-2">
                             <Button size="sm" onClick={() => openCreateEditor()}>
                               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -1581,10 +1714,14 @@ export default function AdminApp({
                               const key = verifyEndpointKey(svc.name, svc.method, svc.route);
                               const result = verifyMap[key];
                               const isVerifying = Boolean(verifyingKeys[key]);
-                              const isToggling = togglingName === serviceKey(svc);
+                              const rowKey = serviceKey(svc);
+                              const isToggling = togglingName === rowKey;
+                              const isCore = isCoreService(svc);
+                              const isArchivedView = enabledFilter === 'archived' && endpointsEnabled;
+                              const isRestoringArchived = restoringArchivedKey === rowKey;
                               return (
                                 <tr
-                                  key={serviceKey(svc)}
+                                  key={rowKey}
                                   className="hover:bg-slate-50/70 transition-colors"
                                 >
                                   <th scope="row" className="py-3 px-3 border-b border-slate-100 text-left align-top">
@@ -1595,6 +1732,12 @@ export default function AdminApp({
                                       <Badge tone="neutral" className="font-mono text-[11px] tabular-nums">
                                         r{svc.revision}
                                       </Badge>
+                                      {isCore && (
+                                        <Badge tone="orange" className="text-[11px]">
+                                          <Lock className="h-3 w-3" aria-hidden="true" />
+                                          {isEn ? 'Core' : 'Lõi'}
+                                        </Badge>
+                                      )}
                                     </div>
                                   </th>
                                   <td
@@ -1628,46 +1771,61 @@ export default function AdminApp({
                                     data-label={isEn ? 'Status' : 'Trạng thái'}
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
-                                    <button
-                                      type="button"
-                                      disabled={isToggling}
-                                      aria-pressed={svc.enabled}
-                                      onClick={() => void handleToggleEnabled(svc)}
-                                      className={cn(
-                                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50',
-                                        svc.enabled
-                                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                          : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200',
-                                      )}
-                                      title={
-                                        isEn
-                                          ? svc.enabled
-                                            ? 'Click to disable'
-                                            : 'Click to enable'
-                                          : svc.enabled
-                                            ? 'Nhấn để tạm tắt'
-                                            : 'Nhấn để bật lại'
-                                      }
-                                    >
-                                      <span
-                                        aria-hidden="true"
+                                    {isArchivedView ? (
+                                      <Badge tone="neutral" className="text-xs">
+                                        <Archive className="h-3 w-3" aria-hidden="true" />
+                                        {isEn ? 'Archived' : 'Đã lưu trữ'}
+                                      </Badge>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isToggling || isCore}
+                                        aria-pressed={svc.enabled}
+                                        onClick={() => void handleToggleEnabled(svc)}
                                         className={cn(
-                                          'h-1.5 w-1.5 rounded-full',
-                                          svc.enabled ? 'bg-emerald-500' : 'bg-slate-400',
+                                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors',
+                                          isCore
+                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 opacity-75 cursor-not-allowed'
+                                            : 'cursor-pointer disabled:opacity-50',
+                                          !isCore &&
+                                            (svc.enabled
+                                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                              : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'),
                                         )}
-                                      />
-                                      {isToggling
-                                        ? isEn
-                                          ? 'Saving…'
-                                          : 'Đang lưu…'
-                                        : svc.enabled
+                                        title={
+                                          isCore
+                                            ? isEn
+                                              ? 'Core service cannot be disabled'
+                                              : 'Dịch vụ lõi không thể tạm tắt'
+                                            : isEn
+                                              ? svc.enabled
+                                                ? 'Click to disable'
+                                                : 'Click to enable'
+                                              : svc.enabled
+                                                ? 'Nhấn để tạm tắt'
+                                                : 'Nhấn để bật lại'
+                                        }
+                                      >
+                                        <span
+                                          aria-hidden="true"
+                                          className={cn(
+                                            'h-1.5 w-1.5 rounded-full',
+                                            svc.enabled ? 'bg-emerald-500' : 'bg-slate-400',
+                                          )}
+                                        />
+                                        {isToggling
                                           ? isEn
-                                            ? 'Enabled'
-                                            : 'Đang bật'
-                                          : isEn
-                                            ? 'Disabled'
-                                            : 'Tạm tắt'}
-                                    </button>
+                                            ? 'Saving…'
+                                            : 'Đang lưu…'
+                                          : svc.enabled
+                                            ? isEn
+                                              ? 'Enabled'
+                                              : 'Đang bật'
+                                            : isEn
+                                              ? 'Disabled'
+                                              : 'Tạm tắt'}
+                                      </button>
+                                    )}
                                   </td>
                                   <td
                                     data-label={isEn ? 'Verify' : 'Kiểm kết nối'}
@@ -1686,43 +1844,74 @@ export default function AdminApp({
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
                                     <div className="flex flex-wrap sm:justify-end gap-1.5">
-                                      <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        disabled={isVerifying}
-                                        onClick={() =>
-                                          void runVerify({
-                                            name: svc.name,
-                                            method: svc.method,
-                                            route: svc.route,
-                                          })
-                                        }
-                                      >
-                                        <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                                        {isVerifying
-                                          ? isEn
-                                            ? 'Checking…'
-                                            : 'Đang kiểm…'
-                                          : isEn
-                                            ? 'Verify'
-                                            : 'Kiểm'}
-                                      </Button>
-                                      <Button
-                                        variant="secondary"
-                                        size="sm"
-                                        onClick={() => openEditEditor(svc)}
-                                      >
-                                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                                        {isEn ? 'Edit' : 'Sửa'}
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => openHistory(svc)}
-                                      >
-                                        <History className="h-3.5 w-3.5" aria-hidden="true" />
-                                        {isEn ? 'History' : 'Lịch sử'}
-                                      </Button>
+                                      {isArchivedView ? (
+                                        <Button
+                                          variant="secondary"
+                                          size="sm"
+                                          disabled={isRestoringArchived}
+                                          onClick={() => void handleRestoreArchived(svc)}
+                                        >
+                                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                          {isRestoringArchived
+                                            ? isEn
+                                              ? 'Restoring…'
+                                              : 'Đang khôi phục…'
+                                            : isEn
+                                              ? 'Restore'
+                                              : 'Khôi phục'}
+                                        </Button>
+                                      ) : (
+                                        <>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={isVerifying}
+                                            onClick={() =>
+                                              void runVerify({
+                                                name: svc.name,
+                                                method: svc.method,
+                                                route: svc.route,
+                                              })
+                                            }
+                                          >
+                                            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                                            {isVerifying
+                                              ? isEn
+                                                ? 'Checking…'
+                                                : 'Đang kiểm…'
+                                              : isEn
+                                                ? 'Verify'
+                                                : 'Kiểm'}
+                                          </Button>
+                                          <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={() => openEditEditor(svc)}
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                            {isEn ? 'Edit' : 'Sửa'}
+                                          </Button>
+                                          <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            onClick={() => openHistory(svc)}
+                                          >
+                                            <History className="h-3.5 w-3.5" aria-hidden="true" />
+                                            {isEn ? 'History' : 'Lịch sử'}
+                                          </Button>
+                                          {endpointsEnabled && !isCore && svc.endpoint_id && (
+                                            <Button
+                                              variant="ghost"
+                                              size="sm"
+                                              className="text-red-700 hover:bg-red-50 hover:text-red-800"
+                                              onClick={() => openArchiveDialog(svc)}
+                                            >
+                                              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                                              {isEn ? 'Archive' : 'Lưu trữ'}
+                                            </Button>
+                                          )}
+                                        </>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>
@@ -1738,7 +1927,7 @@ export default function AdminApp({
             )}
 
             {/* DISCOVERY SECTION */}
-            {!isEcommerce && activeSection === 'discovery' && (
+            {!isLegacyEcommerce && activeSection === 'discovery' && (
               <div className="space-y-4">
                 {discoveryError && (
                   <ErrorBanner
@@ -1926,7 +2115,7 @@ export default function AdminApp({
 
         {/* Service Create / Edit Dialog */}
         <NativeDialog
-          open={!isEcommerce && editor !== null}
+          open={!isLegacyEcommerce && editor !== null}
           onClose={closeEditor}
           title={
             editor?.mode === 'edit'
@@ -2013,7 +2202,7 @@ export default function AdminApp({
                     onBlur={() => markFieldTouched('method')}
                     aria-invalid={Boolean(fieldErrors.method)}
                     aria-describedby={fieldErrors.method ? 'svc-method-error' : undefined}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono font-semibold text-slate-900"
+                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono font-semibold text-slate-900 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
                   >
                     {HTTP_METHODS.map((m) => (
                       <option key={m} value={m}>
@@ -2046,7 +2235,7 @@ export default function AdminApp({
                     aria-describedby={fieldErrors.route ? 'svc-route-error' : undefined}
                     placeholder="/api/payments"
                     className={cn(
-                      'mt-1.5 h-10 w-full rounded-lg border px-3 text-sm font-mono text-slate-900',
+                      'mt-1.5 h-10 w-full rounded-lg border px-3 text-sm font-mono text-slate-900 read-only:border-slate-200 read-only:bg-slate-100 read-only:text-slate-600 read-only:cursor-not-allowed',
                       fieldErrors.route ? 'border-red-400' : 'border-slate-300',
                     )}
                   />
@@ -2121,16 +2310,31 @@ export default function AdminApp({
                 </div>
               </div>
 
-              <label className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 cursor-pointer">
+              <label
+                className={cn(
+                  'flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3',
+                  editorIsCore ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer',
+                )}
+              >
                 <input
                   type="checkbox"
-                  checked={editor.draft.enabled}
+                  disabled={editorIsCore}
+                  checked={editorIsCore ? true : editor.draft.enabled}
                   onChange={(e) => updateDraftField('enabled', e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+                  className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500 disabled:cursor-not-allowed"
                 />
                 <span className="text-sm font-medium text-slate-800">
-                  {endpointsEnabled ? (isEn ? 'Enable monitoring for this endpoint' : 'Bật giám sát cho endpoint này')
-                    : (isEn ? 'Enable monitoring for this service' : 'Bật giám sát cho service này')}
+                  {editorIsCore
+                    ? isEn
+                      ? 'Core endpoint stays enabled (threshold edits only)'
+                      : 'Endpoint lõi luôn bật (chỉ sửa ngưỡng SLO)'
+                    : endpointsEnabled
+                      ? isEn
+                        ? 'Enable monitoring for this endpoint'
+                        : 'Bật giám sát cho endpoint này'
+                      : isEn
+                        ? 'Enable monitoring for this service'
+                        : 'Bật giám sát cho service này'}
                 </span>
               </label>
 
@@ -2186,6 +2390,64 @@ export default function AdminApp({
                 </Button>
               </div>
             </form>
+          )}
+        </NativeDialog>
+
+        {/* Confirm Archive Endpoint Dialog */}
+        <NativeDialog
+          open={archiveTarget !== null}
+          onClose={closeArchiveDialog}
+          title={
+            isEn
+              ? `Archive endpoint: ${archiveTarget?.name ?? ''}`
+              : `Lưu trữ endpoint: ${archiveTarget?.name ?? ''}`
+          }
+          description={
+            archiveTarget
+              ? isEn
+                ? `${archiveTarget.method} ${archiveTarget.route} (r${archiveTarget.revision}) will be archived and removed from active monitoring. You can restore it later from the Archived tab.`
+                : `${archiveTarget.method} ${archiveTarget.route} (r${archiveTarget.revision}) sẽ được lưu trữ và gỡ khỏi danh sách giám sát. Có thể khôi phục sau tại tab Đã lưu trữ.`
+              : undefined
+          }
+        >
+          {archiveTarget && (
+            <div className="space-y-4">
+              {archiveError && (
+                <ErrorBanner
+                  error={archiveError}
+                  isEn={isEn}
+                  onReload={() => void handleReloadAfterConflict()}
+                  onExit={onExit}
+                />
+              )}
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs sm:text-sm text-red-900 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? 'Confirm archiving this non-core endpoint. Core services cannot be archived.'
+                    : 'Xác nhận lưu trữ endpoint không phải lõi này. Dịch vụ lõi không thể lưu trữ.'}
+                </span>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                <Button variant="secondary" onClick={closeArchiveDialog} disabled={archiving}>
+                  {isEn ? 'Cancel' : 'Hủy'}
+                </Button>
+                <Button
+                  className="bg-red-600 text-white hover:bg-red-700"
+                  onClick={() => void confirmArchive()}
+                  disabled={archiving}
+                >
+                  <Archive className="h-4 w-4" aria-hidden="true" />
+                  {archiving
+                    ? isEn
+                      ? 'Archiving…'
+                      : 'Đang lưu trữ…'
+                    : isEn
+                      ? 'Confirm archive'
+                      : 'Xác nhận lưu trữ'}
+                </Button>
+              </div>
+            </div>
           )}
         </NativeDialog>
 
