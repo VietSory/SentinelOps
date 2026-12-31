@@ -55,14 +55,47 @@ def _load_models(settings):
     return load_external_bundle(Path(settings.external_ml_bundle)), load_lane_b(settings.external_lane_b_root)
 
 
-def install_latency_routes(app, settings, registry, provider, authorize_operator):
-    models = None
+class SharedLatencyModels:
+    """Lazy, single-load holder for immutable latency ML bundles shared by parent and child spaces."""
+
+    def __init__(self, settings) -> None:
+        self._settings = settings
+        self._models = None
+        self._lock = asyncio.Lock()
+
+    async def get(self):
+        if self._models is not None:
+            return self._models
+        async with self._lock:
+            if self._models is not None:
+                return self._models
+            try:
+                self._models = await run_in_threadpool(_load_models, self._settings)
+            except (ImportError, OSError, ValueError, RuntimeError) as exc:
+                raise ApiError(503, "model_unavailable", "Verified model unavailable") from exc
+            return self._models
+
+
+def install_latency_routes(
+    app,
+    settings,
+    registry,
+    provider,
+    authorize_operator,
+    *,
+    model_store: SharedLatencyModels | None = None,
+    cache_namespace: str | None = None,
+):
+    store = model_store if model_store is not None else SharedLatencyModels(settings)
     lock = asyncio.Lock()
 
     cache = {}
 
+    def _cache_key(endpoint_id: str) -> tuple[str | None, str]:
+        return (cache_namespace, endpoint_id)
+
     def fresh(key):
-        result = cache.get(key)
+        result = cache.get(_cache_key(key))
         now = datetime.now(timezone.utc)
         if result and utc_time(result["end_utc"]) == _latest_completed_bucket(now, provider.watermark_seconds):
             if result["prediction"] and now >= utc_time(result["risk_expires_at"]):
@@ -88,21 +121,16 @@ def install_latency_routes(app, settings, registry, provider, authorize_operator
         return latest if latest and latest["revision"] == result["revision"] else None
 
     async def collect(endpoint_id):
-        nonlocal models
         async with asyncio.timeout(9):
             if result := await cached(endpoint_id):
                 return result
             async with lock:
                 if result := await cached(endpoint_id):
                     return result
-                if models is None:
-                    try:
-                        models = await run_in_threadpool(_load_models, settings)
-                    except (ImportError, OSError, ValueError, RuntimeError) as exc:
-                        raise ApiError(503, "model_unavailable", "Verified model unavailable") from exc
+                models = await store.get()
                 from sentinelops.admin.latency_model import describe
                 result = await read_signal(registry, provider, endpoint_id, *models)
-                cache[endpoint_id] = describe(result, *models)
+                cache[_cache_key(endpoint_id)] = describe(result, *models)
                 return result
 
     async def poll():
@@ -111,7 +139,8 @@ def install_latency_routes(app, settings, registry, provider, authorize_operator
         while True:
             try:
                 items = await enabled()
-                for key in cache.keys() - {item["endpoint_id"] for item in items}:
+                active_keys = {_cache_key(item["endpoint_id"]) for item in items}
+                for key in cache.keys() - active_keys:
                     cache.pop(key, None)
                 for item in items:
                     try:

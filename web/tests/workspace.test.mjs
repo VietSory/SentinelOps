@@ -230,6 +230,7 @@ test('logical child spaces combine across Ecommerce and Education without duplic
     client_id: 'shop',
     domain: 'auth.example.com',
     management_enabled: true,
+    latency_signals_enabled: true,
     workspace: CLOUD_ECOM,
     workspaces: [CLOUD_ECOM, CLOUD_EDU],
     spaces: [ecomChild, archivedChild, badOriginChild],
@@ -241,6 +242,7 @@ test('logical child spaces combine across Ecommerce and Education without duplic
     external_only: true,
     external_incidents_enabled: true,
     management_enabled: true,
+    latency_signals_enabled: true,
     workspace: CLOUD_EDU,
     workspaces: [CLOUD_ECOM, CLOUD_EDU],
     spaces: [eduChild],
@@ -283,16 +285,20 @@ test('logical child spaces combine across Ecommerce and Education without duplic
   assert.equal(childSession.config.external_only, true);
   assert.equal(childSession.config.external_incidents_enabled, true);
   assert.equal(childSession.config.endpoints_enabled, true);
-  assert.equal(childSession.config.latency_signals_enabled, false);
+  assert.equal(childSession.config.latency_signals_enabled, true);
   assert.equal(childSession.config.management_enabled, true);
 
   calls.length = 0;
   const ecomReq = ws.workspaceFetcher(childSession.prefix, childSession.spaceId);
   await ecomReq('/v1/admin/endpoints');
   await ecomReq('/v1/operations/external-incidents');
+  await ecomReq('/v1/operations/latency-signals');
+  await ecomReq('/v1/operations/latency-signals/ep-0123456789abcdef0123456789abcdef');
   assert.deepEqual(calls, [
     '/v1/admin/space/ecommerce--foo/endpoints',
     '/v1/operations/space/ecommerce--foo/external-incidents',
+    '/v1/operations/space/ecommerce--foo/latency-signals',
+    '/v1/operations/space/ecommerce--foo/latency-signals/ep-0123456789abcdef0123456789abcdef',
   ]);
   assert.throws(() => ecomReq('/v1/incidents'));
 
@@ -304,15 +310,18 @@ test('logical child spaces combine across Ecommerce and Education without duplic
   assert.equal(eduChildSession.prefix, '/v1/workspaces/education');
   assert.equal(eduChildSession.config.client_id, 'school');
   assert.equal(eduChildSession.config.external_only, true);
+  assert.equal(eduChildSession.config.latency_signals_enabled, true);
   assert.equal(eduChildSession.config.management_enabled, true);
 
   calls.length = 0;
   const eduReq = ws.workspaceFetcher(eduChildSession.prefix, eduChildSession.spaceId);
   await eduReq('/v1/admin/endpoints');
   await eduReq('/v1/operations/external-incidents');
+  await eduReq('/v1/operations/latency-signals');
   assert.deepEqual(calls, [
     '/v1/workspaces/education/v1/admin/space/education--xyz/endpoints',
     '/v1/workspaces/education/v1/operations/space/education--xyz/external-incidents',
+    '/v1/workspaces/education/v1/operations/space/education--xyz/latency-signals',
   ]);
 
   // Archived/missing/invalid stored selection fails closed with selector still intact.

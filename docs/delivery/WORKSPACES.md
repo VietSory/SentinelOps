@@ -51,3 +51,21 @@ Chỉ danh mục workspace và lịch sử đổi tên nằm chung ở `director
 Giữ nguyên đường dẫn dữ liệu qua các lần chạy. Khi dừng ghi, sao lưu danh mục và trọn bộ `education/admin.db`, `education/admin.slo.db`, `education/admin.db.pair.json` theo [quy trình Phase 2](ADMIN_PHASE2.md), bao gồm WAL nếu có. Khôi phục đúng đường dẫn ban đầu. Nếu mất tệp, không dùng thư mục mới để thay thế dữ liệu cũ. Sao lưu PostgreSQL và telemetry riêng.
 
 Để thêm workspace ngoài, người vận hành cấp nguồn telemetry độc lập, token riêng và mục JSON mới với `kind` là `external`, ID chữ thường như `labs`, ba cổng riêng và biến môi trường có tiền tố `SENTINELOPS_LABS_`. ID có dấu gạch ngang đổi thành dấu gạch dưới trong tên biến. Khởi động lại theo quy trình vận hành. Admin không cấp phát cơ sở dữ liệu hoặc cổng qua trình duyệt. ID, loại và cổng ứng dụng đã đăng ký là cố định. Hai cổng khác nhau vẫn có thể trỏ tới cùng một nguồn qua proxy, nên cần kiểm tra cấu hình nguồn khi cấp phát.
+
+### Chấm điểm độ trễ cho từng endpoint
+
+Bản triển khai tùy chọn dùng hai bộ mô hình đã ghim theo ADR-022 và ADR-023.
+Dùng thư mục riêng chứa `alibaba-v2022/{manifest.json,detector.joblib,risk.json,report.json}`
+và `fit/b/fit.json` làm build context. Không đưa dữ liệu mô hình vào Git.
+
+```sh
+docker build -f web/deployment/Dockerfile.latency --build-arg LIVE_IMAGE="$LIVE_IMAGE" -t "$LATENCY_IMAGE" "$MODEL_DIR"
+```
+
+Dùng ảnh này cho hai container giao diện. Bước build kiểm tra cả hai bộ mô hình bằng tài khoản chạy ứng dụng.
+Khi chạy WorkspaceServer, đặt `SENTINELOPS_<WORKSPACE>_EXTERNAL_ML_BUNDLE` trỏ tới
+`alibaba-v2022` và `SENTINELOPS_<WORKSPACE>_EXTERNAL_LANE_B_ROOT` trỏ tới thư mục chứa `fit/`.
+Workspace con dùng chung mô hình với cha và chấm điểm khi có yêu cầu.
+Sau khi thêm hoặc sửa endpoint, cần đủ cửa sổ dữ liệu liên tiếp kể từ lúc cấu hình có hiệu lực.
+Trạng thái thiếu dữ liệu không đồng nghĩa với dịch vụ bình thường. Các điểm dự báo này chỉ để quan sát,
+không kích hoạt khắc phục tự động.

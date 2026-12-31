@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException
 
 from sentinelops.admin.audit import audit_items
 from sentinelops.admin.investigation import install_investigation_route
+from sentinelops.admin.latency_routes import SharedLatencyModels, install_latency_routes
 from sentinelops.admin.migration import prepare_pair, slo_path
 from sentinelops.admin.preferences import AdminPreferences, PreferenceConflict
 from sentinelops.admin.registry import AdminServiceRegistry, RegistryIntegrityError
@@ -77,7 +78,8 @@ def source_status(metrics, traces):
 
 
 class Management:
-    def __init__(self, workspace, settings, registry, provider, *, parent=None):
+    def __init__(self, workspace, settings, registry, provider, *, parent=None,
+                 latency_models: SharedLatencyModels | None = None):
         self.workspace = workspace
         self.settings = settings
         self.registry = registry
@@ -86,6 +88,7 @@ class Management:
         self.preferences = AdminPreferences(registry.path)
         self.snapshot = self.preferences.get()
         self.parent = parent
+        self.latency_models = latency_models
         self.catalog = None
         self.children = {}
         self.lock = asyncio.Lock()
@@ -244,6 +247,13 @@ class Management:
         install_operations_routes(child, runtime=runtime, authorize_operator=operator)
         install_investigation_route(child, runtime, operator, self.settings.admin_jaeger_url,
                                     source_policy=management.sources)
+        if (self.parent is None and self.latency_models is not None
+                and self.settings.external_ml_bundle and self.settings.external_lane_b_root
+                and callable(getattr(provider, "latency_history", None))):
+            # On-demand only for child spaces: reuse the parent's shared model bundle
+            # and never spawn additional polling tasks.
+            install_latency_routes(child, self.settings, registry, provider, operator,
+                                   model_store=self.latency_models, cache_namespace=key)
         return child
 
     async def activate(self, key):

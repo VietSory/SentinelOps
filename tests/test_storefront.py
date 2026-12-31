@@ -177,7 +177,9 @@ class StorefrontTest(unittest.TestCase):
         for path, mime in (
             ("/", "text/html"),
             ("/static/styles.css", "text/css"),
+            ("/static/desk.webp", "image/webp"),
             ("/static/app.js", "application/javascript"),
+            *((f"/static/{sku}.webp", "image/webp") for sku in CATALOG),
         ):
             status, headers, raw = _request(self.port, "GET", path)
             self.assertEqual(status, 200)
@@ -187,7 +189,12 @@ class StorefrontTest(unittest.TestCase):
             self.assertIn("default-src 'self'", headers.get("Content-Security-Policy", ""))
             self.assertTrue(len(raw) > 50)
         _, _, html = _request(self.port, "GET", "/")
-        self.assertIn("Không thu tiền thật".encode("utf-8"), html)
+        self.assertIn('id="product-grid"', html.decode())
+        self.assertNotRegex(html.decode().lower(), r"demo|localhost|cục bộ|dịch vụ nội bộ")
+        self.assertIn('/static/desk.webp', html.decode())
+        _, _, js = _request(self.port, "GET", "/static/app.js")
+        for sku in CATALOG:
+            self.assertIn(f'/static/{sku}.webp', js.decode())
 
     def test_host_origin_json_and_method_guards(self) -> None:
         status, _, _ = _request(self.port, "GET", "/api/status", host="evil.example:8200")
@@ -363,6 +370,15 @@ class StorefrontTest(unittest.TestCase):
         )
         self.assertEqual(st_to, 504)
         self.assertEqual(json.loads(raw_to)["code"], "upstream_timeout")
+
+        sent = len(self.checkout_state["calls"])
+        retry, _, data = _request(
+            self.port, "POST", "/api/checkout", origin=self.origin,
+            body={"sku": "sku-001", "quantity": 1, "client_request_id": "req-timeout-001"},
+        )
+        self.assertEqual(retry, 504)
+        self.assertTrue(json.loads(data)["replayed"])
+        self.assertEqual(len(self.checkout_state["calls"]), sent)
 
         # Malformed upstream 200 without order IDs fails closed
         self.checkout_state["delay"] = 0.0

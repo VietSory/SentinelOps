@@ -300,7 +300,7 @@ function childSessionConfig(parentConfig: Record<string, any>): Record<string, a
     external_only: true,
     external_incidents_enabled: true,
     endpoints_enabled: true,
-    latency_signals_enabled: false,
+    latency_signals_enabled: parentConfig.latency_signals_enabled === true,
     management_enabled: parentConfig.management_enabled === true,
   };
 }

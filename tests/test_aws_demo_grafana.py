@@ -264,3 +264,40 @@ def test_cli_runs_directly_and_never_overwrites_output(tmp_path):
     failed = subprocess.run([*command, '--output', str(output)], capture_output=True, text=True)
     assert failed.returncode != 0
     assert output.read_bytes() == previous
+
+
+def test_without_oom_workload_keeps_default_byte_identical_and_replaces_oom_panels():
+    default_docs = grafana.render(**inputs())
+    default_dash = resource(default_docs, 'ConfigMap', 'grafana-dashboards')['data']
+    assert set(default_dash) == {p.name for p in (grafana.GRAFANA / 'dashboards').glob('*.json')}
+    for name, raw in default_dash.items():
+        assert raw == (grafana.GRAFANA / 'dashboards' / name).read_text(encoding='utf-8')
+
+    with pytest.raises(ValueError, match='without_oom_workload'):
+        grafana.render(**inputs(), without_oom_workload='true')
+
+    docs = grafana.render(**inputs(), without_oom_workload=True)
+    dash = resource(docs, 'ConfigMap', 'grafana-dashboards')['data']
+    for name in default_dash:
+        if name != 'sentinelops-oom.json':
+            assert dash[name] == default_dash[name]
+
+    oom = json.loads(dash['sentinelops-oom.json'])
+    assert oom['uid'] == 'sentinelops-oom'
+    assert oom['editable'] is False
+    assert len(oom['panels']) == 1
+    panel = oom['panels'][0]
+    assert panel['type'] == 'text'
+    assert 'targets' not in panel
+    content = panel['options']['content']
+    assert 'không hoạt động' in content
+    for uid in ('sentinelops-slo', 'sentinelops-incidents', 'sentinelops-risk', 'sentinelops-workers'):
+        assert f'/grafana/d/{uid}/' in content
+    assert resource(docs, 'ConfigMap', 'grafana-provisioning') == resource(default_docs, 'ConfigMap', 'grafana-provisioning')
+
+    command = [sys.executable, str(Path(grafana.__file__))]
+    for key, value in inputs().items():
+        command.extend(['--' + key.replace('_', '-'), value])
+    rendered = subprocess.run([*command, '--without-oom-workload'], capture_output=True, text=True, check=True)
+    cli_docs = list(yaml.safe_load_all(rendered.stdout))
+    assert resource(cli_docs, 'ConfigMap', 'grafana-dashboards')['data']['sentinelops-oom.json'] == dash['sentinelops-oom.json']

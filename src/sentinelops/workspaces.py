@@ -137,6 +137,8 @@ def _settings(profile, root, dist, env):
                         admin_database_path=str(folder / "admin.db"),
                         admin_prometheus_url=f"http://127.0.0.1:{prom_port}",
                         admin_jaeger_url=f"http://127.0.0.1:{jaeger_port}",
+                        external_ml_bundle=env.get(prefix + "EXTERNAL_ML_BUNDLE"),
+                        external_lane_b_root=env.get(prefix + "EXTERNAL_LANE_B_ROOT"),
                         control_database_url=env.get("CONTROL_DATABASE_URL"),
                         api_token=env.get("SENTINELOPS_API_TOKEN"),
                         action_database_url=env.get("SENTINELOPS_ACTION_READ_DATABASE_URL"),

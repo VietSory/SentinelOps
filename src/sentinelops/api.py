@@ -709,7 +709,13 @@ def create_app(settings: Settings | None = None,*,repository=None,model_registry
             install_investigation_route(app, dynamic_slo_runtime, authorize_operator, settings.admin_jaeger_url,
                                         source_policy=management.sources if management else None)
     if signals_enabled:
-        from sentinelops.admin.latency_routes import install_latency_routes
+        from sentinelops.admin.latency_routes import SharedLatencyModels, install_latency_routes
 
-        poll_signals = install_latency_routes(app, settings, resolved_admin_registry, resolved_admin_provider, authorize_operator)
+        shared_latency_models = SharedLatencyModels(settings)
+        if management is not None:
+            management.latency_models = shared_latency_models
+        poll_signals = install_latency_routes(
+            app, settings, resolved_admin_registry, resolved_admin_provider, authorize_operator,
+            model_store=shared_latency_models,
+        )
     return app

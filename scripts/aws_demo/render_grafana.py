@@ -59,7 +59,8 @@ def render(*, cloudfront_domain: str, cognito_issuer: str, authorize_url: str,
            admin_secret: str = 'grafana-admin', admin_password_key: str = 'admin-password',
            encryption_key_key: str = 'secret-key', service_type: str = 'ClusterIP',
            node_port: int | None = None, storage: str = 'pvc',
-           emergency_admin_login: bool = False) -> list[dict]:
+           emergency_admin_login: bool = False,
+           without_oom_workload: bool = False) -> list[dict]:
     domain = dns_name(cloudfront_domain, 'cloudfront_domain')
     issuer = public_url(cognito_issuer, 'cognito_issuer')
     # The issuer is the user-pool URL, NOT the hosted-login domain.
@@ -95,6 +96,8 @@ def render(*, cloudfront_domain: str, cognito_issuer: str, authorize_url: str,
         raise ValueError('storage must be pvc or empty-dir')
     if type(emergency_admin_login) is not bool:
         raise ValueError('emergency_admin_login must be boolean')
+    if type(without_oom_workload) is not bool:
+        raise ValueError('without_oom_workload must be boolean')
 
     root_url = f'https://{domain}/grafana/'
     local_login = str(emergency_admin_login).lower()
@@ -190,6 +193,30 @@ enabled = false
     provider = (GRAFANA / 'provisioning/dashboards/sentinelops.yaml').read_text(encoding='utf-8')
     dashboards = {path.name: path.read_text(encoding='utf-8')
                   for path in sorted((GRAFANA / 'dashboards').glob('*.json'))}
+    if without_oom_workload:
+        original = json.loads(dashboards['sentinelops-oom.json'])
+        content = (
+            '## Theo dõi OOM hiện không hoạt động\n\n'
+            'Cụm này chưa chạy tác vụ kiểm thử giới hạn bộ nhớ. '
+            'Dữ liệu sẽ có sau khi triển khai tác vụ và bật bảng theo dõi OOM.\n\n'
+            'Xem các dashboard đang hoạt động:\n\n'
+            '- [SLO / SLA](/grafana/d/sentinelops-slo/)\n'
+            '- [Sức khỏe nghiệp vụ và sự cố](/grafana/d/sentinelops-incidents/)\n'
+            '- [Cảnh báo sớm](/grafana/d/sentinelops-risk/)\n'
+            '- [Worker telemetry](/grafana/d/sentinelops-workers/)\n'
+        )
+        inactive_oom = {
+            **original,
+            'editable': False,
+            'panels': [{
+                'id': 1,
+                'type': 'text',
+                'title': 'Trạng thái workload OOM demo',
+                'gridPos': {'h': 8, 'w': 24, 'x': 0, 'y': 0},
+                'options': {'mode': 'markdown', 'content': content},
+            }],
+        }
+        dashboards['sentinelops-oom.json'] = json.dumps(inactive_oom, ensure_ascii=False, indent=2) + '\n'
     labels = {'app': NAME, 'app.kubernetes.io/name': NAME, 'app.kubernetes.io/part-of': 'sentinelops'}
 
     def metadata(name):
@@ -280,6 +307,8 @@ def main():
     parser.add_argument('--node-port', type=int, help='Explicit NodePort matching lane edge; 30000..32767')
     parser.add_argument('--storage', choices=('pvc', 'empty-dir'), default='pvc')
     parser.add_argument('--emergency-admin-login', action='store_true', help='Temporarily enable local password login')
+    parser.add_argument('--without-oom-workload', action='store_true',
+                        help='Replace OOM dashboard panels with an explicit Vietnamese inactive notice')
     parser.add_argument('--output', type=Path, help='New YAML file; defaults to stdout')
     args = vars(parser.parse_args())
     output = args.pop('output')
