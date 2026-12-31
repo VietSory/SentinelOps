@@ -23,9 +23,9 @@ Optional flags:
 
 ## Scope
 
-- Serves static Vietnamese UI (`/`, `/static/styles.css`, `/static/app.js`) with inline SVG artwork and zero external assets.
+- Serves static Vietnamese UI (`/`, `/static/styles.css`, `/static/app.js`) with bundled WebP images and zero external assets.
 - `GET /api/status`: read-only readiness probe of `inventory-service/ready` and `checkout-service/ready`.
-- `GET /api/catalog`: reads live stock for the controlled SKU catalog (`sku-001`, `sku-002`, `sku-003` from `infra/local/init.sql`). Missing SKUs (`404`) render as `Chưa có SKU` (`not_seeded`); unreachable inventory renders as `unavailable`.
+- `GET /api/catalog`: reads live stock for the controlled SKU catalog (`sku-001`, `sku-002`, `sku-003` from `infra/local/init.sql`). Missing SKUs (`404`) render as `Chưa mở bán` (`not_seeded`); unreachable inventory renders as `unavailable`.
 - `POST /api/checkout`: server-side price lookup only (rejects client-supplied `amount`/`currency`), calls `POST /v1/checkout`, returns real `checkout_id`, `payment_id`, `correlation_id`, and computed totals. Never fabricates orders on error or timeout.
 
 ## Dependencies

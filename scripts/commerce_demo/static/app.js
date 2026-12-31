@@ -11,6 +11,7 @@
     catalog: [],
     category: "all",
     query: "",
+    orderIds: new Map(),
     cart: new Map(), // sku -> quantity
     draftQty: new Map(), // sku -> stepper value
     receipts: [],
@@ -36,8 +37,6 @@
     summaryQty: document.getElementById("summary-qty"),
     summaryVnd: document.getElementById("summary-vnd"),
     openConfirmBtn: document.getElementById("open-confirm-btn"),
-    heroStockCount: document.getElementById("hero-stock-count"),
-    heroStatusLabel: document.getElementById("hero-status-label"),
     catalogCount: document.getElementById("catalog-count"),
     filterButtons: Array.from(document.querySelectorAll(".pill-btn")),
     searchInput: document.getElementById("search-input"),
@@ -166,17 +165,6 @@
     return frame;
   }
 
-  function hydrateHeroMedia() {
-    const frames = document.querySelectorAll("[data-media-sku]");
-    for (const host of frames) {
-      const sku = host.getAttribute("data-media-sku") || "";
-      const art = host.getAttribute("data-media-art") || "dock";
-      const alt = host.getAttribute("data-media-alt") || sku;
-      const populated = createMediaFrame(sku, art, alt);
-      host.replaceWith(populated);
-    }
-  }
-
   function showToast(message) {
     els.toast.textContent = message;
     els.toast.classList.remove("hidden");
@@ -196,7 +184,7 @@
     if (withRetry) {
       const retryBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Thử lại" });
       retryBtn.addEventListener("click", () => {
-        void Promise.all([loadStatus(), loadCatalog()]);
+        void loadCatalog();
       });
       els.globalAlert.appendChild(retryBtn);
     }
@@ -250,17 +238,6 @@
     return { qty, vnd };
   }
 
-  async function loadStatus() {
-    try {
-      const resp = await fetch("/api/status", { headers: { Accept: "application/json" } });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      els.heroStatusLabel.textContent = data.status === "ready" ? "Trực tuyến" : "Đang gián đoạn";
-    } catch (_err) {
-      els.heroStatusLabel.textContent = "Chưa kết nối";
-    }
-  }
-
   async function loadCatalog() {
     setGlobalAlert("", false);
     try {
@@ -277,15 +254,12 @@
           state.cart.set(item.sku, item.stock);
         }
       }
-      const readyCount = state.catalog.filter((x) => x.available).length;
-      els.heroStockCount.textContent = `${readyCount}/${state.catalog.length}`;
       if (data.inventory_degraded) {
         setGlobalAlert("Tạm thời chưa đồng bộ được số lượng tồn kho mới nhất. Vui lòng thử lại sau ít phút.", true);
       }
       renderCatalog();
       renderCart();
     } catch (_err) {
-      els.heroStockCount.textContent = "—";
       els.catalogCount.textContent = "Chưa tải được";
       setGlobalAlert("Không thể tải danh sách sản phẩm lúc này. Vui lòng thử lại.", true);
       els.productGrid.textContent = "";
@@ -341,7 +315,7 @@
       const addBtn = el("button", {
         type: "button",
         class: "btn btn-primary btn-add",
-        text: item.available ? "Thêm vào giỏ" : "Tạm hết hàng",
+        text: item.available ? "Thêm vào giỏ" : item.stock_status === "not_seeded" ? "Chưa mở bán" : "Tạm hết hàng",
       });
       addBtn.disabled = !item.available;
       addBtn.addEventListener("click", () => {
@@ -555,6 +529,14 @@
     if (totals.qty === 0 || state.submitting) return;
     els.confirmError.classList.add("hidden");
     els.confirmError.textContent = "";
+    renderConfirmation();
+    closeCartDrawer();
+    els.backdrop.classList.remove("hidden");
+    els.confirmModal.classList.remove("hidden");
+    els.confirmSubmit.focus();
+  }
+
+  function renderConfirmation() {
     els.confirmItems.textContent = "";
     for (const [sku, count] of state.cart.entries()) {
       const item = findItem(sku);
@@ -566,11 +548,7 @@
         ])
       );
     }
-    els.confirmVnd.textContent = vndFmt.format(totals.vnd);
-    closeCartDrawer();
-    els.backdrop.classList.remove("hidden");
-    els.confirmModal.classList.remove("hidden");
-    els.confirmSubmit.focus();
+    els.confirmVnd.textContent = vndFmt.format(cartTotals().vnd);
   }
 
   function closeConfirmModal() {
@@ -597,6 +575,8 @@
     for (const [sku, quantity] of lines) {
       const item = findItem(sku);
       const name = item ? item.name : sku;
+      const key = JSON.stringify([sku, quantity]);
+      if (!state.orderIds.has(key)) state.orderIds.set(key, makeRequestId());
       try {
         const resp = await fetch("/api/checkout", {
           method: "POST",
@@ -604,13 +584,14 @@
           body: JSON.stringify({
             sku,
             quantity,
-            client_request_id: makeRequestId(),
+            client_request_id: state.orderIds.get(key),
           }),
         });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.checkout_id && data.payment_id) {
           state.receipts.unshift({ ok: true, ...data });
           state.cart.delete(sku);
+          state.orderIds.delete(key);
           successCount += 1;
         } else {
           anyFailure = true;
@@ -622,7 +603,7 @@
         }
       } catch (_err) {
         anyFailure = true;
-        const msg = "Mất kết nối hoặc quá thời gian chờ. Đơn hàng chưa được tạo.";
+        const msg = "Mất kết nối. Chưa xác nhận được trạng thái đơn hàng.";
         state.receipts.unshift({ ok: false, sku, name, quantity, message: msg });
         els.confirmError.textContent = msg;
         els.confirmError.classList.remove("hidden");
@@ -630,6 +611,7 @@
       }
     }
 
+    await loadCatalog();
     state.submitting = false;
     els.confirmSubmit.disabled = false;
     els.confirmCancel.disabled = false;
@@ -638,10 +620,11 @@
 
     renderCart();
     renderReceipts();
-    await loadCatalog();
-    await loadStatus();
 
-    if (!anyFailure) {
+    if (anyFailure) {
+      if (state.cart.size) renderConfirmation();
+      else closeConfirmModal();
+    } else {
       closeConfirmModal();
       showToast(`Đã xác nhận thành công ${successCount} đơn hàng.`);
       els.ordersSection.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -691,7 +674,7 @@
   // Core UI events
   els.refreshBtn.addEventListener("click", async () => {
     els.refreshBtn.disabled = true;
-    await Promise.all([loadStatus(), loadCatalog()]);
+    await loadCatalog();
     els.refreshBtn.disabled = false;
     showToast("Đã cập nhật tồn kho mới nhất.");
   });
@@ -718,7 +701,5 @@
   });
 
   // Init
-  hydrateHeroMedia();
-  loadStatus();
   loadCatalog();
 })();

@@ -346,69 +346,23 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  margin-bottom: 2rem;
 }
 
-.hero-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: 1.25rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--border);
+.hero-photo {
+  width: 100%;
+  height: auto;
+  border-radius: 1.25rem;
+  display: block;
 }
 
-.metric {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
+.hero-title span { color: var(--cobalt); }
+
+@media (max-width: 480px) {
+  .hero-actions .btn { padding-inline: .875rem; font-size: .9rem; }
+  .hero-grid { gap: 1.5rem; }
+  .hero { padding: 1.75rem 0; }
 }
 
-.metric-value {
-  font-size: 1rem;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.metric-label {
-  font-size: 0.8rem;
-  color: var(--ink-muted);
-}
-
-.metric-divider {
-  width: 1px;
-  height: 30px;
-  background: var(--border);
-}
-
-/* Hero editorial showcase */
-.hero-showcase {
-  display: grid;
-  gap: 0.9rem;
-}
-
-.showcase-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.9rem;
-}
-
-.showcase-card {
-  margin: 0;
-  position: relative;
-  background: var(--bg-media);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
-}
-
-.showcase-primary .media-frame {
-  aspect-ratio: 16 / 10;
-}
-
-.showcase-secondary .media-frame {
-  aspect-ratio: 1 / 1;
-}
 
 .media-frame {
   width: 100%;
@@ -433,36 +387,6 @@ main {
   padding: 1rem;
 }
 
-.showcase-card:hover .media-frame img {
-  transform: scale(1.03);
-}
-
-.showcase-caption {
-  position: absolute;
-  left: 0.75rem;
-  right: 0.75rem;
-  bottom: 0.75rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.45rem 0.75rem;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(226, 232, 240, 0.9);
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.caption-tag {
-  color: var(--cobalt);
-  font-size: 0.74rem;
-  font-weight: 700;
-}
-
-/* Catalog Section */
 .catalog-section {
   padding: 3.5rem 0 4rem;
 }
@@ -1298,10 +1222,10 @@ main {
 
 @media (min-width: 1024px) {
   .hero {
-    padding: 3.75rem 0 4.5rem;
+    padding: 2.5rem 0 3rem;
   }
   .hero-grid {
-    grid-template-columns: 1.05fr 1fr;
+    grid-template-columns: .88fr 1.12fr;
     gap: 3.5rem;
   }
   .product-grid {

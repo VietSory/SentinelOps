@@ -27,7 +27,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/static/desk.webp": ("desk.webp", "image/webp"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    **{f"/static/{sku}.webp": (f"{sku}.webp", "image/webp") for sku in ("sku-001", "sku-002", "sku-003")},
 }
 
 MAX_REQUEST_BYTES = 8192
@@ -43,10 +45,10 @@ CLIENT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 CATALOG: dict[str, dict[str, Any]] = {
     "sku-001": {
         "sku": "sku-001",
-        "name": "Bàn phím cơ Mechanical",
+        "name": "Bàn phím cơ Frost 60",
         "english_name": "Mechanical Keyboard",
         "category": "Bàn phím",
-        "badge": "Bán chạy",
+        "badge": "Cơ học",
         "description": "Phím bấm cơ học đầm tay, khung nhôm gọn gàng cho bàn làm việc hiện đại.",
         "price_vnd": 1_290_000,
         "price_usd": 52.00,
@@ -54,7 +56,7 @@ CATALOG: dict[str, dict[str, Any]] = {
     },
     "sku-002": {
         "sku": "sku-002",
-        "name": "Chuột không dây Wireless",
+        "name": "Chuột không dây Air",
         "english_name": "Wireless Mouse",
         "category": "Chuột",
         "badge": "Gọn nhẹ",
@@ -65,7 +67,7 @@ CATALOG: dict[str, dict[str, Any]] = {
     },
     "sku-003": {
         "sku": "sku-003",
-        "name": "Bộ chuyển đổi USB-C Dock",
+        "name": "Hub USB-C Graphite",
         "english_name": "USB-C Dock",
         "category": "Phụ kiện",
         "badge": "Đa cổng",
@@ -149,32 +151,32 @@ def _http_json(
         raise UpstreamError(
             HTTPStatus.GATEWAY_TIMEOUT,
             "upstream_timeout",
-            "Dịch vụ nội bộ phản hồi quá thời gian chờ.",
+            "Phản hồi chậm hơn dự kiến. Vui lòng kiểm tra lại đơn hàng.",
         ) from exc
     except URLError as exc:
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
             raise UpstreamError(
                 HTTPStatus.GATEWAY_TIMEOUT,
                 "upstream_timeout",
-                "Dịch vụ nội bộ phản hồi quá thời gian chờ.",
+                "Phản hồi chậm hơn dự kiến. Vui lòng kiểm tra lại đơn hàng.",
             ) from exc
         raise UpstreamError(
             HTTPStatus.BAD_GATEWAY,
             "upstream_unavailable",
-            "Không kết nối được tới dịch vụ nội bộ.",
+            "Mất kết nối. Vui lòng thử lại sau.",
         ) from exc
     except OSError as exc:
         raise UpstreamError(
             HTTPStatus.BAD_GATEWAY,
             "upstream_unavailable",
-            "Không kết nối được tới dịch vụ nội bộ.",
+            "Mất kết nối. Vui lòng thử lại sau.",
         ) from exc
 
     if len(raw) > MAX_RESPONSE_BYTES:
         raise UpstreamError(
             HTTPStatus.BAD_GATEWAY,
             "upstream_response_too_large",
-            "Phản hồi dịch vụ nội bộ vượt giới hạn cho phép.",
+            "Chưa thể tải thông tin. Vui lòng thử lại sau.",
         )
     if not raw:
         return status, {}
@@ -184,13 +186,13 @@ def _http_json(
         raise UpstreamError(
             HTTPStatus.BAD_GATEWAY,
             "invalid_upstream_json",
-            "Phản hồi dịch vụ nội bộ không đúng định dạng JSON.",
+            "Chưa thể xác nhận thông tin. Vui lòng thử lại sau.",
         ) from exc
     if not isinstance(parsed, dict):
         raise UpstreamError(
             HTTPStatus.BAD_GATEWAY,
             "invalid_upstream_json",
-            "Phản hồi dịch vụ nội bộ không đúng cấu trúc đối tượng.",
+            "Chưa thể xác nhận thông tin. Vui lòng thử lại sau.",
         )
     return status, parsed
 
@@ -228,7 +230,7 @@ class IdempotencyGuard:
         now = time.monotonic()
         with self._lock:
             self._inflight.discard(key)
-            if 200 <= status < 300:
+            if 200 <= status < 300 or status >= 500:
                 self._completed[key] = (now, status, body)
                 self._completed.move_to_end(key)
                 self._prune(now)
@@ -315,7 +317,7 @@ class StorefrontBackend:
                             "stock": 0,
                             "available": False,
                             "stock_status": "not_seeded",
-                            "stock_note": "SKU chưa có trong inventory-service.",
+                            "stock_note": "Sản phẩm chưa mở bán.",
                         }
                     )
                 else:
@@ -326,7 +328,7 @@ class StorefrontBackend:
                             "stock": None,
                             "available": False,
                             "stock_status": "unavailable",
-                            "stock_note": f"inventory-service trả HTTP {code}.",
+                            "stock_note": "Chưa cập nhật được tồn kho.",
                         }
                     )
             except UpstreamError as exc:
@@ -362,7 +364,7 @@ class StorefrontBackend:
         if not isinstance(sku, str) or sku not in self.catalog:
             return HTTPStatus.NOT_FOUND, {
                 "code": "sku_not_found",
-                "message": "Sản phẩm không nằm trong danh mục demo được kiểm soát.",
+                "message": "Sản phẩm không có trong danh mục.",
             }
 
         quantity = body.get("quantity")
@@ -387,6 +389,10 @@ class StorefrontBackend:
                 }
             if state == "replay" and cached is not None:
                 status, cached_body = cached
+                if status == 200 and (cached_body["sku"], cached_body["quantity"]) != (sku, quantity):
+                    return HTTPStatus.CONFLICT, {
+                        "code": "request_mismatch", "message": "Mã yêu cầu đã dùng cho đơn hàng khác.",
+                    }
                 return status, {**cached_body, "replayed": True}
 
         meta = self.catalog[sku]
@@ -408,9 +414,10 @@ class StorefrontBackend:
                 timeout=self.timeout,
             )
         except UpstreamError as exc:
+            body = {"code": exc.code, "message": exc.message}
             if req_id is not None:
-                self.guard.release(req_id)
-            return exc.status, {"code": exc.code, "message": exc.message}
+                self.guard.complete(req_id, exc.status, body)
+            return exc.status, body
 
         if code == 200:
             checkout_id = upstream.get("checkout_id")
@@ -423,12 +430,10 @@ class StorefrontBackend:
                 or not payment_id
                 or status_val != "completed"
             ):
+                body = {"code": "invalid_upstream_order", "message": "Chưa xác nhận được mã đơn hàng."}
                 if req_id is not None:
-                    self.guard.release(req_id)
-                return HTTPStatus.BAD_GATEWAY, {
-                    "code": "invalid_upstream_order",
-                    "message": "checkout-service không trả đủ mã đơn hàng hợp lệ.",
-                }
+                    self.guard.complete(req_id, HTTPStatus.BAD_GATEWAY, body)
+                return HTTPStatus.BAD_GATEWAY, body
             receipt = {
                 "checkout_id": checkout_id,
                 "payment_id": payment_id,
@@ -449,28 +454,35 @@ class StorefrontBackend:
                 self.guard.complete(req_id, HTTPStatus.OK, receipt)
             return HTTPStatus.OK, receipt
 
+        # A gateway failure can happen after payment. Keep the uncertain result
+        # for the same request ID so a retry cannot submit a second charge.
         if req_id is not None:
-            self.guard.release(req_id)
+            if code >= 500:
+                self.guard.complete(req_id, code, {
+                    "code": "order_unconfirmed", "message": "Chưa xác nhận được đơn hàng.",
+                })
+            else:
+                self.guard.release(req_id)
 
         detail = upstream.get("detail")
         if code == 404:
             return HTTPStatus.NOT_FOUND, {
                 "code": "sku_not_found",
-                "message": "SKU chưa tồn tại trên inventory-service.",
+                "message": "Không tìm thấy sản phẩm.",
             }
         if code == 409:
             msg = "Không đủ tồn kho cho số lượng bạn chọn."
             if isinstance(detail, str) and "insufficient inventory" not in detail.lower():
-                msg = "Dịch vụ từ chối đơn hàng demo."
+                msg = "Chưa thể xác nhận đơn hàng."
             return HTTPStatus.CONFLICT, {"code": "checkout_conflict", "message": msg}
         if code == 504:
             return HTTPStatus.GATEWAY_TIMEOUT, {
                 "code": "upstream_timeout",
-                "message": "checkout-service quá thời gian chờ phản hồi.",
+                "message": "Chưa nhận được xác nhận đơn hàng.",
             }
         return HTTPStatus.BAD_GATEWAY, {
             "code": "upstream_error",
-            "message": f"checkout-service tạm thời lỗi (HTTP {code}).",
+            "message": "Chưa thể xử lý đơn hàng. Vui lòng kiểm tra lại sau.",
         }
 
 
