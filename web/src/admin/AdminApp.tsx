@@ -1481,8 +1481,8 @@ export default function AdminApp({
                 <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0 truncate">
                   <span className="font-semibold text-slate-800 hidden sm:inline">SentinelOps</span>
                   <span className="hidden sm:inline">/</span>
-                  <span className="font-semibold text-slate-700">{isEn ? 'Admin' : 'Quản trị'}</span>
-                  <span>/</span>
+                  <span className="hidden sm:inline font-semibold text-slate-700">{isEn ? 'Admin' : 'Quản trị'}</span>
+                  <span className="hidden sm:inline">/</span>
                   <span className="font-semibold text-orange-700 truncate">{currentNav.label}</span>
                 </div>
               </div>
@@ -1813,6 +1813,7 @@ export default function AdminApp({
                       label={isEn ? 'Filter services by status' : 'Lọc dịch vụ theo trạng thái'}
                       value={enabledFilter}
                       onChange={setEnabledFilter}
+                      className="!grid grid-cols-2 sm:!flex sm:!flex-wrap !overflow-visible gap-y-1 [&>.ops-tab]:!justify-between sm:[&>.ops-tab]:!justify-start"
                       tabs={[
                         { id: 'all', label: isEn ? 'All' : 'Tất cả', count: services.length },
                         { id: 'enabled', label: isEn ? 'Enabled' : 'Đang bật', count: enabledCount },
@@ -1925,9 +1926,9 @@ export default function AdminApp({
                                   </td>
                                   <td
                                     data-label={isEn ? 'SLO Targets' : 'Ngưỡng SLO'}
-                                    className="py-3 px-3 border-b border-slate-100 align-top"
+                                    className="py-3 px-3 border-b border-slate-100 align-top whitespace-nowrap"
                                   >
-                                    <div className="text-xs text-slate-700 tabular-nums space-y-0.5">
+                                    <div className="text-xs text-slate-700 tabular-nums space-y-0.5 whitespace-nowrap">
                                       <div>
                                         <span className="text-slate-500">p95 ≤ </span>
                                         <strong className="font-semibold text-slate-900">
@@ -1949,7 +1950,7 @@ export default function AdminApp({
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
                                     {isArchivedView ? (
-                                      <Badge tone="neutral" className="text-xs">
+                                      <Badge tone="neutral" className="text-xs whitespace-nowrap shrink-0">
                                         <Archive className="h-3 w-3" aria-hidden="true" />
                                         {isEn ? 'Archived' : 'Đã lưu trữ'}
                                       </Badge>
@@ -1960,7 +1961,7 @@ export default function AdminApp({
                                         aria-pressed={svc.enabled}
                                         onClick={() => void handleToggleEnabled(svc)}
                                         className={cn(
-                                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors',
+                                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors',
                                           isCore
                                             ? 'border-emerald-200 bg-emerald-50 text-emerald-800 opacity-75 cursor-not-allowed'
                                             : 'cursor-pointer disabled:opacity-50',
@@ -2006,12 +2007,12 @@ export default function AdminApp({
                                   </td>
                                   <td
                                     data-label={isEn ? 'Verify' : 'Kiểm kết nối'}
-                                    className="py-3 px-3 border-b border-slate-100 align-top"
+                                    className="py-3 px-3 border-b border-slate-100 align-top whitespace-nowrap"
                                   >
                                     {result ? (
                                       <VerifyBadge result={result} isEn={isEn} />
                                     ) : (
-                                      <span className="text-xs text-slate-400">
+                                      <span className="text-xs text-slate-400 whitespace-nowrap">
                                         {isEn ? 'Not checked' : 'Chưa kiểm'}
                                       </span>
                                     )}
@@ -2020,7 +2021,7 @@ export default function AdminApp({
                                     data-label={isEn ? 'Actions' : 'Thao tác'}
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
-                                    <div className="flex flex-wrap sm:justify-end gap-1.5">
+                                    <div className="flex flex-wrap lg:flex-nowrap lg:justify-end gap-1.5">
                                       {isArchivedView ? (
                                         <Button
                                           variant="secondary"
@@ -2220,12 +2221,12 @@ export default function AdminApp({
                                   </td>
                                   <td
                                     data-label={isEn ? 'Verify' : 'Kiểm kết nối'}
-                                    className="py-3 px-3 border-b border-slate-100 align-top"
+                                    className="py-3 px-3 border-b border-slate-100 align-top whitespace-nowrap"
                                   >
                                     {result ? (
                                       <VerifyBadge result={result} isEn={isEn} />
                                     ) : (
-                                      <span className="text-xs text-slate-400">
+                                      <span className="text-xs text-slate-400 whitespace-nowrap">
                                         {isEn ? 'Not checked' : 'Chưa kiểm'}
                                       </span>
                                     )}
@@ -2234,7 +2235,7 @@ export default function AdminApp({
                                     data-label={isEn ? 'Actions' : 'Thao tác'}
                                     className="py-3 px-3 border-b border-slate-100 align-top"
                                   >
-                                    <div className="flex flex-wrap sm:justify-end gap-1.5">
+                                    <div className="flex flex-wrap lg:flex-nowrap lg:justify-end gap-1.5">
                                       <Button
                                         variant="secondary"
                                         size="sm"
