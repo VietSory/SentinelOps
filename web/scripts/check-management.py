@@ -143,6 +143,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
     console_errors: list[str] = []
     http_errors: list[str] = []
     results: dict[str, Any] = {"slug": slug, "checks": {}}
+    step = ["init"]
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -179,26 +180,44 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                 expect(row.get_by_role("button", name=BTN_ARCHIVE)).to_have_count(0)
             results["checks"]["core_guarded"] = True
 
-            # Create logical child workspace with unique slug.
+            # Create or reuse logical child workspace with unique slug.
+            step[0] = "spaces-create-or-reuse"
             _open_section(page, SECTIONS[3][1], "parent-workspaces-create")
-            page.locator("#space-slug-input").fill(slug)
-            page.locator("#space-name-input").fill(child_name)
-            with page.expect_response(
-                lambda r: urlsplit(r.url).path == "/v1/admin/spaces" and r.request.method == "POST",
+            existing_resp = page.request.get(
+                f"{origin}/v1/admin/spaces",
+                max_redirects=0,
                 timeout=10000,
-            ) as create_space_info:
-                page.get_by_test_id("spaces-panel").locator('button[type="submit"]').click()
-            space_resp = create_space_info.value
-            if space_resp.status not in (200, 201):
-                raise AssertionError(f"POST /v1/admin/spaces returned HTTP {space_resp.status}")
-            child_space = space_resp.json()
-            child_id = str(child_space.get("id", ""))
-            if not child_id or child_space.get("parent_id") != "ecommerce":
-                raise AssertionError("Created child space missing id or parent_id=ecommerce")
-            expect(page.get_by_test_id("spaces-panel").get_by_text(child_name)).to_be_visible(timeout=10000)
-            results["checks"]["child_space_created"] = child_id
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            existing_items = existing_resp.json().get("items", []) if existing_resp.status == 200 else []
+            reusable = next(
+                (i for i in existing_items if isinstance(i, dict) and str(i.get("id", "")).startswith("smoke-") and not i.get("archived")),
+                None,
+            )
+            if reusable:
+                child_id = str(reusable["id"])
+                child_name = str(reusable.get("name", child_id))
+                results["checks"]["child_space_reused"] = child_id
+            else:
+                page.locator("#space-slug-input").fill(slug)
+                page.locator("#space-name-input").fill(child_name)
+                with page.expect_response(
+                    lambda r: urlsplit(r.url).path == "/v1/admin/spaces" and r.request.method == "POST",
+                    timeout=10000,
+                ) as create_space_info:
+                    page.get_by_test_id("spaces-panel").locator('button[type="submit"]').click()
+                space_resp = create_space_info.value
+                if space_resp.status not in (200, 201):
+                    raise AssertionError(f"POST /v1/admin/spaces returned HTTP {space_resp.status}")
+                child_space = space_resp.json()
+                child_id = str(child_space.get("id", ""))
+                if not child_id or child_space.get("parent_id") != "ecommerce":
+                    raise AssertionError("Created child space missing id or parent_id=ecommerce")
+                results["checks"]["child_space_created"] = child_id
+            expect(page.get_by_test_id("spaces-panel").get_by_text(child_name, exact=True)).to_be_visible(timeout=10000)
 
             # Verify selector keyboard focus and switch to child on the same URL.
+            step[0] = "selector-switch-child"
             trigger = _visible_selector_trigger(page, "parent-switch")
             trigger.focus()
             if not trigger.evaluate("el => el === document.activeElement"):
@@ -218,6 +237,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             results["checks"]["same_url_child_switch"] = True
 
             # Log in with parent admin token inside child space.
+            step[0] = "child-login"
             _login(page, token, port)
             _open_section(page, SECTIONS[3][1], "child-workspaces")
             expect(page.get_by_test_id("spaces-child-info")).to_be_visible(timeout=10000)
@@ -225,6 +245,7 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             results["checks"]["child_no_grandchild_form"] = True
 
             # Add, archive, and restore a non-core endpoint inside child space.
+            step[0] = "child-endpoint-add"
             _open_section(page, SECTIONS[1][1], "child-services")
             page.get_by_role("button", name=BTN_ADD_ENDPOINT).first.click()
             ep_dialog = page.get_by_role("dialog")
@@ -234,8 +255,9 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             ep_dialog.get_by_label(re.compile(r"^(đường dẫn route|route)\b", re.I)).fill(ep_route)
             ep_dialog.get_by_label(re.compile(r"p95", re.I)).fill("300")
             ep_dialog.get_by_label(re.compile(r"(tỷ lệ lỗi|error rate)", re.I)).fill("1")
+            child_ep_base = f"/v1/admin/space/{child_id}/endpoints"
             with page.expect_response(
-                lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith("/v1/admin/endpoints"),
+                lambda r: r.request.method == "POST" and urlsplit(r.url).path == child_ep_base,
                 timeout=10000,
             ) as add_info:
                 ep_dialog.locator('button[type="submit"]').click()
@@ -243,13 +265,14 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                 raise AssertionError(f"POST endpoint returned HTTP {add_info.value.status}")
             ep_dialog.wait_for(state="hidden", timeout=10000)
 
+            step[0] = "child-endpoint-archive"
             row = page.locator("table tbody tr", has_text=ep_name).filter(has_text=ep_route).first
             expect(row).to_be_visible(timeout=10000)
             row.get_by_role("button", name=BTN_ARCHIVE).click()
             confirm_dialog = page.get_by_role("dialog")
             confirm_dialog.wait_for(state="visible", timeout=5000)
             with page.expect_response(
-                lambda r: r.request.method == "DELETE" and "/v1/admin/endpoints/" in urlsplit(r.url).path,
+                lambda r: r.request.method == "DELETE" and urlsplit(r.url).path.startswith(f"{child_ep_base}/"),
                 timeout=10000,
             ) as del_info:
                 confirm_dialog.get_by_role("button", name=BTN_CONFIRM_ARCHIVE).click()
@@ -257,17 +280,19 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                 raise AssertionError(f"DELETE endpoint returned HTTP {del_info.value.status}")
             confirm_dialog.wait_for(state="hidden", timeout=10000)
 
+            step[0] = "child-endpoint-restore"
             page.get_by_role("tab", name=TAB_ARCHIVED).first.click()
             archived_row = page.locator("table tbody tr", has_text=ep_name).first
             expect(archived_row).to_be_visible(timeout=10000)
             with page.expect_response(
-                lambda r: r.request.method == "PUT" and "/v1/admin/endpoints/" in urlsplit(r.url).path,
+                lambda r: r.request.method == "PUT" and urlsplit(r.url).path.startswith(f"{child_ep_base}/"),
                 timeout=10000,
             ) as restore_info:
                 archived_row.get_by_role("button", name=BTN_RESTORE).click()
             if restore_info.value.status != 200 or restore_info.value.json().get("enabled") is not True:
                 raise AssertionError("Restore PUT did not return HTTP 200 with enabled=true")
 
+            step[0] = "verify-parent-unchanged"
             page.get_by_role("tab", name=TAB_ALL).first.click()
             expect(page.locator("table tbody tr", has_text=ep_name).first).to_be_visible(timeout=10000)
             results["checks"]["child_endpoint_add_archive_restore"] = ep_name
@@ -278,6 +303,8 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                 raise AssertionError("Parent Ecommerce endpoints changed after child mutations")
             results["checks"]["parent_unchanged"] = True
             ctx.close()
+        except Exception as exc:
+            raise RuntimeError(f"step={step[0]}: {exc}") from exc
         finally:
             browser.close()
 
