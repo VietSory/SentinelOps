@@ -150,8 +150,8 @@ resource "aws_cognito_user_pool_client" "education" {
   allowed_oauth_scopes                 = ["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]
   supported_identity_providers         = ["COGNITO"]
   explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
-  callback_urls                        = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]
-  logout_urls                          = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]
+  callback_urls                        = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]
+  logout_urls                          = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"]
   default_redirect_uri                 = "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"
   access_token_validity                = 15
   id_token_validity                    = 15

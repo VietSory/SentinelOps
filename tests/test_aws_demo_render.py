@@ -368,3 +368,96 @@ def test_eks_workspace_does_not_emit_http_slash_redirects(
         assert client.get('/ui/admin/', headers=headers).status_code == 200
         other_host = 'd111aaa.cloudfront.net' if workspace_id == 'education' else 'd222bbb.cloudfront.net'
         assert client.get('/ui/admin/', headers={'Host': other_host}).status_code == 421
+
+
+def test_eks_education_proxy_prefix_strips_scope_and_enforces_host_boundary(monkeypatch, tmp_path):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from sentinelops.eks_workspace import create_eks_app
+
+    def setup(ws_id):
+        for name in list(os.environ):
+            if name.startswith('SENTINELOPS_') or name == 'CONTROL_DATABASE_URL':
+                monkeypatch.delenv(name)
+        monkeypatch.setenv('SENTINELOPS_ENV', 'dev')
+        monkeypatch.setenv('SENTINELOPS_WORKSPACE_ID', ws_id)
+        monkeypatch.setenv('SENTINELOPS_ECOMMERCE_DOMAIN', 'd111aaa.cloudfront.net')
+        monkeypatch.setenv('SENTINELOPS_EDUCATION_DOMAIN', 'd222bbb.cloudfront.net')
+        monkeypatch.setenv('SENTINELOPS_OIDC_ISSUER', 'https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_Test')
+        monkeypatch.setenv('SENTINELOPS_OIDC_AUDIENCE', f'{ws_id}-client')
+        monkeypatch.setenv(
+            'SENTINELOPS_OIDC_JWKS_URL',
+            'https://cognito-idp.ap-southeast-1.amazonaws.com/ap-southeast-1_Test/.well-known/jwks.json',
+        )
+        monkeypatch.setenv('SENTINELOPS_OIDC_AUDIENCE_CLAIM', 'client_id')
+        monkeypatch.setenv('SENTINELOPS_OIDC_LOGIN_DOMAIN', 'https://sentinelops-dev-operators.auth.ap-southeast-1.amazoncognito.com')
+        if ws_id == 'ecommerce':
+            monkeypatch.setenv('CONTROL_DATABASE_URL', 'postgresql://user:pass@127.0.0.1:5432/sentinelops_control')
+        return create_eks_app(root=tmp_path / ws_id)
+
+    edu_app = setup('education')
+    seen_scopes = []
+    # Capture the stripped ASGI scope directly inside Education's inner router.
+    prefix = '/v1/workspaces/education'
+    with TestClient(edu_app, base_url='http://d111aaa.cloudfront.net', follow_redirects=False) as client:
+        assert client.get('/health').status_code == 200
+        cfg = client.get(f'{prefix}/ui/auth-config')
+        assert cfg.status_code == 200
+        assert cfg.json()['workspace']['id'] == 'education'
+        assert cfg.json()['client_id'] == 'education-client'
+        assert client.get(f'{prefix}/v1/admin/workspace').status_code == 401
+        assert client.get(f'{prefix}/v1/admin/endpoints').status_code == 401
+        assert client.get(f'{prefix}/v1/operations/external-incidents').status_code == 401
+
+        # Wrong Host (including education's own Host) fails closed with 421.
+        for bad_host in ('d222bbb.cloudfront.net', 'evil.example.invalid'):
+            assert client.get(f'{prefix}/ui/auth-config', headers={'Host': bad_host}).status_code == 421
+
+        # Disallowed methods, suffixes, and traversal fail closed with 404.
+        assert client.post(f'{prefix}/ui/auth-config').status_code == 404
+        for bad in (
+            prefix, f'{prefix}/', f'{prefix}/ui/', f'{prefix}/ui/admin/',
+            f'{prefix}/v1/admin', f'{prefix}/v1/operations', f'{prefix}/v1/incidents',
+            f'{prefix}/v1/admin/../incidents', f'{prefix}/v1/admin/%2e%2e/incidents',
+        ):
+            assert client.get(bad).status_code == 404, bad
+
+        # Existing direct Education host paths stay intact.
+        direct = client.get('/ui/auth-config', headers={'Host': 'd222bbb.cloudfront.net'})
+        assert direct.status_code == 200 and direct.json()['workspace']['id'] == 'education'
+        assert client.get('/ui/auth-config').status_code == 421
+
+    # Verify missing Host and raw_path stripping via raw ASGI call.
+    from sentinelops.eks_workspace import _WorkspaceBoundaryMiddleware
+
+    async def capture(scope, receive, send):
+        seen_scopes.append((scope['path'], scope['raw_path']))
+        await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+        await send({'type': 'http.response.body', 'body': b'ok'})
+
+    mw = _WorkspaceBoundaryMiddleware(capture, key='education',
+                                      own_host='d222bbb.cloudfront.net',
+                                      ecommerce_host='d111aaa.cloudfront.net')
+
+    async def invoke(headers, path, raw_path, method='GET'):
+        events = []
+        async def send(msg):
+            events.append(msg)
+        await mw({'type': 'http', 'method': method, 'path': path, 'raw_path': raw_path,
+                  'headers': headers, 'query_string': b''}, lambda: None, send)
+        return events[0]['status']
+
+    assert asyncio.run(invoke([], f'{prefix}/ui/auth-config', f'{prefix}/ui/auth-config'.encode())) == 421
+    assert asyncio.run(invoke(
+        [(b'host', b'd111aaa.cloudfront.net'), (b'host', b'd111aaa.cloudfront.net')],
+        f'{prefix}/ui/auth-config', f'{prefix}/ui/auth-config'.encode())) == 421
+    assert asyncio.run(invoke(
+        [(b'host', b'd111aaa.cloudfront.net')],
+        f'{prefix}/v1/operations/external-incidents',
+        f'{prefix}/v1/operations/external-incidents'.encode())) == 200
+    assert seen_scopes == [('/v1/operations/external-incidents', b'/v1/operations/external-incidents')]
+
+    # Ecommerce pod does not serve the prefixed Education path.
+    shop_app = setup('ecommerce')
+    with TestClient(shop_app, base_url='http://d111aaa.cloudfront.net', follow_redirects=False) as shop_client:
+        assert shop_client.get(f'{prefix}/ui/auth-config').status_code == 404

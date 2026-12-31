@@ -33,11 +33,13 @@ FORBIDDEN_FEED_PATHS = (
     "/v1/observability/risk",
 )
 OPS_WORKSPACE_PATH = "/v1/operations/workspace"
+EDU_PREFIX = "/v1/workspaces/education"
 EDU_SERVICE = "tuition-service"
 EDU_ROUTE = "/v1/tuition/estimate"
 WORKSPACES = ("ecommerce", "education")
 LOGIN_INPUT = 'input[aria-label="API access token"]'
-WS_LABEL = re.compile(r"^workspace$", re.I)
+WS_TRIGGER_LABEL = re.compile(r"(quản lý workspace|manage workspace)", re.I)
+ADMIN_SETTINGS_LABEL = re.compile(r"^(cấu hình admin|admin settings)$", re.I)
 
 
 def _redact(text: str, secrets: set[str]) -> str:
@@ -159,33 +161,106 @@ def _check_no_token_leak(page: Page, secrets: set[str], label: str) -> None:
         _assert_no_secret(f"{c.get('name', '')}={c.get('value', '')}", secrets, f"cookie:{label}")
 
 
-def _switch_workspace(page: Page, target: dict[str, Any], target_id: str, secrets: set[str], label: str) -> None:
-    select = page.get_by_label(WS_LABEL)
-    select.wait_for(state="visible", timeout=10000)
-    options = select.evaluate("el => Array.from(el.options).map(o => ({v: o.value, t: o.textContent || ''}))")
-    match = next((o for o in options if o["v"] == target_id or f":{target['port']}" in o["v"]), None)
-    if not match:
-        raise AssertionError(f"Workspace selector missing option for {target_id}")
+def _visible_workspace_trigger(page: Page, label: str):
+    triggers = page.get_by_test_id("workspace-selector").locator("visible=true")
+    expect(triggers).to_have_count(1, timeout=10000)
+    trigger = triggers.first
+    if not trigger.evaluate("el => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'"):
+        raise AssertionError(f"Workspace selector trigger must be a button ({label})")
+    name = ((trigger.get_attribute("aria-label") or "") + " " + trigger.inner_text()).strip()
+    if not WS_TRIGGER_LABEL.search(name):
+        raise AssertionError(f"Unexpected workspace trigger label ({label}): {name!r}")
+    return trigger
+
+
+def _assert_no_admin_settings_on_ops(page: Page, label: str) -> None:
+    if urlsplit(page.url).path.rstrip("/") != "/ui":
+        raise AssertionError(f"Expected /ui/ path at {label}, got {urlsplit(page.url).path}")
+    for role in ("button", "link"):
+        if page.get_by_role(role, name=ADMIN_SETTINGS_LABEL).locator("visible=true").count():
+            raise AssertionError(f"Admin Settings {role} must not appear on /ui/ with workspaces ({label})")
+
+
+def _assert_session_choice(page: Page, expected_id: str, secrets: set[str], label: str) -> None:
+    entries = page.evaluate("() => Object.entries(sessionStorage)")
+    for k, v in entries:
+        _assert_no_secret(f"{k}={v}", secrets, f"sessionStorage:{label}")
+    if not any(expected_id in v for _, v in entries):
+        raise AssertionError(f"sessionStorage did not retain active workspace {expected_id} ({label})")
+
+
+def _switch_workspace(
+    page: Page,
+    current_id: str,
+    target_id: str,
+    secrets: set[str],
+    label: str,
+) -> None:
+    before_url = page.url
+    origin = f"{urlsplit(before_url).scheme}://{urlsplit(before_url).netloc}"
+    trigger = _visible_workspace_trigger(page, label)
+    trigger.click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_have_count(1, timeout=5000)
+    current_option = dialog.get_by_test_id(f"workspace-option-{current_id}")
+    expect(current_option).to_be_visible(timeout=5000)
+    expect(current_option).to_have_attribute("aria-current", "true")
+    target_option = dialog.get_by_test_id(f"workspace-option-{target_id}")
+    expect(target_option).to_be_visible(timeout=5000)
+    if not target_option.evaluate("el => el.tagName === 'BUTTON' || el.getAttribute('role') === 'button'"):
+        raise AssertionError(f"Workspace option {target_id} must be a button ({label})")
+    if target_option.get_attribute("aria-current") == "true":
+        raise AssertionError(f"Target workspace {target_id} must not have aria-current=true ({label})")
     auth_headers: list[str] = []
 
     def on_request(req: Any) -> None:
-        if req.url.startswith(target["origin"]):
+        if req.url.startswith(origin):
             for k, v in req.headers.items():
-                _assert_no_secret(v, secrets, f"header:{k}:{label}")
-                if k == "authorization" and v:
-                    auth_headers.append(k)
+                if any(secret and secret in v for secret in secrets):
+                    auth_headers.append(f"secret:{k}:{urlsplit(req.url).path}")
+                elif k == "authorization" and v:
+                    auth_headers.append(f"{k}:{urlsplit(req.url).path}")
 
     page.on("request", on_request)
     try:
-        with page.expect_navigation(url=re.compile(rf"^{re.escape(target['origin'])}"), timeout=10000):
-            select.select_option(value=match["v"])
-        page.wait_for_load_state("networkidle", timeout=10000)
+        target_option.click()
         page.locator(LOGIN_INPUT).wait_for(state="visible", timeout=10000)
+        page.wait_for_load_state("networkidle", timeout=10000)
+        if page.url != before_url:
+            raise AssertionError(f"Address changed on switch ({label}): expected {before_url}, got {page.url}")
         if auth_headers:
-            raise AssertionError(f"Authorization header leaked to {target['origin']} ({label})")
+            raise AssertionError(f"Authorization header leaked on switch ({label}): {auth_headers}")
+        _assert_session_choice(page, target_id, secrets, label)
         _check_no_token_leak(page, secrets, label)
     finally:
         page.remove_listener("request", on_request)
+
+
+def _assert_reload_retains_choice(
+    page: Page,
+    expected_url: str,
+    expected_id: str,
+    secrets: set[str],
+    label: str,
+) -> list[str]:
+    origin = f"{urlsplit(expected_url).scheme}://{urlsplit(expected_url).netloc}"
+    paths: list[str] = []
+
+    def on_req(req: Any) -> None:
+        if req.url.startswith(origin):
+            paths.append(urlsplit(req.url).path)
+
+    page.on("request", on_req)
+    try:
+        page.reload(wait_until="networkidle", timeout=10000)
+        if page.url != expected_url:
+            raise AssertionError(f"Address changed on reload ({label}): expected {expected_url}, got {page.url}")
+        page.locator(LOGIN_INPUT).wait_for(state="visible", timeout=10000)
+        _assert_session_choice(page, expected_id, secrets, label)
+        _check_no_token_leak(page, secrets, label)
+        return paths
+    finally:
+        page.remove_listener("request", on_req)
 
 
 def _rename_workspace(page: Page, expected_port: int, new_name: str, expected_rev: int) -> dict[str, Any]:
@@ -212,9 +287,9 @@ def _rename_workspace(page: Page, expected_port: int, new_name: str, expected_re
     return body
 
 
-def _ensure_edu_endpoint(page: Page, origin: str, expected_port: int, token: str) -> None:
-    _assert_local_origin(page.url, expected_port)
-    if not _has_edu_endpoint(page, origin, expected_port, token):
+def _ensure_edu_endpoint(page: Page, browser_port: int, edu_origin: str, edu_port: int, token: str) -> None:
+    _assert_local_origin(page.url, browser_port)
+    if not _has_edu_endpoint(page, edu_origin, edu_port, token):
         card = page.get_by_test_id("education-suggested-services").get_by_text(EDU_SERVICE, exact=True).locator("../..")
         card.get_by_role("button", name=re.compile(r"^(thêm|add)$", re.I)).click()
         dialog = page.get_by_role("dialog")
@@ -225,13 +300,14 @@ def _ensure_edu_endpoint(page: Page, origin: str, expected_port: int, token: str
         dialog.get_by_label(re.compile(r"p95", re.I)).fill("300")
         dialog.get_by_label(re.compile(r"(tỷ lệ lỗi|error rate)", re.I)).fill("1")
         with page.expect_response(
-            lambda r: urlsplit(r.url).path == "/v1/admin/endpoints" and r.request.method == "POST", timeout=10000
+            lambda r: urlsplit(r.url).path == f"{EDU_PREFIX}/v1/admin/endpoints" and r.request.method == "POST",
+            timeout=10000,
         ) as info:
             dialog.locator('button[type="submit"]').click()
         if info.value.status not in (200, 201):
-            raise AssertionError(f"POST /v1/admin/endpoints returned HTTP {info.value.status}")
+            raise AssertionError(f"POST {EDU_PREFIX}/v1/admin/endpoints returned HTTP {info.value.status}")
         dialog.wait_for(state="hidden", timeout=10000)
-    if not _has_edu_endpoint(page, origin, expected_port, token):
+    if not _has_edu_endpoint(page, edu_origin, edu_port, token):
         raise AssertionError(f"Endpoint GET {EDU_SERVICE} {EDU_ROUTE} not persisted in /v1/admin/endpoints")
     row = page.locator("table tbody tr", has_text=EDU_SERVICE).filter(has_text=EDU_ROUTE)
     expect(row.first).to_be_visible(timeout=10000)
@@ -268,12 +344,35 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
+        edu_origin_requests: list[str] = []
+
+        def guard_edu_origin(page: Page, label: list[str]) -> None:
+            page.on(
+                "request",
+                lambda r: edu_origin_requests.append(f"{label[0]}: {urlsplit(r.url).path}")
+                if r.url.startswith(edu["origin"])
+                else None,
+            )
+
+        def assert_edu_prefix(paths: list[str], api_prefix: str, label: str) -> None:
+            if "/ui/auth-config" not in paths:
+                raise AssertionError(f"Shared catalog /ui/auth-config not fetched ({label})")
+            if f"{EDU_PREFIX}/ui/auth-config" not in paths:
+                raise AssertionError(f"Prefixed {EDU_PREFIX}/ui/auth-config not fetched ({label})")
+            if not any(path.startswith(f"{EDU_PREFIX}{api_prefix}") for path in paths):
+                raise AssertionError(f"Missing prefixed {EDU_PREFIX}{api_prefix}* request ({label})")
+            unprefixed = [path for path in paths if path.startswith(("/v1/admin/", "/v1/operations/"))]
+            if unprefixed:
+                raise AssertionError(f"Unexpected unprefixed API request in Education ({label}): {sorted(set(unprefixed))}")
+
         try:
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
             label = ["ecommerce-admin"]
             track(page, label)
-            page.goto(f"{ecom['origin']}/ui/admin/?lang=vi", wait_until="networkidle")
+            guard_edu_origin(page, label)
+            admin_start_url = f"{ecom['origin']}/ui/admin/?lang=vi"
+            page.goto(admin_start_url, wait_until="networkidle")
             _login(page, ecom["admin"], ecom["port"])
             for svc in CORE_SERVICES:
                 expect(page.get_by_text(svc).first).to_be_visible(timeout=10000)
@@ -296,14 +395,29 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             results["checks"]["rename_persisted"] = {"from": ecom_ws["revision"], "to": persisted["revision"]}
             _rename_workspace(page, ecom["port"], orig, persisted["revision"])
 
-            _switch_workspace(page, edu, "education", secrets, "admin-ecom-to-edu")
+            _switch_workspace(page, "ecommerce", "education", secrets, "admin-ecom-to-edu")
+            admin_reload_paths = _assert_reload_retains_choice(page, admin_start_url, "education", secrets, "admin-edu-reload")
             results["checks"]["admin_switch_isolated"] = True
 
             label[0] = "education-admin"
-            if not urlsplit(page.url).path.startswith("/ui/admin"):
-                page.goto(f"{edu['origin']}/ui/admin/?lang=vi", wait_until="networkidle")
-            _login(page, edu["admin"], edu["port"])
-            _ensure_edu_endpoint(page, edu["origin"], edu["port"], edu["admin"])
+            edu_admin_paths: list[str] = list(admin_reload_paths)
+            ecom_token_leaks: list[str] = []
+
+            def on_edu_admin_req(req: Any) -> None:
+                if req.url.startswith(ecom["origin"]):
+                    path = urlsplit(req.url).path
+                    edu_admin_paths.append(path)
+                    auth = req.headers.get("authorization", "")
+                    if path.startswith(EDU_PREFIX) and auth in (f"Bearer {ecom['admin']}", f"Bearer {ecom['op']}"):
+                        ecom_token_leaks.append(path)
+
+            page.on("request", on_edu_admin_req)
+            _login(page, edu["admin"], ecom["port"])
+            _visible_workspace_trigger(page, "education-admin")
+            _ensure_edu_endpoint(page, ecom["port"], edu["origin"], edu["port"], edu["admin"])
+            assert_edu_prefix(edu_admin_paths, "/v1/admin/", "education-admin")
+            if ecom_token_leaks:
+                raise AssertionError(f"Ecommerce token sent to Education prefix: {ecom_token_leaks}")
             edu_text = page.locator("main").inner_text()
             if any(svc in edu_text for svc in CORE_SERVICES):
                 raise AssertionError("Ecommerce core service appeared in Education Admin")
@@ -311,12 +425,14 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             page.screenshot(path=str(out_dir / "education-admin.png"), full_page=True)
             results["screenshots"].append("education-admin.png")
             results["checks"]["education_endpoint"] = f"GET {EDU_SERVICE} {EDU_ROUTE}"
+            page.remove_listener("request", on_edu_admin_req)
             ctx.close()
 
             ops_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             ops = ops_ctx.new_page()
             ops_label = ["ecommerce-ops"]
             track(ops, ops_label)
+            guard_edu_origin(ops, ops_label)
             forbidden_seen: list[str] = []
             ops_ws_statuses: list[int] = []
 
@@ -333,7 +449,8 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
 
             ops.on("request", on_ecom_ops_req)
             ops.on("response", on_ecom_ops_resp)
-            ops.goto(f"{ecom['origin']}/ui/", wait_until="networkidle")
+            ops_start_url = f"{ecom['origin']}/ui/"
+            ops.goto(ops_start_url, wait_until="networkidle")
             _login(ops, ecom["op"], ecom["port"])
             ecom_ops_text = ops.locator("main").inner_text()
             if EDU_SERVICE in ecom_ops_text or EDU_ROUTE in ecom_ops_text:
@@ -347,14 +464,35 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
                     expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 results["checks"]["ecommerce_ops_workspace_mode"] = True
             _check_no_overflow(ops, "ecommerce-ops")
+            _assert_no_admin_settings_on_ops(ops, "ecommerce-ops")
+            _visible_workspace_trigger(ops, "ecommerce-ops")
             ops.screenshot(path=str(out_dir / "ecommerce-ops.png"), full_page=True)
             results["screenshots"].append("ecommerce-ops.png")
 
-            _switch_workspace(ops, edu, "education", secrets, "ops-ecom-to-edu")
+            _switch_workspace(ops, "ecommerce", "education", secrets, "ops-ecom-to-edu")
+            ops_reload_paths = _assert_reload_retains_choice(ops, ops_start_url, "education", secrets, "ops-edu-reload")
             results["checks"]["ops_switch_isolated"] = True
 
             ops_label[0] = "education-ops"
-            _login(ops, edu["op"], edu["port"])
+            edu_ops_paths: list[str] = list(ops_reload_paths)
+            ops_ecom_leaks: list[str] = []
+
+            def on_edu_ops_req(req: Any) -> None:
+                if req.url.startswith(ecom["origin"]):
+                    path = urlsplit(req.url).path
+                    edu_ops_paths.append(path)
+                    auth = req.headers.get("authorization", "")
+                    if path.startswith(EDU_PREFIX) and auth in (f"Bearer {ecom['admin']}", f"Bearer {ecom['op']}"):
+                        ops_ecom_leaks.append(path)
+
+            ops.on("request", on_edu_ops_req)
+            _login(ops, edu["op"], ecom["port"])
+            assert_edu_prefix(edu_ops_paths, "/v1/operations/", "education-ops")
+            if ops_ecom_leaks:
+                raise AssertionError(f"Ecommerce token sent to Education prefix: {ops_ecom_leaks}")
+            _assert_no_admin_settings_on_ops(ops, "education-ops")
+            _visible_workspace_trigger(ops, "education-ops")
+            results["checks"]["no_admin_settings_on_ops"] = True
             edu_ops_text = ops.locator("main").inner_text()
             if any(svc in edu_ops_text for svc in CORE_SERVICES):
                 raise AssertionError("Ecommerce core service leaked into Education Operations")
@@ -362,7 +500,12 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             ops.screenshot(path=str(out_dir / "education-ops.png"), full_page=True)
             results["screenshots"].append("education-ops.png")
             results["checks"]["operations_isolated"] = True
+            results["checks"]["same_origin_edu_prefix"] = EDU_PREFIX
+            results["checks"]["reload_retains_choice_clears_auth"] = True
+            ops.remove_listener("request", on_edu_ops_req)
             ops_ctx.close()
+            if edu_origin_requests:
+                raise AssertionError(f"Browser sent requests directly to Education origin: {edu_origin_requests}")
         finally:
             browser.close()
 

@@ -138,38 +138,51 @@ test('parseWorkspaceConfig preserves local and legacy absent behavior', () => {
   assert.equal(stale.workspaces[1].revision, 3);
 });
 
-test('buildWorkspaceUrl keeps only lang, rejects tampering and HTTPS-to-HTTP downgrade', () => {
-  const cloudAllowed = [CLOUD_ECOM, CLOUD_EDU];
-  assert.equal(
-    ws.buildWorkspaceUrl(CLOUD_EDU, cloudAllowed, 'operations', 'vi', CLOUD_ECOM.origin),
-    'https://d222bbb.cloudfront.net/ui/?lang=vi',
-  );
-  assert.equal(
-    ws.buildWorkspaceUrl(CLOUD_ECOM, cloudAllowed, 'admin', 'en', CLOUD_EDU.origin),
-    'https://d111aaa.cloudfront.net/ui/admin/?lang=en',
-  );
-  assert.equal(
-    ws.buildWorkspaceUrl(CLOUD_EDU, cloudAllowed, 'operations', 'en&token=leak#x', CLOUD_ECOM.origin),
-    'https://d222bbb.cloudfront.net/ui/',
-  );
-  assert.equal(
-    ws.buildWorkspaceUrl({ ...CLOUD_EDU, origin: 'https://evil.cloudfront.net' }, cloudAllowed, 'operations', 'vi', CLOUD_ECOM.origin),
-    null,
-  );
-  assert.equal(
-    ws.buildWorkspaceUrl({ ...CLOUD_EDU, port: 8443 }, cloudAllowed, 'operations', 'vi', CLOUD_ECOM.origin),
-    null,
-  );
-  // Cannot downgrade HTTPS cloud origin to local HTTP.
-  assert.equal(
-    ws.buildWorkspaceUrl(LOCAL_EDU, [LOCAL_ECOM, LOCAL_EDU], 'operations', 'vi', CLOUD_ECOM.origin),
-    null,
-  );
-  // Local switching still works on HTTP.
-  assert.equal(
-    ws.buildWorkspaceUrl(LOCAL_EDU, [LOCAL_ECOM, LOCAL_EDU], 'admin', 'vi', 'http://127.0.0.1:18000'),
-    'http://127.0.0.1:18001/ui/admin/?lang=vi',
-  );
+test('both workspace links stay on the catalog origin and retain only lang', () => {
+  const storage = new Map();
+  const tab = {setItem: (k, v) => storage.set(k, v)};
+  for (const [shop, school, origin] of [
+    [CLOUD_ECOM, CLOUD_EDU, CLOUD_ECOM.origin],
+    [LOCAL_ECOM, LOCAL_EDU, 'http://127.0.0.1:18000'],
+  ]) {
+    const catalog = [shop, school];
+    const location = {origin, search: '?lang=en&token=discard'};
+    assert.equal(ws.workspaceDestination(school, catalog, 'operations', location, tab), origin + '/ui/?lang=en');
+    assert.deepEqual([...storage.values()], ['education']);
+    assert.equal(ws.workspaceDestination(shop, catalog, 'admin', {origin, search: ''}, tab), origin + '/ui/admin/');
+    assert.deepEqual([...storage.values()], ['ecommerce']);
+    for (const fake of [{...school, port: 8443}, {...school, origin: 'https://evil.cloudfront.net'}]) {
+      assert.equal(ws.workspaceDestination(fake, catalog, 'admin', location, tab), null);
+    }
+    assert.equal(ws.workspaceDestination(school, catalog, 'admin', {origin: 'https://evil.cloudfront.net'}, tab), null);
+  }
+});
+
+test('Education selection pins the API prefix and fails closed on client mismatch or outage', async t => {
+  const primary = {mode: 'oidc', client_id: 'shop', workspace: CLOUD_ECOM, workspaces: [CLOUD_ECOM, CLOUD_EDU]};
+  const education = {...primary, workspace: CLOUD_EDU, client_id: 'school', external_only: true, external_incidents_enabled: true};
+  globalThis.location = {origin: CLOUD_ECOM.origin, hash: ''};
+  globalThis.sessionStorage = {getItem: () => 'education'};
+  t.after(() => { delete globalThis.location; delete globalThis.sessionStorage; });
+  let response = education;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async path => {
+    calls.push(path);
+    return path === '/ui/auth-config' ? Response.json(primary) : Response.json(response);
+  });
+  const session = await ws.loadWorkspaceSession();
+  assert.equal(session.config.client_id, 'school');
+  const request = ws.workspaceFetcher(session.prefix);
+  await request('/v1/admin/workspace');
+  assert.deepEqual(calls, ['/ui/auth-config', '/v1/workspaces/education/ui/auth-config',
+    '/v1/workspaces/education/v1/admin/workspace']);
+  assert.throws(() => request('/v1/incidents'));
+  assert.throws(() => request('https://evil.example/v1/admin/workspace'));
+  for (response of [primary, {...education, client_id: 'shop'}, {...education, external_only: false}, null]) {
+    const failed = await ws.loadWorkspaceSession();
+    assert.equal(failed.config.mode, 'unavailable');
+    assert.equal(failed.workspace.id, 'education');
+  }
 });
 
 test('workspace UI never hardcodes 127.0.0.1 and Education OIDC stays external_only', () => {
@@ -180,7 +193,7 @@ test('workspace UI never hardcodes 127.0.0.1 and Education OIDC stays external_o
   assert.equal(selector.includes('127.0.0.1'), false);
   assert.equal(panels.includes('127.0.0.1'), false);
   assert.equal(liveApp.includes('127.0.0.1'), false);
-  assert.equal(selector.includes('aria-label="Workspace"'), true);
+  assert.equal(selector.includes('aria-label={manageLabel}'), true);
 
   assert.equal(liveApp.includes("(mode==='manual'||mode==='oidc')&&externalIncidentsEnabled&&authConfig?.external_only===true"), true);
   assert.equal(liveApp.includes('}else if(configExternalOnly){'), true);

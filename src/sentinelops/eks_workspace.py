@@ -13,7 +13,12 @@ from sentinelops.api import create_app
 from sentinelops.api_settings import LOCAL_ENVIRONMENTS, Settings
 from sentinelops.ui.routes import ASSETS
 from sentinelops.workspace_directory import WorkspaceDirectory
-from sentinelops.workspaces import Workspace, _check_store
+from sentinelops.workspaces import (
+    Workspace,
+    _check_store,
+    is_education_proxy_path,
+    strip_education_proxy_prefix,
+)
 
 EDUCATION_ENDPOINTS = (
     ("student-api", "POST", "/v1/student/enroll"),
@@ -29,6 +34,40 @@ def workspace_origins(shop: str, school: str) -> dict[str, str]:
     ) for host in (shop, school)):
         raise ValueError("Expected two distinct CloudFront distribution domains")
     return {"ecommerce": "https://" + shop, "education": "https://" + school}
+
+
+class _WorkspaceBoundaryMiddleware:
+    """Enforce exact Host and education proxy prefix stripping at the ASGI boundary."""
+
+    def __init__(self, app, *, key: str, own_host: str, ecommerce_host: str) -> None:
+        self.app = app
+        self.key = key
+        self.own_host = own_host.encode("ascii")
+        self.ecommerce_host = ecommerce_host.encode("ascii")
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        hosts = [v for k, v in scope.get("headers", ()) if k == b"host"]
+        path = scope.get("path", "")
+        raw_path = scope.get("raw_path")
+        if self.key == "education" and is_education_proxy_path(path, raw_path):
+            if hosts != [self.ecommerce_host]:
+                return await JSONResponse({"code": "wrong_origin"}, 421)(scope, receive, send)
+            stripped = strip_education_proxy_prefix(scope.get("method", ""), path, raw_path)
+            if stripped is None:
+                return await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
+            new_path, new_raw_path = stripped
+            return await self.app({**scope, "path": new_path, "raw_path": new_raw_path}, receive, send)
+        # ALB health checks use the node IP. All UI/API requests must have
+        # the exact viewer Host forwarded by the distribution.
+        if path != "/health" and hosts != [self.own_host]:
+            return await JSONResponse({"code": "wrong_origin"}, 421)(scope, receive, send)
+        if self.key == "education" and path not in ("/health", "/ui") and not path.startswith(
+            ("/ui/", "/v1/admin/", "/v1/operations/")
+        ):
+            return await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
+        return await self.app(scope, receive, send)
 
 
 def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
@@ -87,17 +126,11 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
     # paths return 404 instead of emitting an absolute http:// 307 Location.
     app.router.redirect_slashes = False
 
-    @app.middleware("http")
-    async def workspace_boundary(request, call_next):
-        path = request.url.path
-        # ALB health checks use the node IP. All UI/API requests must have
-        # the exact viewer Host forwarded by the distribution.
-        if path != "/health" and request.headers.getlist("host") != [origins[key].removeprefix("https://")]:
-            return JSONResponse({"code": "wrong_origin"}, 421)
-        if key == "education" and path not in ("/health", "/ui") and not path.startswith(
-            ("/ui/", "/v1/admin/", "/v1/operations/")
-        ):
-            return JSONResponse({"code": "not_found"}, 404)
-        return await call_next(request)
+    app.add_middleware(
+        _WorkspaceBoundaryMiddleware,
+        key=key,
+        own_host=origins[key].removeprefix("https://"),
+        ecommerce_host=origins["ecommerce"].removeprefix("https://"),
+    )
 
     return app

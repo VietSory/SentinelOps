@@ -182,3 +182,67 @@ def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
         assert labs.get("/v1/operations/external-incidents", headers=_bearer(env, "labs", "operator")).json()["total"] == 0
         assert labs.get(f"/v1/operations/external-incidents/{inc_id}", headers=_bearer(env, "labs", "operator")).status_code == 404
         assert labs.get(f"/v1/operations/external-incidents/{inc_id}/investigation", headers=_bearer(env, "labs", "operator")).status_code == 404
+
+
+def test_local_ecommerce_proxies_education_prefix_with_strict_isolation(tmp_path):
+    from sentinelops.workspaces import strip_education_proxy_prefix
+
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/ui/auth-config",
+                                        b"/v1/workspaces/education/ui/auth-config") == ("/ui/auth-config", b"/ui/auth-config")
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/v1/admin/workspace",
+                                        b"/v1/workspaces/education/v1/admin/workspace") == ("/v1/admin/workspace", b"/v1/admin/workspace")
+    assert strip_education_proxy_prefix("POST", "/v1/workspaces/education/ui/auth-config",
+                                        b"/v1/workspaces/education/ui/auth-config") is None
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/v1/admin/../incidents",
+                                        b"/v1/workspaces/education/v1/admin/../incidents") is None
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/v1/admin/x",
+                                        b"/v1/workspaces/education/v1/admin/%2e%2e/x") is None
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/v1/admin/x",
+                                        b"/v1/workspaces/education/v1/admin/%2f..%2fx") is None
+    assert strip_education_proxy_prefix("GET", "/v1/workspaces/education/v1/operations/a/b",
+                                        b"/v1/workspaces/education/v1/operations/a%5cb") is None
+
+    root, dist, env = tmp_path / "data", tmp_path / "dist", _env()
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    server = WorkspaceServer(prepare_workspaces(PROFILES, root, dist, env))
+    prefix = "/v1/workspaces/education"
+
+    with _open_clients(server) as (shop, edu, labs):
+        # Allowed suffixes on canonical ecommerce listener dispatch to education app.
+        cfg = shop.get(f"{prefix}/ui/auth-config")
+        assert cfg.status_code == 200 and cfg.json()["workspace"]["id"] == "education"
+        assert cfg.json()["external_only"] is True
+        assert shop.get(f"{prefix}/v1/admin/workspace", headers=_bearer(env, "education", "admin")).json()["id"] == "education"
+        assert shop.post(f"{prefix}/v1/admin/endpoints", headers=_bearer(env, "education", "admin"), json=ENDPOINT).status_code == 201
+        assert shop.get(f"{prefix}/v1/operations/external-incidents", headers=_bearer(env, "education", "operator")).status_code == 200
+
+        # No token crossover across workspaces or roles.
+        assert shop.get(f"{prefix}/v1/admin/workspace", headers=_bearer(env, "ecommerce", "admin")).status_code == 401
+        assert shop.get(f"{prefix}/v1/operations/external-incidents", headers=_bearer(env, "ecommerce", "operator")).status_code == 401
+        assert shop.get(f"{prefix}/v1/admin/workspace", headers=_bearer(env, "education", "operator")).status_code == 403
+        assert shop.get("/v1/admin/workspace", headers=_bearer(env, "education", "admin")).status_code == 401
+
+        # Wrong Host fails closed with 421.
+        assert shop.get(f"{prefix}/ui/auth-config", headers={"Host": "127.0.0.1:8012"}).status_code == 421
+        assert shop.get(f"{prefix}/ui/auth-config", headers={"Host": "evil.example:8011"}).status_code == 421
+
+        # Disallowed methods, suffixes, and traversal fail closed with 404.
+        assert shop.post(f"{prefix}/ui/auth-config").status_code == 404
+        for bad in (
+            f"{prefix}", f"{prefix}/", f"{prefix}/ui/", f"{prefix}/ui/admin/",
+            f"{prefix}/ui/auth-config/", f"{prefix}/v1/admin", f"{prefix}/v1/operations",
+            f"{prefix}/v1/incidents", f"{prefix}/health", f"{prefix}/v1/admin/../incidents",
+            f"{prefix}/v1/admin/%2e%2e/incidents", f"{prefix}/v1/admin/%2fx",
+        ):
+            assert shop.get(bad, headers=_bearer(env, "education", "admin")).status_code == 404, bad
+
+        # Non-ecommerce listeners never serve the prefixed proxy route.
+        assert edu.get(f"{prefix}/ui/auth-config").status_code == 404
+        assert labs.get(f"{prefix}/ui/auth-config").status_code == 404
+
+    # Legacy ecommerce-only launcher returns 404 for the education prefix.
+    legacy = WorkspaceServer(prepare_workspaces([PROFILES[0]], tmp_path / "legacy", dist, env))
+    with _client(legacy, 8011) as legacy_shop:
+        assert legacy_shop.get("/ui/auth-config").status_code == 200
+        assert legacy_shop.get(f"{prefix}/ui/auth-config").status_code == 404

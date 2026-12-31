@@ -89,6 +89,7 @@ run "workspaces_off_by_default" {
       length(aws_lb_listener_rule.education_deny) == 0 &&
       length(aws_lb_listener_rule.education_allow) == 0 &&
       length(aws_lb_listener_rule.education_fallback_deny) == 0 &&
+      length(aws_lb_listener_rule.education_workspace_allow) == 0 &&
       length(aws_cognito_user_pool_client.education) == 0 &&
       length(aws_cognito_user_group.workspace) == 0 &&
       length(aws_eks_addon.vpc_cni) == 0 &&
@@ -205,7 +206,14 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
       aws_lb_listener_rule.education_deny[0].priority == 3 &&
       aws_lb_listener_rule.education_allow[0].priority == 4 &&
       aws_lb_listener_rule.education_fallback_deny[0].priority == 5 &&
+      aws_lb_listener_rule.education_workspace_allow[0].priority == 6 &&
+      aws_lb_listener_rule.education_workspace_allow[0].priority > aws_lb_listener_rule.edge_deny[0].priority &&
+      aws_lb_listener_rule.education_workspace_allow[0].priority < aws_lb_listener_rule.edge_allow["api"].priority &&
       aws_lb_listener_rule.education_fallback_deny[0].priority < aws_lb_listener_rule.edge_allow["api"].priority &&
+      aws_lb_listener_rule.education_workspace_allow[0].action[0].type == "forward" &&
+      aws_lb_listener_rule.education_workspace_allow[0].action[0].target_group_arn == aws_lb_target_group.edge["education"].arn &&
+      one([for c in aws_lb_listener_rule.education_workspace_allow[0].condition : c.host_header[0].values if length(c.host_header) > 0]) == toset([aws_cloudfront_distribution.edge[0].domain_name]) &&
+      one([for c in aws_lb_listener_rule.education_workspace_allow[0].condition : c.path_pattern[0].values if length(c.path_pattern) > 0]) == toset(["/v1/workspaces/education/ui/auth-config", "/v1/workspaces/education/v1/admin/*", "/v1/workspaces/education/v1/operations/*"]) &&
       one([for c in aws_lb_listener_rule.edge_allow_grafana_jaeger_module[0].condition : c.host_header[0].values if length(c.host_header) > 0]) == toset([aws_cloudfront_distribution.edge[0].domain_name]) &&
       aws_lb_listener_rule.education_fallback_deny[0].action[0].type == "fixed-response" &&
       aws_lb_listener_rule.education_fallback_deny[0].action[0].fixed_response[0].status_code == "403" &&
@@ -222,8 +230,8 @@ run "workspaces_enabled_isolated_edge_and_cognito" {
       !aws_cognito_user_pool_client.education[0].generate_secret &&
       aws_cognito_user_pool_client.education[0].allowed_oauth_flows == toset(["code"]) &&
       aws_cognito_user_pool_client.education[0].allowed_oauth_scopes == toset(["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]) &&
-      aws_cognito_user_pool_client.education[0].callback_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]) &&
-      aws_cognito_user_pool_client.education[0].logout_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"]) &&
+      aws_cognito_user_pool_client.education[0].callback_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]) &&
+      aws_cognito_user_pool_client.education[0].logout_urls == toset(["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"]) &&
       (aws_cognito_user_pool_client.grafana[0].logout_urls == null || length(aws_cognito_user_pool_client.grafana[0].logout_urls) == 0) &&
       toset(keys(aws_cognito_user_group.workspace)) == toset(["ecommerce-operators", "ecommerce-admins", "education-operators", "education-admins"]) &&
       output.workspace_binding.education_domain == aws_cloudfront_distribution.education[0].domain_name &&

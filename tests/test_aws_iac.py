@@ -380,8 +380,10 @@ def test_operator_resource_server_rejects_missing_or_extra_scopes(change):
     ('generate_secret = false', 'generate_secret = true'),
     ('allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/admin.write"]',
      'allowed_oauth_scopes = ["openid", "sentinelops/incidents.read", "sentinelops/remediation.approve", "sentinelops/admin.write"]'),
-    ('callback_urls = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback"]',
+    ('callback_urls = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]',
      'callback_urls = ["https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]'),
+    ('callback_urls = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/callback"]',
+     'callback_urls = ["https://${aws_cloudfront_distribution.education[0].domain_name}/ui/callback", "https://evil.cloudfront.net/ui/callback"]'),
 ])
 def test_education_client_rejects_secret_approval_scope_or_wrong_callback(old, new):
     with pytest.raises(ValueError, match='Education client'):
@@ -404,6 +406,14 @@ def test_education_client_rejects_secret_approval_scope_or_wrong_callback(old, n
     ('aws_cognito_user_pool_client.education',
      '"https://${aws_cloudfront_distribution.education[0].domain_name}/ui/admin/"',
      '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"',
+     'Education client'),
+    ('aws_cognito_user_pool_client.education',
+     '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin/"',
+     '"https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/admin"',
+     'Education client'),
+    ('aws_cognito_user_pool_client.education',
+     ', "https://${aws_cloudfront_distribution.edge[0].domain_name}/ui/"',
+     '',
      'Education client'),
     ('aws_cognito_user_pool_client.grafana',
      'default_redirect_uri = "https://${aws_cloudfront_distribution.edge[0].domain_name}/grafana/login/generic_oauth"',
@@ -476,6 +486,33 @@ def test_workspaces_edge_guards_fail_closed(copied, monkeypatch):
     with pytest.raises(ValueError, match='only public identifiers'):
         assert_operator_identity(iac.resources())
     out_path.write_text(orig_out)
+
+
+@pytest.mark.parametrize(('old', 'new', 'message'), [
+    ('count = var.edge_enabled && var.workspaces_enabled ? 1 : 0', 'count = 1', 'count'),
+    ('priority = 6', 'priority = 1', 'priority'),
+    ('priority = 6', 'priority = 10', 'priority'),
+    ('target_group_arn = aws_lb_target_group.edge["education"].arn',
+     'target_group_arn = aws_lb_target_group.edge["api"].arn', 'target_group_arn'),
+    ('values = [aws_cloudfront_distribution.edge[0].domain_name]',
+     'values = [aws_cloudfront_distribution.education[0].domain_name]', 'education_workspace_allow'),
+    ('values = local.education_workspace_paths', 'values = ["/v1/*"]', 'education_workspace_allow'),
+])
+def test_education_workspace_allow_rule_guards_fail_closed(old, new, message):
+    with pytest.raises(ValueError, match=message):
+        assert_edge(mutate('aws_lb_listener_rule.education_workspace_allow', old, new))
+
+
+def test_education_workspace_paths_cannot_broaden(copied, monkeypatch):
+    import scripts.check_aws_iac as iac
+    monkeypatch.setattr(iac, 'ROOT', copied)
+    edge_path = copied / 'edge.tf'
+    edge_path.write_text(edge_path.read_text().replace(
+        '"/v1/workspaces/education/v1/operations/*"',
+        '"/v1/workspaces/education/*"',
+    ))
+    with pytest.raises(ValueError, match='education_workspace_paths'):
+        assert_edge(iac.resources())
 
 
 @pytest.mark.parametrize(('old', 'new', 'message'), [
