@@ -44,6 +44,7 @@ export type AdminRequestFn = (path: string, init?: RequestInit) => Promise<Respo
 
 export interface AdminAppProps {
   endpointsEnabled?: boolean;
+  managementEnabled?: boolean;
   workspace?: WorkspaceInfo | null;
   workspaces?: readonly WorkspaceInfo[];
   onSwitchWorkspace?: (target: WorkspaceInfo) => void;

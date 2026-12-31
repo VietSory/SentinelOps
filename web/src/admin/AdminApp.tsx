@@ -5,9 +5,13 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Bell,
   CheckCircle2,
   Clock,
+  Database,
   History,
+  Layers,
+  LayoutDashboard,
   Lock,
   Menu,
   Pencil,
@@ -15,8 +19,10 @@ import {
   Radar,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   Search,
   ServerCog,
+  Shield,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -51,6 +57,8 @@ import {
   EducationSuggestedCard,
   WorkspaceSettingsCard,
 } from './WorkspacePanels';
+import { PreferencePanel, type PreferenceSection } from './PreferencePanel';
+import { SpacesPanel } from './SpacesPanel';
 import {
   AdminApiError,
   HTTP_METHODS,
@@ -69,7 +77,15 @@ import {
   type VerifyResponse,
 } from './types';
 
-type AdminSection = 'services' | 'discovery';
+type AdminSection =
+  | 'overview'
+  | 'services'
+  | 'discovery'
+  | 'workspaces'
+  | 'sources'
+  | 'access'
+  | 'notifications'
+  | 'audit';
 type EnabledFilter = 'all' | 'enabled' | 'disabled' | 'archived';
 
 interface EditorState {
@@ -355,6 +371,7 @@ export default function AdminApp({
   request,
   onExit,
   endpointsEnabled = false,
+  managementEnabled = false,
   workspace = null,
   workspaces = [],
   onSwitchWorkspace,
@@ -363,10 +380,15 @@ export default function AdminApp({
 }: AdminAppProps) {
   const { locale, setLocale, isEn } = useLocale();
   const isEcommerce = workspace?.kind === 'ecommerce';
+  const isUnified = Boolean(managementEnabled && workspace && endpointsEnabled);
   const isLegacyEcommerce = isEcommerce && !endpointsEnabled;
   const isEducation = workspace?.kind === 'education';
-  const [section, setSection] = React.useState<AdminSection>('services');
-  const activeSection: AdminSection = isLegacyEcommerce ? 'services' : section;
+  const [section, setSection] = React.useState<AdminSection>(isUnified ? 'overview' : 'services');
+  const activeSection: AdminSection = isLegacyEcommerce
+    ? 'services'
+    : !isUnified && section !== 'services' && section !== 'discovery'
+      ? 'services'
+      : section;
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [workspaceDraft, setWorkspaceDraft] = React.useState(workspace?.name ?? '');
   const [workspaceSaving, setWorkspaceSaving] = React.useState(false);
@@ -1120,6 +1142,36 @@ export default function AdminApp({
     }
   };
 
+  const serviceNavItems: {
+    id: AdminSection;
+    label: string;
+    pageTitle: string;
+    pageSubtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }[] = [
+    {
+      id: 'services',
+      label: isEn ? 'Services' : 'Dịch vụ',
+      pageTitle: isEn ? 'Service Configuration' : 'Cấu hình dịch vụ',
+      pageSubtitle: isEn
+        ? 'Manage monitored endpoints, SLO thresholds, enabled status, and revision history.'
+        : 'Quản lý endpoint giám sát, ngưỡng SLO, trạng thái bật/tắt và lịch sử phiên bản.',
+      icon: ServerCog,
+      badge: services.length,
+    },
+    {
+      id: 'discovery',
+      label: isEn ? 'Discovery' : 'Khám phá',
+      pageTitle: isEn ? 'Endpoint Discovery' : 'Khám phá endpoint',
+      pageSubtitle: isEn
+        ? 'Inspect observed service endpoints and add them to monitoring configuration.'
+        : 'Xem các endpoint đã ghi nhận lưu lượng và thêm vào cấu hình giám sát.',
+      icon: Radar,
+      badge: unconfiguredCount,
+    },
+  ];
+
   const navItems: {
     id: AdminSection;
     label: string;
@@ -1140,28 +1192,57 @@ export default function AdminApp({
           badge: ECOMMERCE_CORE_SERVICES.length,
         },
       ]
-    : [
-        {
-          id: 'services',
-          label: isEn ? 'Services' : 'Dịch vụ',
-          pageTitle: isEn ? 'Service Configuration' : 'Cấu hình dịch vụ',
-          pageSubtitle: isEn
-            ? 'Manage monitored endpoints, SLO thresholds, enabled status, and revision history.'
-            : 'Quản lý endpoint giám sát, ngưỡng SLO, trạng thái bật/tắt và lịch sử phiên bản.',
-          icon: ServerCog,
-          badge: services.length,
-        },
-        {
-          id: 'discovery',
-          label: isEn ? 'Discovery' : 'Khám phá',
-          pageTitle: isEn ? 'Endpoint Discovery' : 'Khám phá endpoint',
-          pageSubtitle: isEn
-            ? 'Inspect observed service endpoints and add them to monitoring configuration.'
-            : 'Xem các endpoint đã ghi nhận lưu lượng và thêm vào cấu hình giám sát.',
-          icon: Radar,
-          badge: unconfiguredCount,
-        },
-      ];
+    : isUnified
+      ? [
+          {
+            id: 'overview',
+            label: isEn ? 'Overview' : 'Tổng quan',
+            pageTitle: isEn ? 'Admin Overview' : 'Tổng quan quản trị',
+            pageSubtitle: isEn
+              ? 'Configuration summary and quick access to services, SLO targets, and workspace controls.'
+              : 'Tóm tắt cấu hình và lối tắt đến dịch vụ, ngưỡng SLO và thiết lập workspace.',
+            icon: LayoutDashboard,
+          },
+          ...serviceNavItems,
+          {
+            id: 'workspaces',
+            label: isEn ? 'Workspaces' : 'Không gian',
+            pageTitle: isEn ? 'Workspaces' : 'Quản lý không gian',
+            pageSubtitle: isEn
+              ? 'Rename the active workspace and manage logical child workspaces.'
+              : 'Đổi tên workspace hiện hành và quản lý các workspace logic con.',
+            icon: Layers,
+          },
+          {
+            id: 'sources',
+            label: isEn ? 'Sources' : 'Nguồn dữ liệu',
+            pageTitle: isEn ? 'Telemetry Sources' : 'Nguồn dữ liệu telemetry',
+            pageSubtitle: isEn ? 'Enable or disable telemetry collectors.' : 'Bật hoặc tắt các nguồn telemetry.',
+            icon: Database,
+          },
+          {
+            id: 'access',
+            label: isEn ? 'Access' : 'Phân quyền',
+            pageTitle: isEn ? 'Access & Roles' : 'Phân quyền truy cập',
+            pageSubtitle: isEn ? 'Assign workspace roles by subject.' : 'Gán vai trò theo định danh người dùng.',
+            icon: Shield,
+          },
+          {
+            id: 'notifications',
+            label: isEn ? 'Notifications' : 'Thông báo',
+            pageTitle: isEn ? 'Notifications' : 'Thông báo cảnh báo',
+            pageSubtitle: isEn ? 'Configure alert event subscriptions.' : 'Cấu hình sự kiện gửi thông báo.',
+            icon: Bell,
+          },
+          {
+            id: 'audit',
+            label: isEn ? 'Audit' : 'Nhật ký',
+            pageTitle: isEn ? 'Audit Log' : 'Nhật ký thay đổi',
+            pageSubtitle: isEn ? 'Review configuration changes and revisions.' : 'Theo dõi lịch sử thay đổi cấu hình.',
+            icon: ScrollText,
+          },
+        ]
+      : serviceNavItems;
 
   const currentNav = navItems.find((item) => item.id === activeSection) ?? navItems[0];
 
@@ -1214,7 +1295,7 @@ export default function AdminApp({
 
       <nav
         aria-label={isEn ? 'Admin navigation' : 'Điều hướng quản trị'}
-        className="flex-1 px-3 py-4 space-y-1"
+        className="flex-1 overflow-y-auto px-3 py-4 space-y-1"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -1529,7 +1610,7 @@ export default function AdminApp({
               />
             )}
 
-            {workspace && (
+            {workspace && (!isUnified || activeSection === 'workspaces') && (
               <WorkspaceSettingsCard
                 workspace={workspace}
                 draft={workspaceDraft}
@@ -1558,8 +1639,19 @@ export default function AdminApp({
               />
             )}
 
+            {isUnified && workspace && activeSection === 'workspaces' && (
+              <SpacesPanel
+                workspace={workspace}
+                request={request}
+                isEn={isEn}
+                onChanged={() => {
+                  if (onReloadWorkspace) void handleWorkspaceReload();
+                }}
+              />
+            )}
+
             {/* KPI Summary Cards (Config only — no incident/health) */}
-            {!isLegacyEcommerce && (
+            {!isLegacyEcommerce && (!isUnified || activeSection === 'overview' || activeSection === 'services') && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <KpiCard
                   label={endpointsEnabled ? (isEn ? 'Configured endpoints' : 'Endpoint đã cấu hình') : (isEn ? 'Configured services' : 'Dịch vụ đã cấu hình')}
@@ -1585,6 +1677,91 @@ export default function AdminApp({
                 />
               </div>
             )}
+
+            {isUnified && activeSection === 'overview' && (
+              <Card data-testid="admin-overview-summary">
+                <CardHeader className="border-b border-slate-100">
+                  <div className="min-w-0">
+                    <CardTitle>{isEn ? 'Service & SLO Summary' : 'Tóm tắt dịch vụ & SLO'}</CardTitle>
+                    <CardDescription>
+                      {isEn
+                        ? `${formatNumber(archivedServices.length, 0, locale)} archived endpoints preserved.`
+                        : `${formatNumber(archivedServices.length, 0, locale)} endpoint đã lưu trữ được giữ nguyên.`}
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <Button size="sm" onClick={() => setSection('services')}>
+                      <ServerCog className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isEn ? 'Manage services' : 'Quản lý dịch vụ'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setSection('discovery')}>
+                      <Radar className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isEn ? 'Discovery' : 'Khám phá'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setSection('workspaces')}>
+                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isEn ? 'Workspaces' : 'Không gian'}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-4">
+                  {servicesError ? (
+                    <ErrorBanner error={servicesError} isEn={isEn} onRetry={() => void loadServices()} onExit={onExit} />
+                  ) : servicesLoading ? (
+                    <p className="py-6 text-center text-sm text-slate-500" role="status">
+                      {isEn ? 'Loading services…' : 'Đang tải danh sách dịch vụ…'}
+                    </p>
+                  ) : services.length === 0 ? (
+                    <div className="py-6 text-center space-y-3" role="status">
+                      <p className="text-sm text-slate-600">
+                        {isEn ? 'No monitored endpoints configured yet.' : 'Chưa có endpoint nào được cấu hình.'}
+                      </p>
+                      <Button size="sm" onClick={() => { setSection('services'); openCreateEditor(); }}>
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        {isEn ? 'Add endpoint' : 'Thêm endpoint'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-slate-100">
+                      {services.slice(0, 6).map((svc) => (
+                        <li key={serviceKey(svc)} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-semibold text-slate-900">{svc.name}</span>
+                            {isCoreService(svc) && (
+                              <Badge tone="orange" className="text-[11px]">
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                {isEn ? 'Core' : 'Lõi'}
+                              </Badge>
+                            )}
+                            <EndpointCell method={svc.method} route={svc.route} />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 tabular-nums">
+                            <span>p95 ≤ {formatNumber(svc.p95_ms, 0, locale)} ms</span>
+                            <span>{isEn ? 'Error' : 'Lỗi'} ≤ {formatNumber(svc.error_rate_pct, 2, locale)}%</span>
+                            <Badge tone={svc.enabled ? 'success' : 'neutral'} dot={svc.enabled} className="text-[11px]">
+                              {svc.enabled ? (isEn ? 'Enabled' : 'Đang bật') : (isEn ? 'Disabled' : 'Tạm tắt')}
+                            </Badge>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {isUnified &&
+              (activeSection === 'sources' ||
+                activeSection === 'access' ||
+                activeSection === 'notifications' ||
+                activeSection === 'audit') && (
+                <PreferencePanel
+                  key={activeSection}
+                  section={activeSection as PreferenceSection}
+                  request={request}
+                  isEn={isEn}
+                />
+              )}
 
             {isLegacyEcommerce && <EcommerceCoreServicesCard isEn={isEn} />}
 
