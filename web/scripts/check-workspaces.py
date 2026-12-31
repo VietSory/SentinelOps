@@ -41,7 +41,7 @@ LOGIN_INPUT = 'input[aria-label="API access token"]'
 WS_TRIGGER_LABEL = re.compile(r"(quản lý workspace|manage workspace)", re.I)
 ADMIN_SETTINGS_LABEL = re.compile(r"^(cấu hình admin|admin settings)$", re.I)
 NAV_OVERVIEW_LABEL = re.compile(r"(tổng quan|overview)", re.I)
-NAV_WORKSPACES_LABEL = re.compile(r"(workspaces?|không gian làm việc)", re.I)
+NAV_WORKSPACES_LABEL = re.compile(r"(workspaces?|không gian)", re.I)
 NAV_SERVICES_LABEL = re.compile(r"(dịch vụ|services)", re.I)
 NAV_DISCOVERY_LABEL = re.compile(r"(khám phá|discovery)", re.I)
 TAB_ARCHIVED_LABEL = re.compile(r"(đã lưu trữ|archived)", re.I)
@@ -506,12 +506,12 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             if EDU_SERVICE in ecom_ops_text or EDU_ROUTE in ecom_ops_text:
                 raise AssertionError("Education endpoint leaked into Ecommerce Operations")
             if ecom_feed_off:
+                for svc in CORE_SERVICES:
+                    expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 if forbidden_seen:
                     raise AssertionError(f"Ecommerce polled disabled feed endpoints: {sorted(set(forbidden_seen))}")
                 if 200 not in ops_ws_statuses:
                     raise AssertionError(f"Ecommerce Ops did not receive HTTP 200 from GET {OPS_WORKSPACE_PATH}")
-                for svc in CORE_SERVICES:
-                    expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 results["checks"]["ecommerce_ops_workspace_mode"] = True
             _check_no_overflow(ops, "ecommerce-ops")
             _assert_no_admin_settings_on_ops(ops, "ecommerce-ops")
