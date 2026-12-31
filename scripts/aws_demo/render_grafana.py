@@ -196,9 +196,9 @@ enabled = false
     if without_oom_workload:
         original = json.loads(dashboards['sentinelops-oom.json'])
         content = (
-            '## Workload OOM demo hiện không hoạt động\n\n'
-            'Môi trường này chưa triển khai workload OOM demo nên chưa có dữ liệu đo '
-            'lường hoặc sự kiện OOM nào được ghi nhận. Bảng này không hiển thị số liệu giả lập.\n\n'
+            '## Theo dõi OOM hiện không hoạt động\n\n'
+            'Cụm này chưa chạy tác vụ kiểm thử giới hạn bộ nhớ. '
+            'Dữ liệu sẽ có sau khi triển khai tác vụ và bật bảng theo dõi OOM.\n\n'
             'Xem các dashboard đang hoạt động:\n\n'
             '- [SLO / SLA](/grafana/d/sentinelops-slo/)\n'
             '- [Sức khỏe nghiệp vụ và sự cố](/grafana/d/sentinelops-incidents/)\n'

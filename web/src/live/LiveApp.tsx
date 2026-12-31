@@ -1190,7 +1190,9 @@ export default function LiveApp() {
                     <h1 ref={adminHeadingRef} tabIndex={-1} className="text-lg font-semibold text-red-900 focus:outline-none">{tr('Không có quyền truy cập Admin (403)','Admin access denied (403)')}</h1>
                     <Badge tone="critical">HTTP 403</Badge>
                   </div>
-                  <p className="text-sm text-red-800 break-words [overflow-wrap:anywhere]">{tr(`Phiên hiện tại không có quyền quản trị (${adminScope}). Phiên Operations vẫn được giữ nguyên. Quay lại Operations hoặc đổi tài khoản.`,`The current session does not have admin access (${adminScope}). Your Operations session remains active. Return to Operations or switch accounts.`)}</p>
+                  <p className="text-sm text-red-800 break-words [overflow-wrap:anywhere]">{mode==='manual'
+                    ?tr('Token này không có quyền quản trị. Khi quay lại Operations, hãy đăng nhập lại bằng token Operations.','This token does not grant admin access. Sign in again with your Operations token when returning to Operations.')
+                    :tr(`Phiên hiện tại không có quyền quản trị (${adminScope}). Phiên Operations vẫn được giữ nguyên. Quay lại Operations hoặc đổi tài khoản.`,`The current session does not have admin access (${adminScope}). Your Operations session remains active. Return to Operations or switch accounts.`)}</p>
                 </div>
               </div>
               <div className="flex flex-wrap gap-3">

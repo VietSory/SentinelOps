@@ -1,0 +1,8 @@
+# Optional overlay. The build context contains only the two approved model artifacts.
+ARG LIVE_IMAGE
+FROM ${LIVE_IMAGE}
+COPY --chmod=0444 alibaba-v2022/manifest.json alibaba-v2022/detector.joblib alibaba-v2022/risk.json alibaba-v2022/report.json /opt/latency/alibaba-v2022/
+COPY --chmod=0444 fit/b/fit.json /opt/latency/fit/b/fit.json
+ENV SENTINELOPS_EXTERNAL_ML_BUNDLE=/opt/latency/alibaba-v2022 \
+    SENTINELOPS_EXTERNAL_LANE_B_ROOT=/opt/latency
+RUN /opt/venv/bin/python -B -c 'from pathlib import Path; from sentinelops.admin.latency_model import load_external_bundle, load_lane_b; root = Path("/opt/latency"); load_external_bundle(root / "alibaba-v2022"); load_lane_b(root)'
