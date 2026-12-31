@@ -90,6 +90,7 @@ def _convert_admin(db: sqlite3.Connection, pair: str, now: str) -> tuple[dict, d
         CREATE TABLE admin_endpoints (
             endpoint_id TEXT PRIMARY KEY, name TEXT NOT NULL, method TEXT NOT NULL,
             route TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
+            archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
             UNIQUE(name,method,route)
         );
         CREATE TABLE admin_endpoint_history (
@@ -121,7 +122,8 @@ def _convert_admin(db: sqlite3.Connection, pair: str, now: str) -> tuple[dict, d
             identity = (name, config["method"], config["route"])
             key = endpoint_id(*identity)
             if identity not in configs:
-                db.execute("INSERT INTO admin_endpoints VALUES (?,?,?,?,?)", (key, *identity, index))
+                db.execute("INSERT INTO admin_endpoints (endpoint_id,name,method,route,revision) VALUES (?,?,?,?,?)",
+                           (key, *identity, index))
             db.execute("INSERT INTO admin_endpoint_history VALUES (?,?,?,?,?)",
                        (key, index, event["config_json"], event["actor"], event["at"]))
             revisions[name, index] = config

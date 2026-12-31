@@ -9,6 +9,8 @@ export interface Service {
   error_rate_pct: number;
   enabled: boolean;
   revision: number;
+  core?: boolean;
+  archived?: boolean;
 }
 
 export interface ServiceHistoryEntry {
@@ -42,6 +44,7 @@ export type AdminRequestFn = (path: string, init?: RequestInit) => Promise<Respo
 
 export interface AdminAppProps {
   endpointsEnabled?: boolean;
+  managementEnabled?: boolean;
   workspace?: WorkspaceInfo | null;
   workspaces?: readonly WorkspaceInfo[];
   onSwitchWorkspace?: (target: WorkspaceInfo) => void;
@@ -93,11 +96,25 @@ export const SERVICE_NAME_MAX_LENGTH = 63;
 export const ROUTE_MAX_LENGTH = 256;
 export const ROUTE_PATTERN = /^\/[A-Za-z0-9._~:/{}-]*$/;
 
-export const CORE_SERVICES = new Set([
-  'checkout-service',
-  'payment-service',
-  'inventory-service',
-]);
+export const ECOMMERCE_CORE_ROUTES: Record<string, { method: string; route: string }> = {
+  'checkout-service': { method: 'POST', route: '/v1/checkout' },
+  'payment-service': { method: 'POST', route: '/v1/payments/charge' },
+  'inventory-service': { method: 'GET', route: '/v1/inventory/{sku}' },
+};
+
+export const CORE_SERVICES = new Set(Object.keys(ECOMMERCE_CORE_ROUTES));
+
+export function isCoreService(
+  item: Pick<Service, 'name' | 'method' | 'route'> & { core?: boolean },
+): boolean {
+  if (item.core === true) return true;
+  const spec = ECOMMERCE_CORE_ROUTES[item.name];
+  return (
+    Boolean(spec) &&
+    spec.method === item.method.trim().toUpperCase() &&
+    spec.route === item.route.trim()
+  );
+}
 
 export const EXCLUDED_ROUTES = new Set([
   '__unmatched__',
@@ -151,7 +168,9 @@ export function isValidService(raw: unknown): raw is Service {
     typeof s.enabled === 'boolean' &&
     typeof s.revision === 'number' &&
     Number.isSafeInteger(s.revision) &&
-    s.revision >= 1
+    s.revision >= 1 &&
+    (s.core === undefined || typeof s.core === 'boolean') &&
+    (s.archived === undefined || typeof s.archived === 'boolean')
   );
 }
 
@@ -192,9 +211,14 @@ export function isValidVerifyResponse(raw: unknown): raw is VerifyResponse {
 
 export function validateServiceName(
   rawName: string,
-  options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
+  options: {
+    isEditing: boolean;
+    existingNames: ReadonlySet<string>;
+    isEn: boolean;
+    allowCore?: boolean;
+  },
 ): string | undefined {
-  const { isEditing, existingNames, isEn } = options;
+  const { isEditing, existingNames, isEn, allowCore = false } = options;
   const name = rawName.trim();
   if (!name) {
     return isEn ? 'Service name is required.' : 'Cần nhập tên service.';
@@ -204,7 +228,7 @@ export function validateServiceName(
       ? 'Use lowercase slug (a-z, 0-9, single "-"), 1–63 chars.'
       : 'Chỉ dùng slug chữ thường (a-z, 0-9, dấu "-" đơn), dài 1–63 ký tự.';
   }
-  if (CORE_SERVICES.has(name)) {
+  if (CORE_SERVICES.has(name) && !(isEditing && allowCore)) {
     return isEn
       ? `"${name}" is a reserved core service and cannot be registered here.`
       : `"${name}" là service cốt lõi mặc định, không thể đăng ký tại đây.`;
@@ -261,7 +285,12 @@ export function validateEndpointRoute(rawRoute: string, isEn: boolean): string |
 
 export function validateEndpointDraft(
   draft: Pick<ServiceDraft, 'name' | 'method' | 'route'>,
-  options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
+  options: {
+    isEditing: boolean;
+    existingNames: ReadonlySet<string>;
+    isEn: boolean;
+    allowCore?: boolean;
+  },
 ): Pick<ServiceFieldErrors, 'name' | 'method' | 'route'> {
   const errors: Pick<ServiceFieldErrors, 'name' | 'method' | 'route'> = {};
   const nameErr = validateServiceName(draft.name, options);
@@ -275,7 +304,12 @@ export function validateEndpointDraft(
 
 export function validateServiceDraft(
   draft: ServiceDraft,
-  options: { isEditing: boolean; existingNames: ReadonlySet<string>; isEn: boolean },
+  options: {
+    isEditing: boolean;
+    existingNames: ReadonlySet<string>;
+    isEn: boolean;
+    allowCore?: boolean;
+  },
 ): ServiceFieldErrors {
   const { isEn } = options;
   const errors: ServiceFieldErrors = validateEndpointDraft(draft, options);

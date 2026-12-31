@@ -40,6 +40,13 @@ WORKSPACES = ("ecommerce", "education")
 LOGIN_INPUT = 'input[aria-label="API access token"]'
 WS_TRIGGER_LABEL = re.compile(r"(quản lý workspace|manage workspace)", re.I)
 ADMIN_SETTINGS_LABEL = re.compile(r"^(cấu hình admin|admin settings)$", re.I)
+NAV_OVERVIEW_LABEL = re.compile(r"(tổng quan|overview)", re.I)
+NAV_WORKSPACES_LABEL = re.compile(r"(workspaces?|không gian)", re.I)
+NAV_SERVICES_LABEL = re.compile(r"(dịch vụ|services)", re.I)
+NAV_DISCOVERY_LABEL = re.compile(r"(khám phá|discovery)", re.I)
+TAB_ARCHIVED_LABEL = re.compile(r"(đã lưu trữ|archived)", re.I)
+BTN_ARCHIVE_LABEL = re.compile(r"^(lưu trữ|archive)$", re.I)
+BTN_RESTORE_LABEL = re.compile(r"^(khôi phục|restore)$", re.I)
 
 
 def _redact(text: str, secrets: set[str]) -> str:
@@ -287,6 +294,36 @@ def _rename_workspace(page: Page, expected_port: int, new_name: str, expected_re
     return body
 
 
+def _open_admin_section(page: Page, pattern: re.Pattern[str], label: str) -> None:
+    nav = page.locator("nav:visible").first
+    btn = nav.get_by_role("button", name=pattern).first
+    expect(btn).to_be_visible(timeout=10000)
+    btn.click()
+    page.wait_for_load_state("networkidle", timeout=10000)
+    expect(btn).to_have_attribute("aria-current", "page", timeout=5000)
+    _check_no_overflow(page, label)
+
+
+def _check_management_nav_and_archive(page: Page, label: str, *, expect_core_guarded: bool) -> None:
+    nav = page.locator("nav:visible").first
+    for pattern in (NAV_OVERVIEW_LABEL, NAV_WORKSPACES_LABEL, NAV_SERVICES_LABEL, NAV_DISCOVERY_LABEL):
+        expect(nav.get_by_role("button", name=pattern).first).to_be_visible(timeout=10000)
+    _open_admin_section(page, NAV_SERVICES_LABEL, f"{label}-services")
+    if expect_core_guarded:
+        for svc in CORE_SERVICES:
+            row = page.locator("table tbody tr", has_text=svc).first
+            expect(row).to_be_visible(timeout=10000)
+            expect(row.get_by_role("button", name=BTN_ARCHIVE_LABEL)).to_have_count(0)
+    # Verify Archived tab renders cleanly and exposes no unexpected errors.
+    archived_tab = page.get_by_role("tab", name=TAB_ARCHIVED_LABEL).first
+    if archived_tab.count() and archived_tab.is_visible():
+        archived_tab.click()
+        page.wait_for_load_state("networkidle", timeout=5000)
+        all_tab = page.get_by_role("tab", name=re.compile(r"(tất cả|all)", re.I)).first
+        if all_tab.count() and all_tab.is_visible():
+            all_tab.click()
+
+
 def _ensure_edu_endpoint(page: Page, browser_port: int, edu_origin: str, edu_port: int, token: str) -> None:
     _assert_local_origin(page.url, browser_port)
     if not _has_edu_endpoint(page, edu_origin, edu_port, token):
@@ -325,7 +362,9 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
     ecom_auth = _fetch_auth_config(ecom["origin"], "ecommerce", ecom["port"])
     ecom_ws = ecom_auth["workspace"]
     ecom_feed_off = ecom_auth.get("commerce_feed_configured") is False
-    _fetch_auth_config(edu["origin"], "education", edu["port"])
+    ecom_mgmt = ecom_auth.get("management_enabled") is True
+    edu_auth = _fetch_auth_config(edu["origin"], "education", edu["port"])
+    edu_mgmt = edu_auth.get("management_enabled") is True
     out_dir.mkdir(parents=True, exist_ok=True)
     page_errors: list[str] = []
     console_errors: list[str] = []
@@ -374,8 +413,14 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             admin_start_url = f"{ecom['origin']}/ui/admin/?lang=vi"
             page.goto(admin_start_url, wait_until="networkidle")
             _login(page, ecom["admin"], ecom["port"])
-            for svc in CORE_SERVICES:
-                expect(page.get_by_text(svc).first).to_be_visible(timeout=10000)
+            if ecom_mgmt:
+                _check_management_nav_and_archive(page, "ecommerce-admin", expect_core_guarded=True)
+                _open_admin_section(page, NAV_WORKSPACES_LABEL, "ecommerce-admin-workspaces")
+                expect(page.get_by_test_id("workspace-settings-card")).to_be_visible(timeout=10000)
+                results["checks"]["ecommerce_management_enabled"] = True
+            else:
+                for svc in CORE_SERVICES:
+                    expect(page.get_by_text(svc).first).to_be_visible(timeout=10000)
             _check_no_overflow(page, "ecommerce-admin")
             results["checks"]["ecommerce_core_services"] = list(CORE_SERVICES)
 
@@ -386,6 +431,8 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             page.reload(wait_until="networkidle")
             if page.locator(LOGIN_INPUT).is_visible():
                 _login(page, ecom["admin"], ecom["port"])
+            if ecom_mgmt:
+                _open_admin_section(page, NAV_WORKSPACES_LABEL, "ecommerce-admin-workspaces-reload")
             expect(page.get_by_text(target_name).first).to_be_visible(timeout=10000)
             persisted = _fetch_auth_config(ecom["origin"], "ecommerce", ecom["port"])["workspace"]
             if persisted["name"] != target_name or persisted["revision"] != renamed["revision"]:
@@ -414,6 +461,9 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             page.on("request", on_edu_admin_req)
             _login(page, edu["admin"], ecom["port"])
             _visible_workspace_trigger(page, "education-admin")
+            if edu_mgmt:
+                _check_management_nav_and_archive(page, "education-admin", expect_core_guarded=False)
+                results["checks"]["education_management_enabled"] = True
             _ensure_edu_endpoint(page, ecom["port"], edu["origin"], edu["port"], edu["admin"])
             assert_edu_prefix(edu_admin_paths, "/v1/admin/", "education-admin")
             if ecom_token_leaks:
@@ -456,12 +506,12 @@ def _run_checks(cfg: dict[str, dict[str, Any]], secrets: set[str], out_dir: Path
             if EDU_SERVICE in ecom_ops_text or EDU_ROUTE in ecom_ops_text:
                 raise AssertionError("Education endpoint leaked into Ecommerce Operations")
             if ecom_feed_off:
+                for svc in CORE_SERVICES:
+                    expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 if forbidden_seen:
                     raise AssertionError(f"Ecommerce polled disabled feed endpoints: {sorted(set(forbidden_seen))}")
                 if 200 not in ops_ws_statuses:
                     raise AssertionError(f"Ecommerce Ops did not receive HTTP 200 from GET {OPS_WORKSPACE_PATH}")
-                for svc in CORE_SERVICES:
-                    expect(ops.locator("main").get_by_text(svc).first).to_be_visible(timeout=10000)
                 results["checks"]["ecommerce_ops_workspace_mode"] = True
             _check_no_overflow(ops, "ecommerce-ops")
             _assert_no_admin_settings_on_ops(ops, "ecommerce-ops")

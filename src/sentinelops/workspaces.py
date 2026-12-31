@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+from tempfile import NamedTemporaryFile
 
 from fastapi import Depends, FastAPI
 from starlette.responses import JSONResponse
@@ -21,6 +22,7 @@ from sentinelops.api_settings import Settings
 from sentinelops.workspace_directory import WorkspaceConflict, WorkspaceDirectory
 
 EDUCATION_PROXY_PREFIX = "/v1/workspaces/education"
+ECOMMERCE_ADMIN_MARKER = "ecommerce-admin.initialized"
 _UNSAFE_PROXY_RAW = re.compile(rb"(?:%2e|%2f|%5c|\\|[\x00-\x1f\x7f\s])", re.IGNORECASE)
 
 
@@ -124,17 +126,23 @@ def _settings(profile, root, dist, env):
                   admin_token=env.get(prefix + "ADMIN_TOKEN"), operator_token=env.get(prefix + "OPERATOR_TOKEN"))
     if not common["admin_token"] or not common["operator_token"]:
         raise ValueError(f"Missing {prefix}ADMIN_TOKEN or {prefix}OPERATOR_TOKEN")
+    folder = root / key
+    if folder.is_symlink():
+        raise ValueError("Workspace folders cannot be symlinks")
     if profile["kind"] == "ecommerce":
         # The original commerce adapters must never be inherited by an external workspace.
-        return Settings(**common, control_database_url=env.get("CONTROL_DATABASE_URL"),
+        prom_port = profile.get("prometheus_port", 9092)
+        jaeger_port = profile.get("jaeger_port", 16688)
+        return Settings(**common, admin_endpoints_enabled=True,
+                        admin_database_path=str(folder / "admin.db"),
+                        admin_prometheus_url=f"http://127.0.0.1:{prom_port}",
+                        admin_jaeger_url=f"http://127.0.0.1:{jaeger_port}",
+                        control_database_url=env.get("CONTROL_DATABASE_URL"),
                         api_token=env.get("SENTINELOPS_API_TOKEN"),
                         action_database_url=env.get("SENTINELOPS_ACTION_READ_DATABASE_URL"),
                         runbook_proposal_store=env.get("SENTINELOPS_RUNBOOK_PROPOSAL_STORE"),
                         incident_artifact_store=env.get("SENTINELOPS_INCIDENT_ARTIFACT_STORE"),
                         health_artifact_store=env.get("SENTINELOPS_HEALTH_ARTIFACT_STORE"))
-    folder = root / key
-    if folder.is_symlink():
-        raise ValueError("Workspace folders cannot be symlinks")
     return Settings(**common, admin_endpoints_enabled=True,
                     admin_database_path=str(folder / "admin.db"),
                     admin_prometheus_url=f"http://127.0.0.1:{profile['prometheus_port']}",
@@ -149,6 +157,31 @@ def _check_store(path: Path) -> None:
         file = path.with_name(path.name + suffix)
         if file.is_symlink() or (file.exists() and (not file.is_file() or file.stat().st_nlink != 1)):
             raise ValueError("Workspace stores cannot be linked or shared")
+
+
+def _write_marker(path: Path) -> None:
+    _check_store(path)
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", dir=path.parent, prefix=".marker-", delete=False, encoding="utf-8") as tmp:
+        tmp_path = Path(tmp.name)
+        json.dump({"version": 1, "workspace": "ecommerce"}, tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    try:
+        tmp_path.chmod(0o600)
+        try:
+            os.link(tmp_path, path)
+        except FileExistsError:
+            pass
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def prepare_workspaces(profiles, root: Path, dist: Path, env):
@@ -167,10 +200,17 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
         kind = item["kind"]
         if kind != (key if key in ("ecommerce", "education") else "external"):
             raise ValueError("Reserved workspace kind")
-        extra = set() if kind == "ecommerce" else {"prometheus_port", "jaeger_port"}
-        if item.keys() != fields | extra:
-            raise ValueError("Invalid workspace settings")
-        for field in {"port"} | extra:
+        if kind == "ecommerce":
+            optional = {"prometheus_port", "jaeger_port"}
+            if not (fields <= item.keys() <= fields | optional):
+                raise ValueError("Invalid workspace settings")
+            port_fields = {"port"} | (item.keys() & optional)
+        else:
+            extra = {"prometheus_port", "jaeger_port"}
+            if item.keys() != fields | extra:
+                raise ValueError("Invalid workspace settings")
+            port_fields = {"port"} | extra
+        for field in port_fields:
             port = item[field]
             if type(port) is not int or not 1 <= port <= 65535 or port in ports:
                 raise ValueError("Every listener and telemetry source needs a distinct port")
@@ -186,6 +226,9 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
 
     catalog = root / "directory.db"
     _check_store(catalog)
+    ecommerce_marker = root / ECOMMERCE_ADMIN_MARKER
+    if "ecommerce" in configs:
+        _check_store(ecommerce_marker)
     stores = {key: Path(settings.admin_database_path) for key, settings in configs.items()
               if settings.admin_database_path}
     for path in stores.values():
@@ -196,9 +239,16 @@ def prepare_workspaces(profiles, root: Path, dist: Path, env):
     directory = WorkspaceDirectory(catalog, public)
     pairs = set()
     for key, path in stores.items():
-        if not path.exists() and key not in directory.created_ids:
-            raise ValueError(f"Workspace store missing for {key}. Restore its original database pair.")
+        partial = slo_path(path).exists() or path.with_name(path.name + ".pair.json").exists()
+        if not path.exists():
+            if key == "ecommerce":
+                if ecommerce_marker.exists() or partial:
+                    raise ValueError("Workspace store missing for ecommerce. Restore its original database pair.")
+            elif key not in directory.created_ids:
+                raise ValueError(f"Workspace store missing for {key}. Restore its original database pair.")
         pair = verify_pair(path) if path.exists() else prepare_pair(path)
+        if key == "ecommerce":
+            _write_marker(ecommerce_marker)
         if pair in pairs:
             raise ValueError("Workspace database pairs must be distinct")
         pairs.add(pair)

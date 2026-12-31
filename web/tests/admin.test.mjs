@@ -516,3 +516,114 @@ test('endpoint API separates sibling routes, sends optimistic If-Match, rejects 
   assert.equal((await fetchEndpointHistory(history(first),first)).items[0].config.endpoint_id,first.endpoint_id);
   await assert.rejects(fetchEndpointHistory(history(second),first), /Invalid endpoint history/);
 });
+
+test('unified services: core detection, allowCore validation, archive DELETE, archived list, and restore PUT', async () => {
+  const { ECOMMERCE_CORE_ROUTES, isCoreService } = await server.ssrLoadModule('/src/admin/types.ts');
+  const { archiveEndpoint, restoreArchivedEndpoint } = await server.ssrLoadModule('/src/admin/api.ts');
+
+  // Exact BUSINESS_ROUTES match
+  assert.deepEqual(ECOMMERCE_CORE_ROUTES, {
+    'checkout-service': { method: 'POST', route: '/v1/checkout' },
+    'payment-service': { method: 'POST', route: '/v1/payments/charge' },
+    'inventory-service': { method: 'GET', route: '/v1/inventory/{sku}' },
+  });
+  assert.equal(isCoreService({ name: 'checkout-service', method: 'POST', route: '/v1/checkout' }), true);
+  assert.equal(isCoreService({ name: 'checkout-service', method: 'GET', route: '/v1/checkout' }), false);
+  assert.equal(isCoreService({ name: 'custom-api', method: 'POST', route: '/v1/custom', core: true }), true);
+  assert.equal(isCoreService({ name: 'custom-api', method: 'POST', route: '/v1/custom' }), false);
+
+  // Core edit allowed only with isEditing + allowCore
+  assert.deepEqual(
+    validateServiceDraft(
+      { name: 'checkout-service', method: 'POST', route: '/v1/checkout', p95_ms: '400', error_rate_pct: '1.5', enabled: true },
+      { isEditing: true, existingNames: new Set(), isEn: true, allowCore: true },
+    ),
+    {},
+  );
+  assert.ok(
+    validateServiceDraft(
+      { name: 'checkout-service', method: 'POST', route: '/v1/checkout', p95_ms: '400', error_rate_pct: '1.5', enabled: true },
+      { isEditing: false, existingNames: new Set(), isEn: true, allowCore: true },
+    ).name,
+  );
+
+  // Archived list pagination uses ?archived=true
+  const epId = 'ep-' + 'a'.repeat(32);
+  const activeItem = { ...SAMPLE_SERVICE, endpoint_id: epId, revision: 2, enabled: true };
+  const archivedItem = { ...activeItem, revision: 3, enabled: false, archived: true };
+  const seenPaths = [];
+  const archived = await fetchServices(
+    async (path) => {
+      seenPaths.push(path);
+      return jsonResponse({ total: 1, items: [archivedItem] });
+    },
+    undefined,
+    true,
+    true,
+  );
+  assert.equal(seenPaths[0], '/v1/admin/endpoints?limit=100&offset=0&archived=true');
+  assert.deepEqual(archived, [archivedItem]);
+
+  // Archive non-core sends DELETE with quoted If-Match revision and validates updated config
+  const deleted = await archiveEndpoint(async (path, init) => {
+    assert.equal(path, `/v1/admin/endpoints/${epId}`);
+    assert.equal(init.method, 'DELETE');
+    assert.equal(init.headers['If-Match'], '"2"');
+    return jsonResponse(archivedItem, 200);
+  }, activeItem);
+  assert.equal(deleted.revision, 3);
+  assert.equal(deleted.archived, true);
+
+  // Conflict propagates as conflict error
+  await assert.rejects(
+    archiveEndpoint(async () => jsonResponse({}, 412), activeItem),
+    (e) => e.kind === 'conflict',
+  );
+
+  // Restore sends PUT with same key/revision and enabled: true
+  const restored = await restoreArchivedEndpoint(async (path, init) => {
+    assert.equal(path, `/v1/admin/endpoints/${epId}`);
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.headers['If-Match'], '"3"');
+    const body = JSON.parse(init.body);
+    assert.equal(body.endpoint_id, epId);
+    assert.equal(body.enabled, true);
+    return jsonResponse({ ...archivedItem, revision: 4, enabled: true, archived: false }, 200);
+  }, archivedItem);
+  assert.equal(restored.revision, 4);
+  assert.equal(restored.enabled, true);
+});
+
+test('AdminApp shows Archived tab only when endpointsEnabled and keeps Education presets', () => {
+  const edu = { id: 'education', name: 'Campus', kind: 'education', port: 18001, revision: 1 };
+  const unifiedHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      null,
+      React.createElement(AdminApp, {
+        endpointsEnabled: true,
+        workspace: edu,
+        request: async () => jsonResponse({ items: [], total: 0 }),
+        onExit: () => {},
+      }),
+    ),
+  );
+  assert.match(unifiedHtml, /Đã lưu trữ/);
+  assert.match(unifiedHtml, /Thêm endpoint/);
+  assert.match(unifiedHtml, /education-suggested-services/);
+
+  const legacyEduHtml = renderToStaticMarkup(
+    React.createElement(
+      LocaleProvider,
+      null,
+      React.createElement(AdminApp, {
+        endpointsEnabled: false,
+        workspace: edu,
+        request: async () => jsonResponse({ items: [] }),
+        onExit: () => {},
+      }),
+    ),
+  );
+  assert.doesNotMatch(legacyEduHtml, /Đã lưu trữ/);
+  assert.match(legacyEduHtml, /Thêm dịch vụ/);
+});

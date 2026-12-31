@@ -126,8 +126,8 @@ export function EcommerceCoreServicesCard({ isEn }: { isEn: boolean }) {
           <CardTitle>{isEn ? 'Fixed core services' : 'Ba dịch vụ lõi cố định'}</CardTitle>
           <CardDescription>
             {isEn
-              ? 'Read-only platform services. Adding or editing endpoints is disabled in this workspace.'
-              : 'Dịch vụ lõi mặc định ở chế độ chỉ đọc. Không thêm hoặc sửa endpoint tại workspace này.'}
+              ? 'These three services have protected identities. Monitoring settings are managed separately.'
+              : 'Tên và đường dẫn của ba dịch vụ lõi được bảo vệ. Cấu hình giám sát được quản lý riêng.'}
           </CardDescription>
         </div>
         <Badge tone="neutral" className="shrink-0">

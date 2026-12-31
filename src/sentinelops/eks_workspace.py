@@ -8,14 +8,16 @@ from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
 from sentinelops.admin.migration import prepare_pair, slo_path, verify_pair
-from sentinelops.admin.registry import AdminServiceRegistry, endpoint_id
+from sentinelops.admin.registry import AdminServiceRegistry, ServiceNotFound, endpoint_id
 from sentinelops.api import create_app
 from sentinelops.api_settings import LOCAL_ENVIRONMENTS, Settings
 from sentinelops.ui.routes import ASSETS
 from sentinelops.workspace_directory import WorkspaceDirectory
 from sentinelops.workspaces import (
+    ECOMMERCE_ADMIN_MARKER,
     Workspace,
     _check_store,
+    _write_marker,
     is_education_proxy_path,
     strip_education_proxy_prefix,
 )
@@ -26,6 +28,8 @@ EDUCATION_ENDPOINTS = (
     ("grade-service", "GET", "/v1/grades"),
     ("tuition-service", "GET", "/v1/tuition/estimate"),
 )
+ECOMMERCE_PROMETHEUS_URL = "http://prometheus.sentinelops-b-actions.svc.cluster.local:9090"
+ECOMMERCE_JAEGER_URL = "http://jaeger.sentinelops-b-actions.svc.cluster.local:16686"
 
 
 def workspace_origins(shop: str, school: str) -> dict[str, str]:
@@ -70,24 +74,74 @@ class _WorkspaceBoundaryMiddleware:
         return await self.app(scope, receive, send)
 
 
-def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
+def _list_all_endpoint_ids(registry: AdminServiceRegistry) -> set[str]:
+    existing: set[str] = set()
+    offset = 0
+    while True:
+        page = registry.list_endpoints(limit=100, offset=offset)
+        items = page["items"]
+        existing.update(row["endpoint_id"] for row in items)
+        offset += len(items)
+        if not items or offset >= page["total"]:
+            return existing
+
+
+def _endpoint_exists(registry: AdminServiceRegistry, key: str, existing: set[str]) -> bool:
+    if key in existing:
+        return True
+    try:
+        registry.endpoint_history(key, limit=1)
+        return True
+    except ServiceNotFound:
+        return False
+
+
+def _workspace_registry(
+    path: Path,
+    *,
+    label: str,
+    first_start: bool,
+    allow_core: bool = False,
+    seed_endpoints: tuple[tuple[str, str, str], ...] = (),
+    marker: Path | None = None,
+) -> AdminServiceRegistry:
     for file in (path, slo_path(path), path.with_name(path.name + ".pair.json")):
         _check_store(file)
+    if marker is not None:
+        _check_store(marker)
+    partial = slo_path(path).exists() or path.with_name(path.name + ".pair.json").exists()
     if path.exists():
         verify_pair(path)
+    elif marker is not None:
+        if marker.exists() or partial:
+            raise ValueError(f"{label} workspace store missing. Restore the original database pair.")
+        prepare_pair(path)
     elif first_start:
         prepare_pair(path)
     else:
-        raise ValueError("Education workspace store missing. Restore the original database pair.")
-    registry = AdminServiceRegistry(path, endpoints_enabled=True)
-    # Reconcile only missing rows so an interrupted bootstrap can resume.
-    # A disabled endpoint is intentional and must never be re-enabled here.
-    existing = {row["endpoint_id"] for row in registry.list_endpoints()["items"]}
-    for name, method, route in EDUCATION_ENDPOINTS:
-        if endpoint_id(name, method, route) not in existing:
-            registry.save_endpoint(dict(name=name, method=method, route=route, revision=0,
-                                        p95_ms=300, error_rate_pct=1, enabled=True), actor="eks-bootstrap")
+        raise ValueError(f"{label} workspace store missing. Restore the original database pair.")
+    registry = (
+        AdminServiceRegistry(path, endpoints_enabled=True, allow_core=True)
+        if allow_core
+        else AdminServiceRegistry(path, endpoints_enabled=True)
+    )
+    if seed_endpoints:
+        # Reconcile only missing rows so an interrupted bootstrap can resume.
+        # Disabled or archived endpoints still exist in history and must never be resurrected.
+        existing = _list_all_endpoint_ids(registry)
+        for name, method, route in seed_endpoints:
+            if not _endpoint_exists(registry, endpoint_id(name, method, route), existing):
+                registry.save_endpoint(dict(name=name, method=method, route=route, revision=0,
+                                            p95_ms=300, error_rate_pct=1, enabled=True), actor="eks-bootstrap")
+    if marker is not None:
+        _write_marker(marker)
     return registry
+
+
+def _education_registry(path: Path, *, first_start: bool) -> AdminServiceRegistry:
+    return _workspace_registry(
+        path, label="Education", first_start=first_start, allow_core=False, seed_endpoints=EDUCATION_ENDPOINTS
+    )
 
 
 def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/workspace")) -> FastAPI:
@@ -110,12 +164,18 @@ def create_eks_app(settings: Settings | None = None, *, root: Path = Path("/work
     _check_store(catalog)
     settings = replace(settings, oidc=replace(settings.oidc, workspace_id=key),
                        admin_enabled=True, admin_ui_dist=str(ASSETS))
-    registry = None
+    path = root / "admin.db"
     if key == "education":
-        path = root / "admin.db"
         registry = _education_registry(path, first_start=not catalog.exists())
         settings = replace(settings, admin_endpoints_enabled=True, admin_database_path=str(path),
                            admin_prometheus_url="http://prometheus:9090", admin_jaeger_url="http://jaeger:16686")
+    else:
+        registry = _workspace_registry(
+            path, label="Ecommerce", first_start=not catalog.exists(),
+            allow_core=True, marker=root / ECOMMERCE_ADMIN_MARKER,
+        )
+        settings = replace(settings, admin_endpoints_enabled=True, admin_database_path=str(path),
+                           admin_prometheus_url=ECOMMERCE_PROMETHEUS_URL, admin_jaeger_url=ECOMMERCE_JAEGER_URL)
     # Publish the catalog only after bootstrap. If startup stops before that,
     # a retry may create a new pair or verify one already published.
     directory = WorkspaceDirectory(catalog, [dict(id=key, kind=key, name=key.capitalize(), port=443)])

@@ -324,7 +324,7 @@ def test_eks_workspace_stores_and_identity_are_isolated(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('workspace_id,host,canonical_services_status', [
     ('education', 'd222bbb.cloudfront.net', 401),
-    ('ecommerce', 'd111aaa.cloudfront.net', 404),
+    ('ecommerce', 'd111aaa.cloudfront.net', 401),
 ])
 def test_eks_workspace_does_not_emit_http_slash_redirects(
     monkeypatch, tmp_path, workspace_id, host, canonical_services_status

@@ -28,7 +28,7 @@ from sentinelops.admin.evaluation import (
     validate_bucket,
     validate_service_config,
 )
-from sentinelops.admin.registry import AdminServiceRegistry, endpoint_id
+from sentinelops.admin.registry import AdminServiceRegistry, CORE_SERVICES, endpoint_id
 from sentinelops.api_http import ApiError
 from sentinelops.contracts import utc_time
 from sentinelops.telemetry.core import timestamp
@@ -67,6 +67,7 @@ class DynamicSloRuntime:
         policy: DynamicSloPolicy | None = None,
         clock: Callable[[], datetime] | None = None,
         close_provider: bool = False,
+        skip_core: bool | None = None,
     ) -> None:
         if poll_interval_seconds is not None and (isinstance(poll_interval_seconds, bool) or poll_interval_seconds <= 0):
             raise ValueError("poll_interval_seconds must be a positive number or None")
@@ -80,6 +81,7 @@ class DynamicSloRuntime:
         self._evaluator: DynamicSloEvaluator | None = None
         self._db_lock = threading.Lock()
         self._endpoints = getattr(registry, "endpoints_enabled", False)
+        self._skip_core = bool(getattr(registry, "allow_core", False)) if skip_core is None else bool(skip_core)
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._cycle_lock: asyncio.Lock | None = None
@@ -264,7 +266,11 @@ class DynamicSloRuntime:
                             total = page["total"]
                         # Inserts may move an item to the next page. Poll a key only once per cycle.
                         seen = summary["services"].keys() | summary["errors"].keys()
-                        await asyncio.gather(*(poll(x) for x in page["items"] if x["endpoint_id"] not in seen))
+                        await asyncio.gather(*(
+                            poll(x) for x in page["items"]
+                            if x["endpoint_id"] not in seen
+                            and not (self._skip_core and x["name"] in CORE_SERVICES)
+                        ))
                         offset += len(page["items"])
                         if not page["items"] or offset >= total:
                             break

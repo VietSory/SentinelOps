@@ -363,6 +363,26 @@ def attach_workspaces(tf: dict, images: dict, api_docs: list, worker_docs: list)
     shop_ui['env'].extend(workspace_env('ecommerce'))
     shop_ui['volumeMounts'].append({'name': 'workspace', 'mountPath': '/workspace'})
     pod['volumes'].append({'name': 'workspace', 'persistentVolumeClaim': {'claimName': 'ecommerce-workspace'}})
+    notifier = next((c for c in pod['containers'] if c['name'] == 'notifier'), None)
+    if notifier is not None:
+        from sentinelops.notifications import TOPIC_ARN
+
+        notifier.setdefault('env', []).append({
+            'name': 'SENTINELOPS_NOTIFICATION_POLICY_FILE',
+            'value': '/workspace/notification-policy.json',
+        })
+        notifier.setdefault('volumeMounts', []).append({
+            'name': 'workspace',
+            'mountPath': '/workspace',
+            'readOnly': True,
+        })
+        nargs = notifier.get('args', ())
+        has_topic = any(
+            nargs[i] == '--topic-arn' and i + 1 < len(nargs) and bool(TOPIC_ARN.fullmatch(str(nargs[i + 1])))
+            for i in range(len(nargs))
+        )
+        if has_topic:
+            shop_ui['env'].append({'name': 'SENTINELOPS_SNS_CONFIGURED', 'value': '1'})
 
     env = workspace_env('education')
     for name in ('SENTINELOPS_ENV', 'SENTINELOPS_OIDC_ISSUER', 'SENTINELOPS_OIDC_JWKS_URL',

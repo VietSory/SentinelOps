@@ -196,6 +196,14 @@ test('validateAdminApiPath restricts bearer token strictly to same-origin /v1/ad
     '/v1/admin/services/billing-api/history?limit=10',
   );
   assert.equal(validateAdminApiPath('/v1/admin/verify', origin), '/v1/admin/verify');
+  assert.equal(
+    validateAdminApiPath('/v1/admin/space/ecommerce--foo/endpoints?limit=100&offset=0', origin),
+    '/v1/admin/space/ecommerce--foo/endpoints?limit=100&offset=0',
+  );
+  assert.equal(
+    validateAdminApiPath('/v1/admin/space/education--xyz/preferences', origin),
+    '/v1/admin/space/education--xyz/preferences',
+  );
 
   for (const bad of [
     'https://evil.example/v1/admin/services',
@@ -210,6 +218,12 @@ test('validateAdminApiPath restricts bearer token strictly to same-origin /v1/ad
     '/v1/admin/services\\evil',
     '/v1/admin/services\r\nX-Injected: 1',
     '/v1/admin/services with space',
+    '/v1/admin/space/',
+    '/v1/admin/space/ecommerce/',
+    '/v1/admin/space/ecommerce--foo',
+    '/v1/admin/space/ecommerce--foo/',
+    '/v1/admin/space/ecommerce--foo--bar/endpoints',
+    '/v1/admin/space/ecommerce--foo/space/ecommerce--bar/endpoints',
     '',
   ]) {
     assert.throws(() => validateAdminApiPath(bad, origin), `should reject ${bad}`);
@@ -239,10 +253,22 @@ test('createAdminRequester attaches forced Bearer token, omits credentials, hand
     onForbidden: (path) => { forbiddenPaths.push(path); },
   });
 
-  // Rejects unsafe targets before calling fetch.
+  // Rejects unsafe targets and unsupported HTTP methods before calling fetch.
   await assert.rejects(() => request('https://evil.example/v1/admin/services'));
   await assert.rejects(() => request('/v1/incidents'));
+  await assert.rejects(() => request('/v1/admin/endpoints', { method: 'PATCH' }));
+  await assert.rejects(() => request('/v1/admin/endpoints', { method: 'TRACE' }));
   assert.equal(calls.length, 0);
+
+  // DELETE is allowed for reversible endpoint archiving.
+  const archived = await request('/v1/admin/space/ecommerce--foo/endpoints/ep-0123456789abcdef0123456789abcdef', {
+    method: 'delete',
+    headers: { 'If-Match': '"1"' },
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(calls[0].init.method, 'DELETE');
+  assert.equal(calls[0].url, '/v1/admin/space/ecommerce--foo/endpoints/ep-0123456789abcdef0123456789abcdef');
+  calls.length = 0;
 
   // Forces Authorization header even if caller tries to spoof it.
   const ok = await request('/v1/admin/services', {

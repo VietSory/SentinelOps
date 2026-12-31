@@ -19,6 +19,9 @@ export const ADMIN_PATHS = {
   discovery: '/v1/admin/discovery',
   verify: '/v1/admin/verify',
   workspace: '/v1/admin/workspace',
+  preferences: '/v1/admin/preferences',
+  audit: '/v1/admin/audit',
+  spaces: '/v1/admin/spaces',
   service: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}`,
   history: (name: string) => `/v1/admin/services/${encodeURIComponent(name)}/history`,
 } as const;
@@ -153,12 +156,16 @@ export async function fetchServices(
   request: AdminRequestFn,
   signal?: AbortSignal,
   endpoints = false,
+  archived = false,
 ): Promise<Service[]> {
   if (endpoints) {
     const result: Service[] = [];
     const seen = new Set<string>();
+    const archivedParam = archived ? '&archived=true' : '';
     while (true) {
-      const page = await requestJson(request, `${ADMIN_PATHS.endpoints}?limit=100&offset=${result.length}`,
+      const page = await requestJson(
+        request,
+        `${ADMIN_PATHS.endpoints}?limit=100&offset=${result.length}${archivedParam}`,
         { method: 'GET', signal }, body => {
           const { items, total } = (body ?? {}) as {items?: unknown; total?: number};
           if (!Array.isArray(items) || items.length > 100 || !items.every(isValidService)
@@ -185,6 +192,48 @@ export async function fetchServices(
     }
     return items;
   });
+}
+
+export async function archiveEndpoint(
+  request: AdminRequestFn,
+  service: Service,
+  signal?: AbortSignal,
+): Promise<Service> {
+  const { endpoint_id, revision, name, method, route } = service;
+  if (!validId(endpoint_id) || !revision) {
+    throw new AdminApiError('validation', 'Endpoint identity mismatch');
+  }
+  return requestJson(
+    request,
+    `${ADMIN_PATHS.endpoints}/${endpoint_id}`,
+    {
+      method: 'DELETE',
+      headers: { 'If-Match': `"${revision}"` },
+      signal,
+    },
+    (body) => {
+      if (
+        !isValidService(body) ||
+        !validId(body.endpoint_id) ||
+        body.endpoint_id !== endpoint_id ||
+        body.revision !== revision + 1 ||
+        body.name !== name ||
+        body.method !== method ||
+        body.route !== route
+      ) {
+        throw new AdminApiError('validation', 'Endpoint response mismatch');
+      }
+      return body;
+    },
+  );
+}
+
+export async function restoreArchivedEndpoint(
+  request: AdminRequestFn,
+  service: Service,
+  signal?: AbortSignal,
+): Promise<Service> {
+  return saveService(request, { ...service, enabled: true }, signal, true);
 }
 
 export async function saveService(

@@ -180,6 +180,7 @@ export default function LiveApp() {
   const workspace=sessionConfig?.workspace??null;
   const workspaces=sessionConfig?.workspaces??[];
   const prefix=sessionConfig?.prefix??'';
+  const spaceId=sessionConfig?.spaceId??null;
   const [adminSessionActive,setAdminSessionActive]=React.useState(false);
   const [tokenHasAdmin,setTokenHasAdmin]=React.useState<boolean|null>(null);
   const [adminForbidden,setAdminForbidden]=React.useState(false);
@@ -341,13 +342,13 @@ export default function LiveApp() {
   const exitAdmin=React.useCallback(()=>navigateRoute('operations'),[navigateRoute]);
   const reloadWorkspace=React.useCallback(async():Promise<WorkspaceInfo|null>=>{
     const fresh=await loadWorkspaceSession();
-    if(fresh.prefix!==prefix||fresh.workspace?.id!==workspace?.id||fresh.config.mode!==mode||
+    if(fresh.prefix!==prefix||fresh.spaceId!==spaceId||fresh.workspace?.id!==workspace?.id||fresh.config.mode!==mode||
        fresh.config.client_id!==authConfig?.client_id) {
       throw new Error(isEn?'Sign-in configuration changed':'Cấu hình đăng nhập đã thay đổi');
     }
     setSessionConfig(fresh);
     return fresh.workspace;
-  },[prefix,workspace?.id,mode,authConfig?.client_id,isEn]);
+  },[prefix,spaceId,workspace?.id,mode,authConfig?.client_id,isEn]);
   const handleWorkspaceUpdated=React.useCallback((updated:WorkspaceInfo)=>{
     setSessionConfig(prev=>{
       if(!prev)return prev;
@@ -455,22 +456,22 @@ export default function LiveApp() {
   },[isAdmin,hasSession,adminForbidden,tokenHasAdmin]);
   const adminRequest=React.useMemo(()=>createAdminRequester({
     getToken:()=>accessTokenRef.current,
-    fetcher:workspaceFetcher(prefix),
+    fetcher:workspaceFetcher(prefix,spaceId),
     onUnauthorized:status=>{
       disconnect();
       if(status===403)setError(isEn?'Admin permission required (403). Sign in again.':'Thiếu quyền Admin (403). Hãy đăng nhập lại.');
     },
     onForbidden:()=>setAdminForbidden(true),
-  }),[disconnect,isEn,prefix]);
+  }),[disconnect,isEn,prefix,spaceId]);
   const externalIncidentsRequest=React.useMemo(()=>createExternalIncidentsRequester({
     getToken:()=>accessTokenRef.current,
-    fetcher:workspaceFetcher(prefix),
+    fetcher:workspaceFetcher(prefix,spaceId),
     onUnauthorized:status=>{
       if (!accessTokenRef.current) return;
       disconnect();
       setOpsAuthError(status===403?'forbidden':'expired');
     },
-  }),[disconnect,prefix]);
+  }),[disconnect,prefix,spaceId]);
   React.useEffect(()=>{
     let disposed=false;
     const callback=window.location.pathname===CALLBACK_PATH?window.location.href:null;
@@ -1122,6 +1123,7 @@ export default function LiveApp() {
           <React.Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">{tr('Đang tải giao diện Admin…','Loading Admin…')}</p>}>
             <AdminApp
               endpointsEnabled={authConfig?.endpoints_enabled===true}
+              managementEnabled={authConfig?.management_enabled===true}
               workspace={workspace}
               workspaces={workspaces}
               onSwitchWorkspace={switchWorkspace}

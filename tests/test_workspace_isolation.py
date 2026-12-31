@@ -111,6 +111,8 @@ def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
         # Auth config and ecommerce/external route boundaries.
         shop_cfg = shop.get("/ui/auth-config").json()
         assert shop_cfg["workspace"]["id"] == "ecommerce" and "external_only" not in shop_cfg
+        assert shop_cfg["endpoints_enabled"] is True
+        assert shop_cfg["external_incidents_enabled"] is True
         assert all(shop_cfg[key] is False for key in (
             "commerce_feed_configured", "commerce_observability_configured", "commerce_proposals_configured",
             "commerce_actions_configured",
@@ -119,7 +121,9 @@ def test_workspace_api_isolation_auth_host_rename_and_restart(tmp_path):
         assert shop.get(ops, headers=_bearer(env, "ecommerce", "operator")).json() == shop_cfg["workspace"]
         assert shop.get(ops, headers=_bearer(env, "ecommerce", "admin")).status_code == 401
         assert shop.get(ops, headers=_bearer(env, "education", "operator")).status_code == 401
-        assert shop.get("/v1/admin/endpoints", headers=_bearer(env, "ecommerce", "admin")).status_code == 404
+        assert shop.get("/v1/admin/endpoints", headers=_bearer(env, "ecommerce", "admin")).status_code == 200
+        assert (root / "ecommerce" / "admin.db").is_file()
+        assert (root / "ecommerce" / "admin.slo.db").is_file()
         assert edu.get("/ui/auth-config").json()["external_only"] is True
         assert labs.get("/v1/incidents", headers=_bearer(env, "labs", "operator")).status_code == 404
 
@@ -246,3 +250,24 @@ def test_local_ecommerce_proxies_education_prefix_with_strict_isolation(tmp_path
     with _client(legacy, 8011) as legacy_shop:
         assert legacy_shop.get("/ui/auth-config").status_code == 200
         assert legacy_shop.get(f"{prefix}/ui/auth-config").status_code == 404
+
+
+def test_ecommerce_profile_defaults_and_optional_telemetry_ports(tmp_path):
+    dist, env = tmp_path / "dist", _env()
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    # Old profile without telemetry ports uses defaults 9092 / 16688.
+    default_bindings = prepare_workspaces([PROFILES[0]], tmp_path / "default", dist, env)
+    _, default_settings = default_bindings[8011]
+    assert default_settings.admin_endpoints_enabled is True
+    assert default_settings.admin_database_path == str((tmp_path / "default" / "ecommerce" / "admin.db").resolve())
+    assert default_settings.admin_prometheus_url == "http://127.0.0.1:9092"
+    assert default_settings.admin_jaeger_url == "http://127.0.0.1:16688"
+
+    # Optional telemetry ports in profile override defaults.
+    custom = {**PROFILES[0], "prometheus_port": 19091, "jaeger_port": 16681}
+    custom_bindings = prepare_workspaces([custom], tmp_path / "custom", dist, env)
+    _, custom_settings = custom_bindings[8011]
+    assert custom_settings.admin_prometheus_url == "http://127.0.0.1:19091"
+    assert custom_settings.admin_jaeger_url == "http://127.0.0.1:16681"

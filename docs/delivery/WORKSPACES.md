@@ -29,8 +29,18 @@ Dùng đúng địa chỉ `127.0.0.1` ở hai liên kết trên. Trình khởi c
 
 ## Cấu hình và kiểm tra
 
-- Trong Admin, chọn workspace và đổi tên nếu cần. Tên lưu qua lần khởi động kế tiếp. Tên trùng hoặc thay đổi đồng thời sẽ bị từ chối. Ba dịch vụ Ecommerce chỉ đọc.
+- **Các mục chung trên `/ui/admin/`**:
+  - **Dịch vụ**: quản lý hợp nhất các endpoint đã đăng ký, lọc theo trạng thái (`Tất cả`, `Đang bật`, `Đã tắt`, `Đã lưu trữ`) và xem **Lịch sử** cấu hình (chỉ đọc).
+  - **Dịch vụ lõi**: hiển thị 3 dịch vụ Ecommerce được bảo vệ gồm `checkout-service` (`POST /v1/checkout`), `payment-service` (`POST /v1/payments/charge`) và `inventory-service` (`GET /v1/inventory/{sku}`). Không thể tạm tắt hoặc lưu trữ ba dịch vụ lõi; chỉ cho phép điều chỉnh lớp phủ **SLO**.
+  - **Không gian**: quản lý workspace logic (khi bật `management_enabled`).
+  - **Nguồn dữ liệu**: bật/tắt nguồn telemetry ngay trong ứng dụng; trạng thái này được áp dụng trực tiếp cho luồng truy vấn telemetry và điều tra.
+  - **Tùy chọn & thông báo**: sự kiện thông báo **SNS** chỉ khả dụng khi workspace gốc **Ecommerce** đã cấu hình SNS (`sns_configured = true`).
+- **Lưu trữ & khôi phục (archive/restore)**: các endpoint không phải lõi có thể lưu trữ để ẩn khỏi danh sách hoạt động và khôi phục lại bất cứ lúc nào; lịch sử cấu hình vẫn được giữ nguyên.
+- **Workspace logic**: workspace con kế thừa thông tin xác thực và nguồn telemetry từ workspace gốc, nhưng cô lập danh bạ endpoint, cấu hình SLO, lịch sử và tùy chọn người dùng. Không tự cấp phát hạ tầng cloud, cơ sở dữ liệu hay cổng mới. Giới hạn tối đa **12** workspace (bao gồm cả workspace đã lưu trữ). Không hỗ trợ tạo workspace con lồng nhau; các thao tác tạo, đổi tên, lưu trữ hoặc kích hoạt lại phải thực hiện từ workspace gốc.
+- **Ràng buộc Cognito**: khi chạy với Cognito OIDC (ví dụ trên EKS), quyền truy cập bị giới hạn theo nhóm workspace (`cognito:groups`) và mã định danh subject không phải email (1–128 ký tự `[A-Za-z0-9._-]`).
+- Trong Admin, chọn workspace và đổi tên nếu cần. Tên lưu qua lần khởi động kế tiếp. Tên trùng hoặc thay đổi đồng thời sẽ bị từ chối.
 - Ở Education, chọn **Thêm** trên từng gợi ý rồi kiểm tra kết nối, đặt SLO và lưu. Bốn gợi ý gồm Student, Course, Grade và Tuition. Tạo lưu lượng thật trước khi kiểm tra kết nối. Thử `GET /v1/tuition/estimate` trên cổng Tuition. Nút **Sửa** xuất hiện khi đúng service, method và route đã được lưu.
+- Để thử cửa hàng demo Ecommerce cục bộ kết nối thật tới `inventory-service` và `checkout-service`, xem [hướng dẫn Commerce Demo Storefront](../../scripts/commerce_demo/README.md).
 - Dùng token Operator để xem sự cố. Khi chuyển sang Ecommerce, không mang theo token hoặc ID sự cố Education. Trang `/ready` toàn hệ thống có thể trả 503 nếu thiếu model dù `/ready/incidents` xác nhận kho sự cố Ecommerce đã sẵn sàng.
 - Để thử tự động, dùng riêng dữ liệu thử. `web/scripts/check-workspaces.py --config` nhận một tệp bí mật JSON khác với tệp khởi động. Mỗi khóa `ecommerce`, `education` chứa `port`, `admin`, `op`. Giới hạn quyền đọc cho chủ sở hữu. Chạy `python web/scripts/check-workspaces.py --config "$QA_ACCESS" --out "$QA_OUT"` sau khi cài Playwright và Chromium. Bài kiểm tra đổi tên rồi khôi phục tên, có ghi lịch sử và có thể tạo endpoint Tuition.
 
