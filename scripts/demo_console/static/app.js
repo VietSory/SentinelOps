@@ -2,7 +2,8 @@
 
 const elements = Object.fromEntries([
   "drill", "cards", "mode", "refresh", "refresh-status", "result", "deployment-status", "oom-status",
-  "terminal-status", "terminal-output",
+  "terminal-status", "terminal-output", "selector", "ecommerce", "education", "shop-services", "school-services",
+  "effects", "effect-hint", "impact", "blocked", "target-list", "inject", "clear-fault", "clear-selection", "fixed-heading",
 ].map(id => [id, document.getElementById(id)]));
 const cards = new Map();
 let current = null;
@@ -53,15 +54,84 @@ const names = {
   grades: "Education · Grades", courses: "Education · Courses",
 };
 
+const routes = {
+  payment: "POST /v1/payments/charge", inventory: "GET /v1/inventory/{sku}",
+  grades: "GET /v1/grades", courses: "GET /v1/courses",
+};
+
 function impactText(action) {
   if (action.id === "oom") return "Isolated workload only. Recovery requires operator approval.";
-  if (action.id === "reset-demo") return "Restore the Payment image and clear faults in both workspaces.";
-  if (action.id === "recover") return "Clear HTTP faults in both workspaces. Deployed images stay unchanged.";
-  const scope = action.services.map(name => names[name]).join(" + ");
-  return action.id.startsWith("deploy-")
-    ? scope + ". Grade reads slow down after the Payment rollout becomes ready."
-    : scope;
+  return action.services.map(name => names[name]).join(" + ");
 }
+
+function selectedTargets() {
+  return [elements.ecommerce.value, elements.education.value].filter(Boolean).flatMap(value => value.split("+"));
+}
+
+function matchingAction(effect) {
+  const targets = selectedTargets();
+  if (!current?.pair_education || !targets.length) return null;
+  return current.actions.find(action => action.fault && action.scope &&
+    action.services.length === targets.length && targets.every(name => action.services.includes(name)) &&
+    (action.fault.mode === "latency" ? String(action.fault.delay_ms) : action.fault.mode) === effect);
+}
+
+function renderServices(container, services, selected) {
+  const rows = services.map(name => {
+    const value = current?.services[name];
+    const row = node("div", "service", "");
+    row.classList.toggle("chosen", selected.includes(name));
+    const label = node("div", "", "");
+    label.append(node("strong", "", names[name].split(" · ")[1]), node("code", "", routes[name]));
+    const status = !value?.ok ? "Unavailable" : value.mode === "healthy" ? "No fault"
+      : value.mode === "latency" ? `+${value.delay_ms} ms` : "HTTP 503";
+    const badge = node("span", `service-mode ${!value?.ok ? "unknown" : value.mode}`, status);
+    row.append(label, badge);
+    if (value?.error) row.append(node("small", "", value.error));
+    return row;
+  });
+  container.replaceChildren(...rows);
+}
+
+function renderSelection() {
+  const selected = selectedTargets();
+  const locked = !current || pending;
+  renderServices(elements["shop-services"], ["payment", "inventory"], selected);
+  renderServices(elements["school-services"], ["grades", "courses"], selected);
+  elements.ecommerce.disabled = elements.education.disabled = locked;
+  elements["clear-selection"].disabled = locked || !selected.length;
+  const effects = elements.effects.querySelectorAll("input");
+  for (const input of effects) input.disabled = locked || !matchingAction(input.value);
+  const effect = elements.effects.querySelector(":checked")?.value;
+  const action = matchingAction(effect);
+  const reset = matchingAction("healthy");
+  const reason = action && blockReason(action, current);
+  const resetReason = reset && blockReason(reset, current);
+  elements["effect-hint"].textContent = !current || !selected.length ? "" : !matchingAction("950")
+    ? "Bulk selections support HTTP 503 and reset only."
+    : !matchingAction("2000") ? "The 2,000 ms delay is available for Payment and Grades only." : "";
+  elements.impact.textContent = !current ? "Console disconnected" : !selected.length ? "Select at least one service"
+    : action ? action.title : "Choose an available fault type";
+  elements["target-list"].textContent = selected.map(name => names[name]).join("  /  ");
+  const missing = selected.filter(name => !current?.services[name]?.ok);
+  elements.blocked.textContent = current && missing.length
+    ? "Unavailable target(s) · " + missing.map(name => names[name]).join(", ") +
+      (reset && !resetReason ? ". Reset can only reach the other selected services." : "")
+    : reason || resetReason || "";
+  elements.inject.disabled = !action || Boolean(reason);
+  elements.inject.textContent = !action ? "Inject fault" : action.fault.mode === "error" ? "Inject HTTP 503"
+    : `Inject +${action.fault.delay_ms.toLocaleString("en-US")} ms`;
+  elements["clear-fault"].disabled = !reset || Boolean(resetReason);
+}
+
+elements.selector.addEventListener("change", renderSelection);
+elements["clear-selection"].addEventListener("click", () => {
+  elements.ecommerce.value = elements.education.value = "";
+  renderSelection();
+  elements.ecommerce.focus();
+});
+elements.inject.addEventListener("click", () => apply(matchingAction(elements.effects.querySelector(":checked")?.value)));
+elements["clear-fault"].addEventListener("click", () => apply(matchingAction("healthy")));
 
 function buildCards(actions, paired) {
   for (const action of actions) {
@@ -161,15 +231,16 @@ function render(data) {
     return;
   }
   pairedMode = Boolean(data.pair_education);
-  buildCards(data.actions, data.pair_education);
+  current = data;
+  elements.selector.hidden = elements["fixed-heading"].hidden = !pairedMode;
+  buildCards(pairedMode ? data.actions.filter(action => !action.fault) : data.actions, pairedMode);
   renderDrill(data.drill);
   if (data.pair_education) {
-    document.querySelector(".page-heading p").textContent = "Ecommerce and Education · Paired fault scenarios";
-    document.querySelector(".context").textContent = "EKS dev · sentinelops-b-actions and sentinelops-education";
-    document.querySelector(".warning p").textContent =
-      "Payment affects grade reads. Inventory affects course reads. OOM runs separately. Verify the dev port-forwards before injecting faults.";
+    document.querySelector(".page-heading p").hidden = true;
+    document.querySelector(".warning p").textContent = "Verify the cluster and port-forwards before injecting faults.";
+    document.querySelector(".context").textContent = "EKS dev · sentinelops-b-actions / sentinelops-education";
+    renderSelection();
   }
-  current = data;
   elements.mode.textContent = data.enabled ? "Fault injection enabled" : "Read only · Fault injection off";
   elements.mode.className = `badge ${data.enabled ? "on" : "off"}`;
   const currentIds = new Set(data.actions.map(action => action.id));
@@ -184,15 +255,13 @@ function render(data) {
     }
     const states = action.services.map(service => [service, data.services[service]]);
     const runner = scriptFor(action, data);
-    const displayName = service => data.pair_education ? names[service] : service;
-    state.textContent = action.id === "oom"
-      ? describeRunner("Isolated memory workload", runner)
-      : ["reset-demo", "deploy-gradual-image"].includes(action.id)
+    const showRunner = pairedMode || ["oom", "reset-demo", "deploy-gradual-image"].includes(action.id);
+    state.textContent = showRunner
       ? describeRunner(SCRIPT_LABELS[SCRIPT_ACTIONS[action.id]], runner)
       : states.map(([service, value]) => value?.ok
-        ? `${displayName(service)}: mode=${value.mode}, delay=${value.delay_ms} ms\nObserved at ${clock(value.observed_at)}`
-        : `${displayName(service)}: Unavailable\n${value?.error || "Current fault mode is unknown."}`).join("\n\n");
-    state.classList.toggle("error", ["oom", "reset-demo", "deploy-gradual-image"].includes(action.id) ? !runner?.configured : states.some(([, value]) => !value?.ok));
+        ? `${service}: mode=${value.mode}, delay=${value.delay_ms} ms\nObserved at ${clock(value.observed_at)}`
+        : `${service}: Unavailable\n${value?.error || "Current fault mode is unknown."}`).join("\n\n");
+    state.classList.toggle("error", showRunner ? !runner?.configured : states.some(([, value]) => !value?.ok));
     const matches = Boolean(action.fault) && states.length > 0 && states.every(([, value]) => value?.ok
       && value.mode === action.fault.mode && value.delay_ms === action.fault.delay_ms);
     card.classList.toggle("active", matches);
@@ -208,12 +277,13 @@ function render(data) {
   elements["oom-status"].textContent = describeRunner("Isolated OOM", data.oom);
   renderTerminal(data);
   const failed = Object.values(data.services).some(value => !value.ok);
-  elements["refresh-status"].textContent = `${failed ? "Some fault modes are unavailable" : "Read both fault modes"} · ${clock(data.checked_at)} · refreshes every 5 seconds`;
+  elements["refresh-status"].textContent = `${failed ? "Some fault modes are unavailable" : Object.keys(data.services).length + " services checked"} · ${clock(data.checked_at)} · refreshes every 5 seconds`;
 }
 
 function unavailable(message) {
   renderDrill(null);
   current = null;
+  if (pairedMode) renderSelection();
   elements.mode.textContent = "Console disconnected";
   elements.mode.className = "badge error";
   elements["refresh-status"].textContent = message;
@@ -231,7 +301,7 @@ function unavailable(message) {
 }
 
 async function refresh() {
-  if (polling) return;
+  if (pending || polling) return;
   polling = true;
   const started = generation;
   try {
@@ -243,15 +313,21 @@ async function refresh() {
     if (started === generation) unavailable(`Cannot reach the console. Check the local server or port-forward. (${error.message})`);
   } finally {
     polling = false;
+    if (started !== generation && !pending && !current) refresh();
   }
 }
 
 async function apply(action) {
-  if (!current || blockReason(action, current)) return;
+  if (!current || !action || blockReason(action, current)) return;
   const paired = current.pair_education;
-  const impact = paired ? impactText(action) : action.id === "oom"
-    ? "This starts the isolated OOM scenario. Recovery requires review and approval in the Operator UI."
-    : "Development only. This action will disrupt the service.";
+  let impact = "Development only. This action will disrupt the service.";
+  if (action.id === "oom") {
+    impact = impactText(action);
+  } else if (paired) {
+    const targets = action.services.map(name => names[name] + " — " + routes[name] +
+      (current.services[name]?.ok ? "" : " (unavailable)"));
+    impact = [action.description, "", ...targets].join("\n");
+  }
   if ((paired || action.id !== "recover") && !window.confirm(`${action.title}\n\n${impact}\nContinue?`)) return;
   pending = true;
   generation += 1;
@@ -260,23 +336,23 @@ async function apply(action) {
   elements.result.textContent = `Sending ${action.title}…`;
   try {
     const response = await fetch(`/api/actions/${action.id}`, {
-      method: "POST", headers: {"X-Console-Action": "apply", ...(paired ? {"X-Console-Scope": "both"} : {})},
+      method: "POST", headers: {"X-Console-Action": "apply", ...(paired ? {"X-Console-Scope": action.scope} : {})},
       signal: AbortSignal.timeout(paired ? 120000 : 30000),
     });
     const data = await response.json();
     const details = data.results ? Object.entries(data.results).map(([service, value]) =>
-      `${service}: ${value.acknowledged ? "Request accepted" : value.error}`).join("\n") : "";
-    elements.result.textContent = [data.message || data.detail || `HTTP ${response.status}`, details].filter(Boolean).join("\n");
+      `${paired ? names[service] : service}: ${value.acknowledged ? "Request accepted" : value.error}`).join("\n") : "";
+    elements.result.textContent = [action.title, data.message || data.detail || `HTTP ${response.status}`, details].filter(Boolean).join("\n");
     elements.result.className = response.ok ? "" : "error";
   } catch (error) {
     elements.result.className = "error";
     elements.result.textContent = `Response lost (${error.message}). The action may have taken effect. Check the current scenario state and execution output before retrying.`;
   } finally {
-    pending = false;
     generation += 1;
     // Keep buttons disabled until the next fresh observation, even after POST 200.
     current = null;
     for (const {button} of cards.values()) button.disabled = true;
+    pending = false;
     await refresh();
   }
 }

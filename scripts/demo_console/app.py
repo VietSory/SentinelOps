@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -98,13 +98,14 @@ class Action:
     services: tuple[str, ...]
     mode: FaultMode | None = None
     delay_ms: int = 0
+    scope: str | None = None
 
     def payload(self):
         return FaultRequest(mode=self.mode, delay_ms=self.delay_ms).model_dump()
 
     def public(self):
         return {"id": self.id, "title": self.title, "description": self.description,
-                "services": self.services,
+                "services": self.services, "scope": self.scope,
                 "fault": self.payload() if self.mode else None}
 
 
@@ -122,7 +123,59 @@ ACTIONS = (
     Action("reset-demo", "Reset demo", "Start the configured script that restores the known-good Payment image, resets fault modes and waits until services are healthy.", ()),
     Action("oom", "Pod memory · OOM", "Run the configured bounded OOM scenario on the isolated demo workload. Recovery still requires approval in the incident workspace.", ()),
 )
-ACTION_BY_ID = {action.id: action for action in ACTIONS}
+
+
+def action_catalog(pair_education):
+    """Bind each public action to its exact targets before status or dispatch."""
+    if not pair_education:
+        return ACTIONS
+
+    # Preserve the existing paired IDs and confirmation header for old clients.
+    presets = {
+        (frozenset(paired.targets(a.services)), a.mode, a.delay_ms): a.id for a in ACTIONS if a.mode
+    }
+    actions = []
+    for shop in ((), ("payment",), ("inventory",), tuple(SERVICE_NAMES)):
+        for school in ((), ("grades",), ("courses",), tuple(paired.EDUCATION)):
+            if not shop and not school:
+                continue
+            targets = shop + school
+            labels = " + ".join(name.title() for name in targets)
+            scope = "+".join(targets)
+            effects = [
+                ("error", 0, "HTTP 503", "Return HTTP 503 on each request."),
+                ("healthy", 0, "Reset HTTP faults", "Clear delays and errors. Images stay unchanged."),
+            ]
+            if len(shop) <= 1 and len(school) <= 1:
+                effects.append(("latency", 950, "+950 ms", "Add 950 ms per request."))
+                if not {"inventory", "courses"}.intersection(targets):
+                    effects.append(("latency", 2000, "+2,000 ms", "Add 2,000 ms per request."))
+            for mode, delay, effect, description in effects:
+                preset = presets.get((frozenset(targets), mode, delay))
+                suffix = f"{mode}-{delay}" if delay else mode
+                identifier = preset or "-".join(("selected", *targets, suffix))
+                actions.append(Action(identifier, f"{labels} · {effect}", description, targets,
+                                      mode, delay, "both" if preset else scope))
+
+    scripts = {
+        "deploy-bad-image": ("Payment regression + Grades delay",
+                             "Deploy the Payment image. After rollout, delay grade reads by 950 ms."),
+        "payment-gradual-fault": ("Payment + Grades · gradual latency",
+                                  "Increase delays on both services up to 1,200 ms over 20 minutes, then reset."),
+        "deploy-gradual-image": ("Payment v2 + gradual Grades delay",
+                                 "Deploy Payment v2. After rollout, increase the delay on grade reads up to 1,200 ms."),
+        "reset-demo": ("Reset demo · both workspaces",
+                       "Restore the Payment image and clear HTTP faults on all four services."),
+    }
+    for action in ACTIONS:
+        if action.id == "oom":
+            actions.append(replace(action, scope="isolated"))
+        elif action.mode is None:
+            title, description = scripts[action.id]
+            services = SERVICE_NAMES if action.id == "reset-demo" else action.services
+            actions.append(replace(action, scope="both", services=paired.targets(services),
+                                   title=title, description=description))
+    return tuple(actions)
 
 
 class Snapshot(BaseModel):
@@ -436,10 +489,7 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
 
     service_names = paired.targets(SERVICE_NAMES) if settings.pair_education else tuple(SERVICE_NAMES)
 
-    def action_targets(action):
-        if not settings.pair_education:
-            return action.services
-        return paired.targets(SERVICE_NAMES if action.id == "reset-demo" else action.services)
+    actions_by_id = {action.id: action for action in action_catalog(settings.pair_education)}
 
     async def observations(*, record_action=""):
         rows = await asyncio.gather(*(observe(app.state.upstream, settings, s,
@@ -453,9 +503,9 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
         deployment, oom = snapshots["deploy-bad-image"], snapshots["oom"]
         busy = action_lock.locked() or any(value["state"] == "running" for value in snapshots.values())
         actions = []
-        for action in ACTIONS:
+        for action in actions_by_id.values():
             reason = None
-            names = action_targets(action)
+            names = action.services
             if not settings.enabled:
                 reason = "Fault injection is disabled by configuration."
             elif busy:
@@ -471,9 +521,9 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                     reason = "Both workspaces must be reachable."
             elif any(not services[service]["ok"] for service in names):
                 # A partial reset remains useful when one service is unreachable.
-                if action.id != "recover" or not any(services[service]["ok"] for service in names):
+                if action.mode != "healthy" or not any(services[service]["ok"] for service in names):
                     reason = "The target fault endpoint is unavailable. Refresh and check the service connection."
-            actions.append({**action.public(), "services": names, "available": reason is None, "unavailable_reason": reason})
+            actions.append({**action.public(), "available": reason is None, "unavailable_reason": reason})
         return {"enabled": settings.enabled, "pair_education": settings.pair_education, "actions": actions,
                 "services": services, "deployment": deployment, "oom": oom,
                 "scripts": {SCRIPT_ACTIONS[k]: v for k, v in snapshots.items()},
@@ -486,10 +536,10 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
     async def execute(action_id: str, request: Request):
         if not settings.enabled:
             raise HTTPException(403, "Fault injection is off. Actions require DEMO_CONSOLE_ENABLE_FAULTS=true at startup.")
-        action = ACTION_BY_ID.get(action_id)
+        action = actions_by_id.get(action_id)
         if action is None:
             raise HTTPException(404, "Fault scenario not found.")
-        if request.headers.get("x-console-scope") != ("both" if settings.pair_education else None):
+        if request.headers.get("x-console-scope") != action.scope:
             raise HTTPException(409, "Reload the console to confirm the current workspace scope.")
         if action_lock.locked() or any(r.snapshot()["state"] == "running" for r in runners.values()):
             raise HTTPException(409, "An action is in progress. If the deployment script is running, wait for it to finish.")
@@ -501,16 +551,18 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                     raise HTTPException(403, message)
                 selected = runners[action_id]
                 if recorder and action_id != "oom" and not selected.configuration_error():
-                    selected.drill = evidence(action_id, recorder.begin, action_id, action_targets(action))
+                    selected.drill = evidence(action_id, recorder.begin, action_id, action.services)
                 selected.start()
                 key = SCRIPT_ACTIONS[action_id]
                 return JSONResponse({"accepted": True, "message": "The script started. Fault injection and recovery are unconfirmed.",
                                      key: selected.snapshot()}, status_code=202)
             if settings.pair_education:
-                folder = evidence(action_id, recorder.begin, action_id, action_targets(action)) if recorder else None
-                result = await paired.change(app.state.upstream, settings, action_targets(action),
+                recovering = action.mode == "healthy"
+                drill_action = "recover" if recovering else action_id
+                folder = evidence(action_id, recorder.begin, drill_action, action.services) if recorder else None
+                result = await paired.change(app.state.upstream, settings, action.services,
                                              action.payload(), journal=journal, action_id=action.id)
-                evidence(action_id, drills.record_change, folder, result, action.id == "recover")
+                evidence(action_id, drills.record_change, folder, result, recovering)
                 return JSONResponse(result, status_code=200 if result["verified"] else 502)
             results = {}
             for service in action.services:

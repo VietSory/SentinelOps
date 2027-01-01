@@ -28,9 +28,62 @@
       <span id="refresh-status" role="status">Reading current fault modes…</span>
       <button id="refresh" type="button" class="secondary">Refresh</button>
     </section>
-    <p class="hint">Refreshes every 5 seconds. The “healthy” fault mode applies to the instance reached by the request. Check image, pod and service health separately.</p>
+    <p class="hint mode-guide">Fault modes reflect the connected instances. Check image, pod and service health separately.</p>
+    <section id="selector" aria-labelledby="target-heading" hidden>
+      <div class="section-heading">
+        <h2 id="target-heading">HTTP faults</h2>
+        <button type="button" class="secondary" id="clear-selection">Clear selection</button>
+      </div>
+      <div class="workspaces">
+        <div class="workspace">
+          <label for="ecommerce">Ecommerce</label>
+          <select id="ecommerce" aria-describedby="target-guide">
+            <option value="">No service</option>
+            <option value="payment">Payment</option>
+            <option value="inventory">Inventory</option>
+            <option value="payment+inventory">Payment + Inventory</option>
+          </select>
+          <div id="shop-services"></div>
+        </div>
+        <div class="workspace">
+          <label for="education">Education</label>
+          <select id="education" aria-describedby="target-guide">
+            <option value="">No service</option>
+            <option value="grades">Grades</option>
+            <option value="courses">Courses</option>
+            <option value="grades+courses">Grades + Courses</option>
+          </select>
+          <div id="school-services"></div>
+        </div>
+      </div>
+      <p class="hint" id="target-guide">Leave a workspace empty to skip it. Changing the selection never clears an existing fault.</p>
+      <div class="fault-controls">
+        <fieldset id="effects">
+          <legend>Fault type</legend>
+          <label><input type="radio" name="effect" value="error" checked><span>HTTP 503</span></label>
+          <label><input type="radio" name="effect" value="950"><span>+950 ms</span></label>
+          <label><input type="radio" name="effect" value="2000"><span>+2,000 ms</span></label>
+        </fieldset>
+        <p id="effect-hint" role="status" class="hint"></p>
+        <div class="dispatch">
+          <div class="summary" aria-live="polite">
+            <strong id="impact">Select at least one service</strong>
+            <div id="target-list"></div>
+            <div id="blocked" class="hint"></div>
+          </div>
+          <div class="commands">
+            <button type="button" id="clear-fault" class="secondary" aria-describedby="target-list blocked" disabled>Reset selected</button>
+            <button type="button" id="inject" aria-describedby="target-list blocked" disabled>Inject fault</button>
+          </div>
+        </div>
+      </div>
+    </section>
     <p id="result" role="status" aria-live="polite"></p>
-    <section id="drill" aria-label="Latest paired drill" hidden></section>
+    <section id="drill" aria-label="Latest drill" hidden></section>
+    <div id="fixed-heading" hidden>
+      <h2>Fixed scenarios</h2>
+      <p>These scripts use the targets shown on each card. The HTTP selection above does not apply.</p>
+    </div>
     <section id="cards" class="cards" aria-label="Fault scenarios" aria-busy="true"></section>
     <section class="execution" aria-labelledby="terminal-title">
       <div class="terminal-heading">

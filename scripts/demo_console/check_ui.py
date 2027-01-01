@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .app import ACTIONS, HERE
+from .app import ACTIONS, HERE, action_catalog
 
 
 def main():
@@ -73,8 +73,8 @@ def main():
             assert request.method == "POST"
             assert request.headers["origin"] == origin
             assert request.headers["x-console-action"] == "apply"
-            action = next(a for a in ACTIONS if a.id == path.rsplit("/", 1)[1])
-            assert request.headers.get("x-console-scope") == ("both" if state.get("pair_education") else None)
+            action = next(a for a in action_catalog(state.get("pair_education")) if a.id == path.rsplit("/", 1)[1])
+            assert request.headers.get("x-console-scope") == action.scope
             posts.append(action.id)
             if action.mode:
                 for service in next(a["services"] for a in state["actions"] if a["id"] == action.id):
@@ -99,7 +99,11 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1100}, service_workers="block",
                                     color_scheme="dark", locale="vi-VN")
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("dialog", lambda dialog: dialog.accept())
+            dialogs = []
+            def confirm(dialog):
+                dialogs.append(dialog.message)
+                dialog.accept()
+            page.on("dialog", confirm)
             page.route("**/*", route_request)
             page.clock.install()
             page.goto(origin)
@@ -205,14 +209,47 @@ def main():
                                       "grades": dict(row, workspace="education", lead_seconds=None,
                                                      reasons=["rca-abstained"])})
             state["services"]["grades"] = dict(state["services"]["inventory"])
-            for action in state["actions"]:
-                if action["id"] == "payment-error":
-                    action["services"] = ["payment", "grades"]
+            state["services"]["courses"] = dict(state["services"]["inventory"])
+            state["services"]["payment"].update(mode="healthy")
+            state["actions"] = [a.public() for a in action_catalog(True)]
             page.reload()
-            expect(payment_card.locator(".scope")).to_contain_text("Education · Grades")
-            payment_button.click()
-            expect(payment_card.locator(".state")).to_contain_text("Education · Grades: mode=error")
-            assert state["services"]["grades"]["mode"] == "error"
+            shop = page.locator("#ecommerce")
+            school = page.locator("#education")
+            inject = page.locator("#inject")
+            reset = page.locator("#clear-fault")
+            expect(shop).to_be_visible()
+            expect(inject).to_be_disabled()
+            expect(reset).to_be_disabled()
+            shop.select_option("payment")
+            inject.click()
+            expect(page.locator("#shop-services")).to_contain_text("HTTP 503")
+            assert "Grades" not in dialogs[-1]
+            assert state["services"]["grades"]["mode"] == "healthy"
+            school.select_option("grades")
+            expect(page.locator("#impact")).to_contain_text("Payment + Grades")
+            page.clock.fast_forward(5000)
+            expect(school).to_have_value("grades")
+            inject.click()
+            expect(page.locator("#school-services")).to_contain_text("HTTP 503")
+            assert "Ecommerce · Payment" in dialogs[-1] and "Education · Grades" in dialogs[-1]
+            shop.select_option("")
+            reset.click()
+            expect(page.locator("#school-services")).not_to_contain_text("HTTP 503")
+            assert state["services"]["payment"]["mode"] == "error" and "Payment" not in dialogs[-1]
+            shop.select_option("inventory")
+            expect(page.locator('input[value="2000"]')).to_be_disabled()
+            page.get_by_text("+950 ms", exact=True).first.click()
+            inject.click()
+            expect(page.locator("#school-services")).to_contain_text("+950 ms")
+            assert state["services"]["inventory"]["delay_ms"] == 950
+            assert state["services"]["courses"]["mode"] == "healthy"
+            before = len(posts)
+            page.locator("#clear-selection").click()
+            expect(inject).to_be_disabled()
+            expect(reset).to_be_disabled()
+            assert len(posts) == before
+            shop.select_option("payment")
+            school.select_option("grades")
             assert not errors, errors
 
             for width in (1440, 768, 375):
@@ -225,7 +262,7 @@ def main():
             expect(page.locator("#terminal-output")).to_be_focused()
             if args.screenshot:
                 page.screenshot(path=str(args.screenshot), full_page=True)
-            print("PASS: 12 cards, scenario readiness, HTTP/reset clicks, both script locks, terminal commands/output/exit state, inert HTML, response loss, polling, service/backend failures and desktop/mobile; all requests intercepted, no backend or cluster calls.")
+            print("PASS: single and independent workspace selection, paired and cross-workspace faults, scoped reset, scenario readiness, HTTP/reset clicks, both script locks, terminal commands/output/exit state, inert HTML, response loss, polling, service/backend failures and desktop/mobile; all requests intercepted, no backend or cluster calls.")
         finally:
             browser.close()
 

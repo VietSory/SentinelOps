@@ -82,7 +82,7 @@ async def change(client, settings, names, fault, *, journal=None, action_id=""):
     recovering = fault == HEALTHY
     if not recovering and len(ready) != len(names):
         return {"verified": False, "results": {}, "services": before,
-                "message": "A target is unavailable. No changes sent to either workspace."}
+                "message": "A target is unavailable. No changes sent."}
     ack = dict(zip(ready, await asyncio.gather(*(write(n, fault) for n in ready))))
     after = await read()
     results = {}
@@ -90,7 +90,7 @@ async def change(client, settings, names, fault, *, journal=None, action_id=""):
         ok = ack.get(n, False) and matches(after[n], fault)
         results[n] = {"acknowledged": ok, "error": None if ok else "Change not verified."}
     verified = all(item["acknowledged"] for item in results.values())
-    message = "Verified both workspaces." if verified else "Partial recovery. Check each service."
+    message = "Verified all selected targets." if verified else "Partial recovery. Check each service."
     if not verified and not recovering:
         # A dropped response may hide a successful mutation. Only revert an
         # observed match, never an unrelated value or an unreachable target.
@@ -103,7 +103,7 @@ async def change(client, settings, names, fault, *, journal=None, action_id=""):
                 "Previous mode verified." if matches(after[n], previous[n]) else "Check current mode.")}
         restored = all(matches(after[n], previous[n]) for n in ready)
         message = ("Change failed. Previous modes verified." if restored else
-                   "Change incomplete. Verify both workspaces and reset fault modes.")
+                   "Change incomplete. Verify the selected targets and reset fault modes.")
     if journal:
         journal.add(action_id, "", "verified" if verified else "unconfirmed", message)
     return {"verified": verified, "results": results, "services": after, "message": message}

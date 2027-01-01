@@ -155,3 +155,64 @@ def test_paired_receipt_tracks_verified_states_across_restarts(tmp_path):
     assert [r["phase"] for r in rows] == ["requested", "effect", "cleared"]
     assert set(rows[1]["observed"]) == {"payment", "grades"}
     assert set(rows[2]["observed"]) == set(paired.targets(paired.PEERS))
+
+
+@pytest.mark.parametrize("shop", [(), ("payment",), ("inventory",), ("payment", "inventory")])
+@pytest.mark.parametrize("school", [(), ("grades",), ("courses",), ("grades", "courses")])
+def test_selected_faults_and_reset_touch_only_explicit_targets(shop, school):
+    selected = set(shop + school)
+    with console() as (client, targets):
+        actions = client.get("/api/status").json()["actions"]
+        assert len({row["id"] for row in actions}) == len(actions)
+        choices = [row for row in actions if row["fault"] and set(row["services"]) == selected]
+        if not selected:
+            assert not choices
+            return
+        effects = {(a["fault"]["mode"], a["fault"]["delay_ms"]) for a in choices}
+        assert ("error", 0) in effects and ("healthy", 0) in effects
+        assert (("latency", 950) in effects) == (len(shop) <= 1 and len(school) <= 1)
+        assert (("latency", 2000) in effects) == selected.issubset({"payment", "grades"})
+        for action in sorted(choices, key=lambda a: a["fault"]["mode"] == "healthy"):
+            assert all(service.title() in action["title"] for service in selected)
+            targets.writes.clear()
+            path = "/api/actions/" + action["id"]
+            mismatch = "payment" if action["scope"] == "both" else "both"
+            assert client.post(path, headers={"x-console-scope": mismatch}).status_code == 409
+            assert not targets.writes
+            response = client.post(path, headers={"x-console-scope": action["scope"]})
+            assert response.status_code == 200 and response.json()["verified"]
+            assert sorted(name for name, _ in targets.writes) == sorted(selected)
+            assert set(response.json()["services"]) == selected
+            for name, body in targets.writes:
+                assert body == paired.payload(name, action["fault"])
+
+
+def test_unselected_service_is_not_a_prerequisite_or_a_reset_target():
+    with console() as (client, targets):
+        assert client.post("/api/actions/payment-error").json()["verified"]
+        targets.wrong = "grades"
+        rows = client.get("/api/status").json()["actions"]
+        for row in rows:
+            if row["services"] == ["payment"] and row["fault"]["mode"] == "healthy":
+                assert row["available"]
+                response = client.post("/api/actions/" + row["id"], headers={"x-console-scope": row["scope"]})
+                assert response.json()["verified"]
+        assert targets.shop["payment"].mode == "healthy"
+        assert targets.academic["grades"].maybe_inject("/v1/grades") == (503, 0)
+
+
+def test_selected_only_receipt_keeps_target_on_recovery(tmp_path):
+    from dataclasses import replace
+    from scripts.demo_console.drills import Recorder
+
+    app = create_app(replace(SETTINGS, drills_dir=str(tmp_path)), transport=httpx.MockTransport(Targets()))
+    with TestClient(app, base_url=SETTINGS.origin, client=("127.0.0.1", 50000), headers=HEADERS) as client:
+        rows = client.get("/api/status").json()["actions"]
+        for mode in ("error", "healthy"):
+            action, = [a for a in rows if a["services"] == ["grades"] and a["fault"]["mode"] == mode]
+            assert client.post("/api/actions/" + action["id"], headers={"x-console-scope": action["scope"]}).json()["verified"]
+    folder = Recorder(tmp_path).current()
+    assert json.loads((folder / "truth.json").read_text())["targets"] == ["grades"]
+    events = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+    assert [e["phase"] for e in events] == ["requested", "effect", "cleared"]
+    assert all(set(e["observed"]) == {"grades"} for e in events[1:])
