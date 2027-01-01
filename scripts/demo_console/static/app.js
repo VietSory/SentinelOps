@@ -133,6 +133,15 @@ elements["clear-selection"].addEventListener("click", () => {
 elements.inject.addEventListener("click", () => apply(matchingAction(elements.effects.querySelector(":checked")?.value)));
 elements["clear-fault"].addEventListener("click", () => apply(matchingAction("healthy")));
 
+function regressionHint(data) {
+  const faults = Object.keys(names).filter(name => data.services[name]?.ok && data.services[name].mode !== "healthy");
+  if (faults.length) {
+    return "Reset HTTP faults first: " + faults.map(name => names[name].split(" · ")[1]).join(", ") +
+      ". Wait for recovery before starting a new drill.";
+  }
+  return "Once the evidence qualifies, approve or reject the Payment rollback in Remediation. Grades has no rollback proposal.";
+}
+
 function buildCards(actions, paired) {
   for (const action of actions) {
     if (cards.has(action.id)) {
@@ -141,6 +150,10 @@ function buildCards(actions, paired) {
     }
     const card = node("article", "card", "");
     card.dataset.actionId = action.id;
+    if (paired && action.id === "deploy-bad-image") {
+      card.id = "payment-rollback";
+      card.tabIndex = -1;
+    }
     if (action.id === "recover") card.classList.add("recovery");
     const state = node("p", "state", "Current state unavailable.");
     const match = node("p", "match", "");
@@ -154,6 +167,9 @@ function buildCards(actions, paired) {
     button.disabled = true;
     button.setAttribute("aria-label", action.title);
     button.addEventListener("click", () => apply(cards.get(action.id).action));
+    if (paired && ["deploy-bad-image", "deploy-gradual-image", "oom"].includes(action.id)) {
+      card.append(node("span", "review-label", action.id === "oom" ? "Memory recovery review" : "Payment rollback review"));
+    }
     card.append(node("h2", "", action.title));
     if (paired) card.append(node("p", "scope", impactText(action)));
     card.append(node("p", "description", action.description), state, match, button);
@@ -266,7 +282,8 @@ function render(data) {
       && value.mode === action.fault.mode && value.delay_ms === action.fault.delay_ms);
     card.classList.toggle("active", matches);
     const reason = blockReason(action, data);
-    match.textContent = reason || (action.id === "oom"
+    const regression = pairedMode && ["deploy-bad-image", "deploy-gradual-image"].includes(action.id);
+    match.textContent = reason || (regression ? regressionHint(data) : action.id === "oom"
       ? "Dedicated OOM workload only. Review and approve recovery in the Operator UI."
       : action.id === "deploy-bad-image" ? "Check the deployed image and recovery evidence separately."
       : matches ? "The observed fault mode matches this scenario." : "Ready to run.");

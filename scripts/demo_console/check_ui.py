@@ -218,11 +218,18 @@ def main():
             inject = page.locator("#inject")
             reset = page.locator("#clear-fault")
             expect(shop).to_be_visible()
+            before_jump = list(posts)
+            page.get_by_role("link", name="Demo approval and rollback").click()
+            rollback = page.locator("#payment-rollback")
+            expect(rollback).to_contain_text("Payment rollback review")
+            expect(rollback).to_contain_text("approve or reject")
+            assert posts == before_jump
             expect(inject).to_be_disabled()
             expect(reset).to_be_disabled()
             shop.select_option("payment")
             inject.click()
             expect(page.locator("#shop-services")).to_contain_text("HTTP 503")
+            expect(rollback).to_contain_text("Reset HTTP faults first: Payment")
             assert "Grades" not in dialogs[-1]
             assert state["services"]["grades"]["mode"] == "healthy"
             school.select_option("grades")
