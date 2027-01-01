@@ -1,3 +1,4 @@
+import {rcaReasonLabel} from './verificationExport';
 import {formatNumber, formatVietnamClock, formatVietnamStamp} from '@/lib/utils';
 import type {AiExplanation, Incident, RemediationProposal, RemediationStep, ServiceHealthOverview, ServiceName, TraceRecord, TraceSpan} from '@/types/sentinelops';
 import {memoryIncident} from './demoLogic';
@@ -171,7 +172,7 @@ export function dataset(rows:Row[],contexts:Record<string,Row>,overview:Row|null
       resourceEvidence,
       rcaAbstainReasonVi:rcaAbstained===null
         ?(isEn?'RCA qualification has not been verified for this revision.':'Chưa xác minh điều kiện kết luận RCA cho revision này.')
-        :(assessment?.reasons||[]).join(', ')||context?.reason|| (isEn?'Insufficient recorded RCA evidence':'Chưa đủ bằng chứng RCA được ghi nhận'),
+        :(assessment?.reasons||[]).map((code:string)=>rcaReasonLabel(code,isEn)??code).join(' ')||context?.reason|| (isEn?'Insufficient recorded RCA evidence':'Chưa đủ bằng chứng RCA được ghi nhận'),
       ...explanations[explanationKey(row.incident_id,revision)],
       hasRemediation:Boolean(linked),remediationId:linked?.id,
       metricService:names[metricService],metricsSnapshot:{p95LatencyMs:peak,baselineLatencyMs:baseline,errorRatePct:errorRate,sloHealthPct:100-errorRate,affectedRequestsPct:NaN},
