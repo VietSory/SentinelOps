@@ -21,9 +21,32 @@ def call(args, data=None):
                                    stderr=subprocess.PIPE, timeout=45)
 
 
-def get(kind, name, namespace=NS):
+# Limit retries to GET. A dropped exec or patch may already have changed the cluster.
+READ_ATTEMPTS = 8
+TRANSPORT_ERRORS = ('context deadline exceeded', 'i/o timeout', 'tls handshake timeout',
+                    'client.timeout exceeded while awaiting headers',
+                    'no route to host', 'connection reset by peer', 'connection timed out')
+
+
+def read_resource(kind, *args, namespace=NS):
     scope = ['-n', namespace] if namespace else []
-    return json.loads(call(scope + ['get', kind, name, '-o', 'json']))
+    command = scope + ['get', kind, *args, '-o', 'json', '--request-timeout=4s']
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            return json.loads(call(command))
+        except subprocess.CalledProcessError as exc:
+            # Do not echo kubectl stderr, which can contain credentials or internal URLs.
+            transient = any(text in (exc.stderr or '').lower() for text in TRANSPORT_ERRORS)
+            if not transient or attempt == READ_ATTEMPTS:
+                cause = 'connection interrupted' if transient else 'kubectl failed'
+                print(f'Kubernetes GET {kind} blocked ({cause}). Check cluster access.', flush=True)
+                raise
+            print(f'Kubernetes GET {kind}: connection interrupted. Retrying read {attempt+1}/{READ_ATTEMPTS}.',
+                  flush=True)
+
+
+def get(kind, name, namespace=NS):
+    return read_resource(kind, name, namespace=namespace)
 
 
 def preflight(require_good=True):
@@ -54,8 +77,7 @@ def preflight(require_good=True):
     assert '--policy-enabled' in args
     # The runner Deployment may replace its Pod; resolve the single live Pod on every call.
     assert get('deployment', runner['deployment'])['metadata']['uid'] == runner['deployment_uid']
-    pods = [pod for pod in json.loads(call(['-n', NS, 'get', 'pods', '-l', 'app=' + runner['deployment'],
-                                            '-o', 'json']))['items']
+    pods = [pod for pod in read_resource('pods', '-l', 'app=' + runner['deployment'])['items']
             if pod['metadata'].get('deletionTimestamp') is None and pod['status'].get('phase') == 'Running']
     assert len(pods) == 1, 'expected exactly one running console runner Pod'
     pod = pods[0]
@@ -131,6 +153,7 @@ def main():
     parser.add_argument('mode', choices=['abrupt', 'gradual', 'reset'])
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    print('Checking Kubernetes access and deployment state. No changes requested yet.', flush=True)
     deployment, index, images, demo, runner = preflight(require_good=args.mode != 'reset')
     pair = os.environ.get('DEMO_CONSOLE_PAIR_EDUCATION', '').lower() == 'true'
     if pair:

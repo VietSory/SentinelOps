@@ -83,3 +83,33 @@ def test_driver_reads_private_token_copies_not_the_projected_symlinks():
     command = adapter.driver_command('abrupt', DEMO)
     for flag in ('--token-file', '--ca-file', '--observer-token-file', '--observer-ca-file'):
         assert command[command.index(flag) + 1].startswith('/tmp/console-credentials/')
+
+
+def test_read_retries_transport_failure_without_leaking_stderr(capsys):
+    failure = adapter.subprocess.CalledProcessError(
+        1, ['kubectl'], stderr='sensitive host: context deadline exceeded')
+    with patch.object(adapter, 'call', side_effect=[failure, '{"items":[]}']) as call:
+        assert adapter.read_resource('pods', '-l', 'app=runner') == {'items': []}
+    first, second = call.call_args_list
+    assert first == second
+    assert first.args[0] == ['-n', adapter.NS, 'get', 'pods', '-l', 'app=runner',
+                             '-o', 'json', '--request-timeout=4s']
+    output = capsys.readouterr().out
+    assert 'Retrying read' in output and 'sensitive host' not in output
+
+
+@pytest.mark.parametrize('error, attempts', [('dial tcp: i/o timeout', 8),
+                                             ('Client.Timeout exceeded while awaiting headers', 8),
+                                             ('Forbidden', 1)])
+def test_failed_read_stops_before_dispatch(error, attempts):
+    failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr=error)
+    with patch.object(adapter, 'call', side_effect=failure) as call, pytest.raises(type(failure)):
+        adapter.get('deployment', 'payment-service')
+    assert call.call_count == attempts
+
+
+def test_patch_is_never_retried_after_network_timeout():
+    failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr='context deadline exceeded')
+    with patch.object(adapter.subprocess, 'check_output', side_effect=failure) as run, pytest.raises(type(failure)):
+        adapter.call(['patch', 'deployment', 'payment-service'], '{}')
+    run.assert_called_once()
