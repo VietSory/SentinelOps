@@ -35,6 +35,8 @@ jobs:
           cache: pip
       - run: pip install -e '.[ml,dev]'
       - run: python scripts/validate_contracts.py
+      - name: Check that offline tests detect unsafe remediation changes
+        run: python -m scripts.check_remediation_mutations
       - run: pytest -q
       - run: python scripts/check_installed_package.py
 

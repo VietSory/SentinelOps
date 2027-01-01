@@ -4,7 +4,7 @@ import time
 
 import httpx
 
-from scripts.demo_console import paired
+from scripts.demo_console import drills, paired
 from scripts.demo_console.app import Settings
 from scripts.payment_regression import GRADUAL_DEFAULTS, gradual_delay_ms
 
@@ -48,6 +48,7 @@ async def follow(mode, current, process, client, settings, *, clock=time.monoton
             if active and process.returncode is None:
                 if started is None:
                     started = clock()
+                    drills.script_event('effect', observed={'payment': drills.now()})
                 desired = delay_ms(mode, clock() - started)
                 if desired != last:
                     touched = True

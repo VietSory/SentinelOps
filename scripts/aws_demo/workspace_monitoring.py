@@ -89,6 +89,54 @@ def _registry_panel(source):
     }
 
 
+def _education_sources(source):
+    # The collector may continue exposing its last samples after an interruption.
+    fresh = ('(sentinelops_education_observed_seconds > time() - 30) '
+             'and on() (max(up{job="otel-collector"}) == 1)')
+
+    def query(metric):
+        return (f'sum by (route, method, traffic_source) (sentinelops_education_{metric}_60s '
+                f'and on(service,method,route) ({fresh}))')
+
+    requests = query('requests')
+    counts = (
+        f'label_replace(({requests} == 0), "state", "Chưa có lượt dùng", "route", ".+") or '
+        f'label_replace((({requests} > 0) < 30), "state", "Ít mẫu", "route", ".+") or '
+        f'label_replace(({requests} >= 30), "state", "Từ 30 lượt", "route", ".+") or '
+        f'label_replace(((sum by (route, method, traffic_source) '
+        f'(present_over_time(sentinelops_education_requests_60s[15m])) unless ({requests})) * NaN), '
+        f'"state", "Thiếu telemetry", "route", ".+")'
+    )
+    labels = {'route': 'Endpoint', 'method': 'HTTP', 'traffic_source': 'Nguồn',
+              'Value #A': 'Yêu cầu', 'Value #B': 'Lỗi 5xx', 'state': 'Mẫu trong 60 giây'}
+    return {
+        'id': 9, 'title': 'Education · Yêu cầu theo nguồn trong 60 giây', 'type': 'table',
+        'datasource': source, 'gridPos': {'x': 0, 'y': 32, 'w': 24, 'h': 13},
+        'description': 'Theo từng API, gồm cả lời gọi nội bộ. Đếm yêu cầu, không đếm người dùng. '
+                       'Bỏ mẫu cũ hơn 30 giây. SLO và dự báo demo vẫn dùng tổng lưu lượng.',
+        'targets': [{'refId': ref, 'datasource': source, 'expr': expr, 'instant': True,
+                     'range': False, 'format': 'table'} for ref, expr in [('A', counts), ('B', query('errors'))]],
+        'transformations': [
+            {'id': 'merge', 'options': {}},
+            {'id': 'filterFieldsByName', 'options': {'include': {'names': list(labels)}}},
+            {'id': 'organize', 'options': {'indexByName': {k: i for i, k in enumerate(labels)},
+                                           'renameByName': labels}}],
+        'fieldConfig': {'defaults': {'noValue': '—', 'custom': {'minWidth': 70}}, 'overrides': [
+            {'matcher': {'id': 'byName', 'options': 'Yêu cầu'}, 'properties': [
+                {'id': 'mappings', 'value': [{'type': 'special', 'options': {
+                    'match': 'nan', 'result': {'text': '—'}}}]}]},
+            {'matcher': {'id': 'byName', 'options': 'Nguồn'}, 'properties': [
+                {'id': 'mappings', 'value': [{'type': 'value', 'options': {
+                    'portal': {'text': 'Cổng sinh viên'}, 'synthetic': {'text': 'Giả lập'},
+                    'unknown': {'text': 'Chưa xác định'}}}]}]},
+            {'matcher': {'id': 'byName', 'options': 'Endpoint'},
+             'properties': [{'id': 'custom.width', 'value': 225}]},
+            {'matcher': {'id': 'byName', 'options': 'Mẫu trong 60 giây'},
+             'properties': [{'id': 'custom.width', 'value': 190}]}]},
+        'options': {'showHeader': True, 'sortBy': [{'displayName': 'Lỗi 5xx', 'desc': True}]},
+    }
+
+
 def _overview(key):
     source = {'type': 'prometheus', 'uid': PROM[key]}
     requests = 'sentinelops_http_requests_total{route=~"/v1/.+"}'
@@ -126,6 +174,8 @@ def _overview(key):
                        'targets': [{'refId': 'A', 'datasource': source, 'expr': expr, 'instant': stat,
                                     'range': not stat, 'legendFormat': legend}]})
     panels.insert(3, _registry_panel(source))
+    if key == 'education':
+        panels.append(_education_sources(source))
     links = _navigation(key, 'prometheus')
     if key == 'ecommerce':
         links.extend(_link(label, ROOT + 'd/sentinelops-' + uid + '/') for uid, label in

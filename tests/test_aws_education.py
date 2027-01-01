@@ -147,7 +147,7 @@ def test_education_traffic_only_reads_fixed_loopback_routes(monkeypatch):
         assert scope['read'](port, path) == '503'
         connection.assert_called_once_with('127.0.0.1', port, timeout=4)
         connection.return_value.request.assert_called_once_with(
-            'GET', path, headers={'User-Agent': 'SentinelOps-education-demo/1'})
+            'GET', path, headers={'User-Agent': 'SentinelOps-education-demo/1', 'X-SentinelOps-Demo': '1'})
         connection.return_value.close.assert_called_once()
 
 

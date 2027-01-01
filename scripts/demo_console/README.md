@@ -296,3 +296,41 @@ Có thể chọn Chrome sẵn có bằng `--browser-executable /absolute/path/to
 hoặc `SENTINELOPS_CHROME`. Trên NixOS cần môi trường thư viện C++ phù hợp cho
 greenlet/Playwright (`LD_LIBRARY_PATH`). Script này chặn **mọi** request trong
 browser, kiểm tra desktop/mobile và nút bấm bằng fixture; không chạy backend.
+
+### Đo diễn tập trên hai workspace
+
+Đặt `DEMO_CONSOLE_DRILLS_DIR` thành đường dẫn tuyệt đối tới thư mục riêng của
+người chạy và bật `DEMO_CONSOLE_PAIR_EDUCATION=true`. Dùng các port-forward
+trên 127.0.0.1 sau. Console chỉ đọc Prometheus và Jaeger khi có lượt diễn tập.
+
+| Workspace | Prometheus | Jaeger Query |
+| --- | --- | --- |
+| Ecommerce | 19090 → 9090 | 19686 → 16686 |
+| Education | 19091 → 9090 | 19687 → 16686 |
+
+Mỗi lần bơm lỗi theo cặp tạo thư mục riêng. OOM chạy độc lập. Lệnh khôi phục
+gắn với lượt đang mở. Các script tùy chỉnh cần ghi nhận trạng thái thực tế
+như `paired_image` và `console_runner`. Thoát mã 0 không xác nhận phục hồi ảnh.
+Mỗi phút UTC đã kết thúc 30 giây, bộ thu đọc cả bốn endpoint, yêu cầu ít nhất
+30 lượt và dùng ngưỡng SLO từ Admin. Hai phút khỏe liên tiếp trọn vẹn sau khi
+xác nhận reset mới tính là phục hồi. Lượt hết hạn sau một giờ hoặc kết thúc
+khi có lượt mới. Việc chấm điểm không gửi lệnh khôi phục hay duyệt đề xuất.
+
+`truth.json` và `events.jsonl` lưu mục tiêu và mốc xác nhận. `samples.jsonl`
+lưu số đo và các trường span đã lọc. Chỉ span của từng workspace được đưa
+vào RCA. `report.json` ghi kết quả gần nhất. Lead tính bằng giây từ đầu
+episode cảnh báo ML đến cuối phút vi phạm SLO đầu tiên. Số âm là cảnh báo
+muộn. Thiếu metric episode thì để trống, kể cả khi có dự báo rủi ro.
+PASS đánh giá RCA và phục hồi, không xác nhận đã gửi thông báo ML.
+
+Để so sánh hai bản, chạy lần lượt trong mỗi checkout có hỗ trợ cùng định dạng.
+Dùng cùng thư mục lượt đã có dấu `closed` và hai tệp kết quả mới ngoài thư mục đó.
+
+```sh
+python -m scripts.demo_console.drill_score "$RUN" --version "$(git rev-parse HEAD)" --output "$BASE"
+python -m scripts.demo_console.drill_score "$RUN" --version "$(git rev-parse HEAD)" --control "$BASE" --output "$CANDIDATE"
+```
+
+Hai báo cáo phải cùng mã lượt và SHA-256 đầu vào. Gán sai nguyên nhân hoặc
+làm mất kết quả đúng trả FAIL. Thiếu trace hoặc bằng chứng phục hồi trả HOLD.
+Chỉ PASS trả mã thoát 0. Không đưa hồ sơ thật lên Git hay CI.

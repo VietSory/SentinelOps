@@ -138,3 +138,20 @@ footer { margin-top: 24px; }
   .runner-statuses { grid-template-columns: 1fr; }
   #terminal-output { padding: 12px; }
 }
+
+#drill {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+  overflow-wrap: anywhere;
+}
+.drill-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 1rem;
+  margin-top: .5rem;
+}
+.drill-rows strong { text-transform: capitalize; }
+#drill p { margin: .25rem 0; }

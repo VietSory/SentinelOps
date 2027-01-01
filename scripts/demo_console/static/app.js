@@ -1,7 +1,7 @@
 "use strict";
 
 const elements = Object.fromEntries([
-  "cards", "mode", "refresh", "refresh-status", "result", "deployment-status", "oom-status",
+  "drill", "cards", "mode", "refresh", "refresh-status", "result", "deployment-status", "oom-status",
   "terminal-status", "terminal-output",
 ].map(id => [id, document.getElementById(id)]));
 const cards = new Map();
@@ -130,6 +130,31 @@ function renderTerminal(data) {
   elements["terminal-status"].className = "terminal-status";
 }
 
+function renderDrill(report) {
+  const box = elements.drill;
+  box.hidden = !report;
+  box.replaceChildren();
+  if (!report) return;
+  box.append(node("strong", "", `Drill ${report.id.slice(0, 8)} · ${report.verdict}`));
+  const time = value => value ? clock(value) : "—";
+  const rows = node("div", "drill-rows", "");
+  for (const [name, row] of Object.entries(report.rows || {})) {
+    if (!row.expected && !row.reasons.length) continue;
+    const detail = node("div", "", "");
+    const lead = row.lead_seconds;
+    detail.append(node("strong", "", `${row.workspace} · ${name}`),
+      node("p", "", `Confirmed ${time(row.confirmed_at)} · SLO breach ${time(row.first_breach_at)}`),
+      node("p", "", `ML warning ${time(row.warning_at)} · ${lead == null ? "Lead unavailable" :
+        Math.abs(lead) + " s " + (lead < 0 ? "late" : "early")}`),
+      node("p", "", `RCA ${row.root || "—"} · Recovered ${time(row.recovered_at)}`));
+    if (row.reasons.length) detail.append(node("p", "hint", row.reasons.join(" · ")));
+    rows.append(detail);
+  }
+  box.append(rows, node("p", "hint", report.through ?
+    [`Observed through ${time(report.through)}`, ...report.reasons].join(" · ") :
+    "Waiting for completed minutes from both workspaces."));
+}
+
 function render(data) {
   if (pairedMode !== undefined && pairedMode !== Boolean(data.pair_education)) {
     window.location.reload();
@@ -137,6 +162,7 @@ function render(data) {
   }
   pairedMode = Boolean(data.pair_education);
   buildCards(data.actions, data.pair_education);
+  renderDrill(data.drill);
   if (data.pair_education) {
     document.querySelector(".page-heading p").textContent = "Ecommerce and Education · Paired fault scenarios";
     document.querySelector(".context").textContent = "EKS dev · sentinelops-b-actions and sentinelops-education";
@@ -186,6 +212,7 @@ function render(data) {
 }
 
 function unavailable(message) {
+  renderDrill(null);
   current = null;
   elements.mode.textContent = "Console disconnected";
   elements.mode.className = "badge error";

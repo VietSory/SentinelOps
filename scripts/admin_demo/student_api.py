@@ -1509,6 +1509,8 @@ def _forward(port: int, peer: str, method: str, route: str, payload: dict, trace
         "traceparent": f"00-{trace.trace_id}-{client_id}-{trace.flags}",
         "Content-Type": "application/json",
     }
+    if trace.source == "synthetic":
+        headers["X-SentinelOps-Demo"] = "1"
     if portal:
         headers["X-Student-Portal"] = "1"
     start = now_ns()
@@ -1618,7 +1620,17 @@ def make_handler(
             if (self.command, route) in _ROUTES[service]:
                 with emitter.request():
                     start = now_ns()
-                    trace = RequestTrace(self.headers.get("traceparent", ""))
+                    # Only the authenticated portal listener identifies browser requests.
+                    # Internal labels are accepted solely from the loopback-only listeners.
+                    source = "unknown"
+                    if portal_key is not None:
+                        source = "portal"
+                    elif self.server.server_address[0] == "127.0.0.1":
+                        if service in {"course-service", "grade-service"} and self.headers.get("X-Student-Portal") == "1":
+                            source = "portal"
+                        elif self.headers.get("X-SentinelOps-Demo") == "1":
+                            source = "synthetic"
+                    trace = RequestTrace(self.headers.get("traceparent", ""), source=source)
                     status, body = self._execute(route, payload, trace)
                     if "service" in body and status == 200:
                         body["service"] = service

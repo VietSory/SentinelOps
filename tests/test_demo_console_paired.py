@@ -135,3 +135,23 @@ def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, 
         assert [(key, body["delay_ms"]) for key, body in targets.writes] == [
             ("grades", expected), ("grades", 0)]
     asyncio.run(exercise())
+
+
+def test_paired_receipt_tracks_verified_states_across_restarts(tmp_path):
+    from dataclasses import replace
+    from scripts.demo_console.drills import Recorder
+
+    targets = Targets()
+    settings = replace(SETTINGS, drills_dir=str(tmp_path))
+    recorder = Recorder(tmp_path)
+    for action in ("payment-error", "recover"):
+        app = create_app(settings, transport=httpx.MockTransport(targets))
+        with TestClient(app, base_url=settings.origin, client=("127.0.0.1", 50000), headers=HEADERS) as client:
+            assert client.post("/api/actions/" + action).json()["verified"]
+            assert client.get("/api/status").json()["drill"]["id"] == recorder.current().name
+    folder = recorder.current()
+    assert json.loads((folder / "truth.json").read_text())["targets"] == ["payment", "grades"]
+    rows = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+    assert [r["phase"] for r in rows] == ["requested", "effect", "cleared"]
+    assert set(rows[1]["observed"]) == {"payment", "grades"}
+    assert set(rows[2]["observed"]) == set(paired.targets(paired.PEERS))
