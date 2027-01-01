@@ -133,6 +133,12 @@ function sanitizeServiceToken(raw: unknown, sourceMode: VerificationSourceMode):
 }
 
 const REASON_CODE_LABELS: Record<string, [string, string]> = {
+  insufficient_score: ['Điểm RCA chưa đạt ngưỡng kết luận.', 'The RCA score is below the required threshold.'],
+  insufficient_margin: ['Chưa phân biệt rõ nguyên nhân chính với các khả năng khác.', 'The score margin is insufficient to identify a leading cause.'],
+  no_positive_observed_support: ['Chưa có bằng chứng ủng hộ nguyên nhân cụ thể.', 'No evidence supports a specific cause yet.'],
+  unobserved_dependency_candidates: ['Thiếu dữ liệu từ dịch vụ phụ thuộc.', 'Dependency data is incomplete.'],
+  source_availability_unverified: ['Chưa xác minh được nguồn bằng chứng.', 'The evidence source could not be verified.'],
+  ambiguous_correlation: ['Chưa xác định được các lỗi có cùng nguyên nhân hay không.', 'It is unclear whether the failures share a cause.'],
   insufficient_coverage: ['Độ phủ bằng chứng chưa đạt ngưỡng tối thiểu.', 'Evidence coverage is below the required threshold.'],
   low_margin: ['Khoảng cách giữa giả thuyết đầu và kế tiếp quá hẹp.', 'Margin between top hypotheses is too narrow.'],
   missing_deployment_change: ['Thiếu biên nhận thay đổi bản triển khai.', 'Missing deployment-change receipt.'],
@@ -147,6 +153,11 @@ const REASON_CODE_LABELS: Record<string, [string, string]> = {
   oncall_approval_required: ['Yêu cầu người trực phê duyệt trước khi thực thi.', 'On-call approval required before execution.'],
   abstained: ['Hệ thống chủ động chưa kết luận RCA để tránh đoán sai.', 'System abstained from RCA to avoid guessing.'],
 };
+
+export function rcaReasonLabel(code: string, isEn: boolean): string | undefined {
+  const key = code.toLowerCase().replace(/-/g, '_');
+  return Object.hasOwn(REASON_CODE_LABELS, key) ? REASON_CODE_LABELS[key][isEn ? 1 : 0] : undefined;
+}
 
 const CATEGORY_LABELS: Record<string, [string, string]> = {
   logs: ['Tín hiệu log đã ghi nhận', 'Recorded log signal'],
@@ -490,9 +501,7 @@ export function renderVerificationHtml(record: VerificationRecord): string {
   const reasonCodes = (record.rca.reasonCodes ?? []).filter((c) => typeof c === 'string' && SAFE_CODE_RE.test(c));
   const reasonsHtml = reasonCodes.length
     ? `<h3>${escapeHtml(tr('Lý do trạng thái RCA', 'RCA status reasons'))}</h3><ul>${reasonCodes.map((code) => {
-        const normalized = code.toLowerCase().replace(/-/g, '_');
-        const mapped = REASON_CODE_LABELS[normalized];
-        return `<li>${escapeHtml(mapped ? mapped[isEn ? 1 : 0] : `${tr('Mã lý do', 'Reason code')}: ${code}`)}</li>`;
+        return `<li>${escapeHtml(rcaReasonLabel(code, isEn) ?? `${tr('Mã lý do', 'Reason code')}: ${code}`)}</li>`;
       }).join('')}</ul>`
     : record.rca.qualification === 'abstained'
       ? `<p class="muted">${escapeHtml(tr('Chưa ghi nhận mã lý do abstain.', 'No abstain reason code recorded.'))}</p>`

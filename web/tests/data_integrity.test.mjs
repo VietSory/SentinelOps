@@ -507,3 +507,25 @@ test('rollback history step status reflects real action-observation phases witho
   assert.doesNotMatch(escalatedItem, /border-emerald-200\/80 bg-emerald-50\/35|text-emerald-600/);
   assert.match(escalatedItem, /text-red-600/);
 });
+
+test('an inconclusive live RCA explains missing approval only with a loaded proposal feed', () => {
+  const payload = {incident_id:'INC-REVIEW', revision:3, detected_at:at, severity:'high',
+    affected_services:['payment-service'], state:'escalated', root_cause_ranking:[], evidence:[]};
+  const context = {revision:3, payload, rca_assessment:{abstained:true, reasons:['insufficient-margin']}};
+  const data = dataset([payload], {'INC-REVIEW':context}, null, {}, [], [], false);
+  const dashboard = (ready, props = {}) => render(DashboardView, {
+    ...data, live:{trend:[], proposalsReady:ready}, onOpenIncident(){}, onNavigate(){}, ...props,
+  }, false);
+  assert.match(data.incidents[0].rcaAbstainReasonVi, /Chưa phân biệt rõ/);
+  const loaded = dashboard(true);
+  assert.match(loaded, /chưa có đề xuất để duyệt hoặc từ chối/);
+  assert.match(loaded, /Xem lý do và bằng chứng/);
+  assert.doesNotMatch(loaded, /điểm bằng chứng có trọng số|Duyệt Remediation/);
+  assert.doesNotMatch(dashboard(false), /rca-review-status/);
+  const withProposal = dashboard(true, {
+    incidents:[{...data.incidents[0], hasRemediation:true}],
+    remediations:[{incidentId:payload.incident_id, status:'pending', createdAt:at}],
+  });
+  assert.doesNotMatch(withProposal, /rca-review-status/);
+  assert.match(withProposal, /Duyệt Remediation/);
+});

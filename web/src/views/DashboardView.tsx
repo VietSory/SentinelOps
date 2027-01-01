@@ -61,6 +61,8 @@ export function DashboardView({
   );
   const openIncidents = sortedIncidents.filter((inc) => inc.status !== 'recovered' && !inc.resolvedAt);
   const latestOpenIncident = openIncidents[0];
+  const reviewBlocked = live?.proposalsReady && latestOpenIncident?.rcaAbstained === true
+    && !latestOpenIncident.hasRemediation;
   const criticalOpen = openIncidents.filter((i) => i.severity === 'critical');
   const highOrCriticalOpen = openIncidents.filter(
     (i) => i.severity === 'critical' || i.severity === 'high',
@@ -146,7 +148,13 @@ export function DashboardView({
             </h2>
 
             <p className="text-sm leading-relaxed text-slate-600">
-              {live ? (isEn ? 'This summary uses the loaded incidents and available service metrics.' : 'Tổng quan dựa trên các sự cố đã tải và số liệu dịch vụ hiện có.') : systemHealthy ? (
+              {reviewBlocked ? (
+                <span data-testid="rca-review-status">
+                  {isEn
+                    ? 'No proposal to approve or reject for the latest incident. Review the RCA evidence manually.'
+                    : 'Sự cố mới nhất chưa có đề xuất để duyệt hoặc từ chối. Cần kiểm tra bằng chứng RCA thủ công.'}
+                </span>
+              ) : live ? (isEn ? 'This summary uses the loaded incidents and available service metrics.' : 'Tổng quan dựa trên các sự cố đã tải và số liệu dịch vụ hiện có.') : systemHealthy ? (
                 isEn ? (
                   <>
                     All <Keyword>Latency</Keyword> and <Keyword>Error Rate</Keyword> indicators are within{' '}
@@ -202,7 +210,9 @@ export function DashboardView({
                   size="sm"
                   onClick={() => onOpenIncident(latestOpenIncident.id)}
                 >
-                  {isEn ? 'View latest active incident' : 'Xem sự cố đang mở mới nhất'}
+                  {reviewBlocked
+                    ? isEn ? 'View reason and evidence' : 'Xem lý do và bằng chứng'
+                    : isEn ? 'View latest active incident' : 'Xem sự cố đang mở mới nhất'}
                 </Button>
               </div>
             )}
