@@ -202,7 +202,7 @@ def check_explanation_panel(page, explanation, mode, source, width, output_dir):
     check_narrative_lines(narrative, root, source, 'en')
     expect(page.locator('[data-rca-fixture]')).to_have_count(0)
     assert_provider_hidden(page, f'{mode} detail (EN)')
-    expect(panel.get_by_text('not a probability').first).to_be_visible()
+    expect(badge).not_to_contain_text('not a probability')
     if root['score'] is None:
         expect(badge).not_to_contain_text(re.compile(r'\d+\s*%'))
     else:
@@ -210,7 +210,7 @@ def check_explanation_panel(page, explanation, mode, source, width, output_dir):
     if width == 390:
         assert_no_horizontal_overflow(page)
     set_locale(page, 'vi')
-    expect(panel.get_by_text('không phải xác suất').first).to_be_visible()
+    expect(badge).not_to_contain_text('không phải xác suất')
     check_narrative_lines(narrative, root, source, 'vi')
     expect(page.locator('[data-rca-fixture]')).to_have_count(0)
     assert_provider_hidden(page, f'{mode} detail (VI)')
@@ -218,7 +218,7 @@ def check_explanation_panel(page, explanation, mode, source, width, output_dir):
         assert_no_horizontal_overflow(page)
     panel.screenshot(path=output_dir / f'ai-rca-{mode}-{width}.png')
     set_locale(page, 'en')
-    expect(panel.get_by_text('not a probability').first).to_be_visible()
+    expect(badge).not_to_contain_text('not a probability')
 
 
 def scenario(browser, width, output_dir, read_only=False):

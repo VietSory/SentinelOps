@@ -31,12 +31,16 @@ def test_commands_require_human_approval_and_both_positive_baseline_gates():
 def test_check_never_mutates():
     for mode in ('abrupt', 'gradual', 'reset'):
         with patch.object(adapter.sys, 'argv', ['adapter', mode, '--check']), \
-             patch.object(adapter, 'preflight', return_value=(None,) * 5), \
+             patch.object(adapter, 'preflight', return_value=(None, None, None, None, {'pod': 'test-runner'})), \
              patch.object(adapter, 'reset') as reset, \
              patch.object(adapter.subprocess, 'run') as run:
             adapter.main()
             reset.assert_not_called()
-            run.assert_not_called()
+            if mode == 'reset':
+                run.assert_not_called()
+            else:
+                run.assert_called_once_with(adapter.runner_command('test-runner'), check=True, timeout=90)
+                assert 'run_runbook_demo.py' not in run.call_args.args[0][-1]
 
 
 def test_reset_uses_cas_and_never_touches_oom():
@@ -83,3 +87,73 @@ def test_driver_reads_private_token_copies_not_the_projected_symlinks():
     command = adapter.driver_command('abrupt', DEMO)
     for flag in ('--token-file', '--ca-file', '--observer-token-file', '--observer-ca-file'):
         assert command[command.index(flag) + 1].startswith('/tmp/console-credentials/')
+
+
+def test_read_retries_transport_failure_without_leaking_stderr(capsys):
+    failure = adapter.subprocess.CalledProcessError(
+        1, ['kubectl'], stderr='sensitive host: context deadline exceeded')
+    with patch.object(adapter, 'call', side_effect=[failure, '{"items":[]}']) as call:
+        assert adapter.read_resource('pods', '-l', 'app=runner') == {'items': []}
+    first, second = call.call_args_list
+    assert first == second
+    assert first.args[0] == ['-n', adapter.NS, 'get', 'pods', '-l', 'app=runner',
+                             '-o', 'json', '--request-timeout=4s']
+    output = capsys.readouterr().out
+    assert 'Retrying read' in output and 'sensitive host' not in output
+
+
+@pytest.mark.parametrize('error, attempts', [('dial tcp: i/o timeout', 8),
+                                             ('Client.Timeout exceeded while awaiting headers', 8),
+                                             ('Forbidden', 1)])
+def test_failed_read_stops_before_dispatch(error, attempts):
+    failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr=error)
+    with patch.object(adapter, 'call', side_effect=failure) as call, pytest.raises(type(failure)):
+        adapter.get('deployment', 'payment-service')
+    assert call.call_count == attempts
+
+
+def test_patch_is_never_retried_after_network_timeout():
+    failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr='context deadline exceeded')
+    with patch.object(adapter.subprocess, 'check_output', side_effect=failure) as run, pytest.raises(type(failure)):
+        adapter.call(['patch', 'deployment', 'payment-service'], '{}')
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize('denied', [False, True])
+def test_runner_checks_both_identities_before_launch(tmp_path, monkeypatch, denied):
+    from unittest.mock import AsyncMock, Mock
+
+    from sentinelops.remediation import domain, kubernetes
+
+    target = tmp_path / 'target.json'
+    target.write_text('{}')
+    for role in ('payment', 'observer'):
+        (tmp_path / role).mkdir()
+        (tmp_path / role / 'token').write_text(role)
+    clients = {role: AsyncMock() for role in ('payment', 'observer')}
+    if denied:
+        clients['observer'].require_observer.side_effect = domain.Blocked('kubernetes-rbac-denied')
+
+    def connect(server, target, *, token_file, ca_file):
+        assert token_file.stat().st_mode & 0o077 == 0
+        return clients[token_file.read_text()]
+
+    monkeypatch.setattr(domain, 'Target', Mock())
+    monkeypatch.setattr(kubernetes, 'LocalKubernetes', connect)
+    script = adapter.runner_command('runner', 'launched.append(True)')[-1]
+    script = script.replace('/etc/sentinelops/remediation/target.json', str(target))
+    script = script.replace('/credentials', str(tmp_path))
+    launched = []
+    if denied:
+        with pytest.raises(SystemExit, match='incident-observer-credentials'):
+            exec(script, {'launched': launched})
+        assert not launched
+        clients['observer'].observe.assert_not_awaited()
+    else:
+        exec(script, {'launched': launched})
+        assert launched == [True]
+        clients['observer'].observe.assert_awaited_once()
+    clients['payment'].observe.assert_awaited_once()
+    clients['observer'].require_observer.assert_awaited_once()
+    for client in clients.values():
+        client.close.assert_awaited_once()

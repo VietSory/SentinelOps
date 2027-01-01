@@ -14,7 +14,7 @@ không đổi host qua uvicorn CLI.
 Sau khi dựng lại AWS, dùng [runbook nối lại console](../../docs/runbooks/FAULT_CONSOLE_REDEPLOY.md)
 để kiểm target/health stream mới, clock OOM và quyền đọc đúng node sau thu hồi admin.
 
-## Ghép Ecommerce với Education trên máy operator
+## Chọn dịch vụ Ecommerce và Education trên máy operator
 
 Dùng `--pair-education` cùng `--enable-faults` khi chạy `start_console`, hoặc đặt
 `DEMO_CONSOLE_PAIR_EDUCATION=true` và `DEMO_CONSOLE_ENABLE_FAULTS=true` trong
@@ -31,8 +31,21 @@ kubectl --context "$SENTINELOPS_AWS_CONTEXT" -n sentinelops-education \
 Kiểm tra `/api/status` có `pair_education=true`, bốn dịch vụ đúng tên và
 `busy=false`. Khi đổi cấu hình, tải lại tab trước khi xác nhận phạm vi.
 
-- Payment đi cùng `GET /v1/grades`. Inventory đi cùng `GET /v1/courses`.
-  Kịch bản 503 cho cả hai tác động cả bốn đường dẫn. Đăng ký môn học nằm ngoài phạm vi.
+- Trong **HTTP faults**, hai ô chọn độc lập và mặc định đều trống. Chọn
+  Payment và để Education ở **No service** để chỉ tác động Payment. Có thể
+  ghép bất kỳ dịch vụ nào của Ecommerce với Grades hoặc Courses. Khi cả
+  hai ô trống, console khóa nút bơm và gỡ lỗi HTTP.
+- Lỗi 503 và **Reset selected** áp dụng cho đúng các dịch vụ đã chọn, kể
+  cả khi chọn cả hai dịch vụ ở một bên. Độ trễ 950 ms dùng cho tối đa một
+  dịch vụ mỗi bên. Độ trễ 2.000 ms chỉ dùng cho Payment, Grades hoặc cả hai.
+  Education chỉ tác động `GET /v1/grades` và `GET /v1/courses`.
+- **Clear selection** bỏ chọn trên màn hình. Lỗi đã bơm vẫn còn đến khi
+  gỡ. Chọn lại các dịch vụ cần gỡ rồi bấm **Reset selected**. Để gỡ toàn bộ,
+  chọn Payment + Inventory và Grades + Courses.
+- Các thẻ **Fixed scenarios** có phạm vi riêng ghi trên từng thẻ.
+  Thay đổi hai ô chọn không đổi phạm vi chạy script. Khi gọi API,
+  dùng đúng `id` và `scope` của thao tác từ `/api/status` làm đường dẫn
+  và giá trị `X-Console-Scope`. Các ID ghép cũ vẫn tác động cả hai bên.
 - Console kiểm tra danh tính trước khi gửi và đọc lại sau khi ghi. Các lần ghi
   qua HTTP có thể thành công một phần. Nếu mất kết nối, kiểm tra từng dịch vụ.
   Console chỉ hoàn tác những thay đổi quan sát được khớp với yêu cầu.
@@ -41,8 +54,9 @@ Kiểm tra `/api/status` có `pair_education=true`, bốn dịch vụ đúng tê
   950 ms sau 130 giây hoặc tăng dần đến 1.200 ms trong 600 giây sau 60 giây chờ.
   Hai bên có thể lệch thời điểm. Console yêu cầu xóa độ trễ Grades khi thấy
   rollback hoặc khi tiến trình chạy kịch bản kết thúc.
-- **Reset fault modes** xóa lỗi HTTP ở các dịch vụ còn truy cập được. Kiểm tra
-  lại cả bốn sau khi nối lại. **Reset demo** còn khôi phục image Payment.
+- **Reset selected** chỉ gỡ lỗi ở các dịch vụ được chọn còn truy cập được.
+  Kiểm tra lại sau khi nối lại. **Reset demo** khôi phục image Payment và
+  gỡ lỗi HTTP trên cả bốn dịch vụ.
   Nếu tiến trình bị ngắt đột ngột, kiểm tra và khôi phục thủ công.
 - OOM chỉ chạy trên workload riêng. Operator phải duyệt đề xuất khắc phục
   Payment hoặc OOM. Console không tự duyệt.
@@ -308,7 +322,7 @@ trên 127.0.0.1 sau. Console chỉ đọc Prometheus và Jaeger khi có lượt 
 | Ecommerce | 19090 → 9090 | 19686 → 16686 |
 | Education | 19091 → 9090 | 19687 → 16686 |
 
-Mỗi lần bơm lỗi theo cặp tạo thư mục riêng. OOM chạy độc lập. Lệnh khôi phục
+Mỗi lần bơm lỗi HTTP tạo thư mục riêng cho các dịch vụ đã chọn. OOM chạy độc lập. Lệnh khôi phục
 gắn với lượt đang mở. Các script tùy chỉnh cần ghi nhận trạng thái thực tế
 như `paired_image` và `console_runner`. Thoát mã 0 không xác nhận phục hồi ảnh.
 Mỗi phút UTC đã kết thúc 30 giây, bộ thu đọc cả bốn endpoint, yêu cầu ít nhất

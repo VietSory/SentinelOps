@@ -70,10 +70,50 @@ python -m scripts.aws_demo.operator_tools.console_runner gradual --check
 
 Preparation creates an idle runner and mounts the checked-out driver and quiet
 checker. It does not start a fault, choose a new model, or approve a proposal.
-The runner is a single-replica Deployment without a deadline; its containers read
-the kubelet-rotated ServiceAccount token directly, so it stays usable across a
-demo day. Keep its `console-runner.json` binding; it records the Deployment UID
-and source/hash, and each adapter call resolves the one running Pod by label.
+Keep the runner's `console-runner.json` binding. It records the Deployment UID
+and source hash. Each adapter call resolves the single running Pod by label.
+The kubelet rotates the Payment token. The observer uses a separate Secret.
+Both regression modes check the mounted credentials and observer permissions
+inside the Pod before starting the driver. The same check runs with `--check`.
+Reset does not depend on the observer.
+
+### Keep the dev observer available
+
+For the EKS demo in `sentinelops-b-actions`, run the renewal timer on the console
+host with the existing operator profile. It checks the cluster and namespace
+UIDs in `runtime-model.json`, which must name `incident-observer-credentials`
+as `observer_secret`. When less than two hours remain, it requests a 23-hour
+`incident-worker` token bound to the existing Secret UID. It replaces only
+`data.token` if the resource version is unchanged. This requires permission
+to issue the account's tokens and read and patch that Secret. The timer
+does not change RBAC or start a drill. A 23-hour lifetime leaves about an hour
+before expiry at the scheduled check after 22 hours.
+
+From the checkout root with the project virtual environment active and the
+AWS and SentinelOps variables above set, install the user units.
+
+```bash
+install -d -m 700 ~/.config/sentinelops ~/.config/systemd/user
+(
+  umask 077
+  printf '%s\n' "PATH=$PATH" "PYTHONPATH=$PWD:$PWD/src" \
+    "AWS_PROFILE=$AWS_PROFILE" "AWS_REGION=$AWS_REGION" \
+    "SENTINELOPS_AWS_RUNTIME=$SENTINELOPS_AWS_RUNTIME" \
+    "SENTINELOPS_AWS_CONTEXT=$SENTINELOPS_AWS_CONTEXT" \
+    "SENTINELOPS_AWS_NAMESPACE=$SENTINELOPS_AWS_NAMESPACE" > ~/.config/sentinelops/observer.env
+)
+install -m 600 scripts/aws_demo/operator_tools/sentinelops-observer.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now sentinelops-observer.timer
+systemctl --user start sentinelops-observer.service
+```
+
+The timer checks at startup and every two hours while the user manager is running. Keep
+the host online and the AWS session valid. Check the latest result with
+`journalctl --user -u sentinelops-observer.service -n 10`. Allow time for
+Kubernetes to update the mounted Secret, then run the read-only check above.
+If it fails, inspect the reported identity and connectivity before starting
+another drill.
 
 Forward Payment and Inventory HTTP ports to `127.0.0.1:18081` and
 `127.0.0.1:18082`; forward Prometheus to `127.0.0.1:19090`. Use the ports in the

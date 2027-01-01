@@ -41,14 +41,18 @@ async def recent_traces(url, target, since, until, *, transport=None):
 
 def _observations(runtime, items, now):
     db = runtime._require_evaluator()._conn
-    cutoff = timestamp(now - timedelta(hours=1))
+    # Buckets are whole UTC minutes. Use the same precision for the SQL text
+    # comparison, since '00.000001Z' sorts before '00Z' within the same second.
+    end = now.replace(second=0, microsecond=0)
+    cutoff = timestamp(end - timedelta(hours=1))
+    through = timestamp(end)
     for item in items:
         # Never combine observations across routes or configuration revisions.
         item["minutes"] = [dict(row) for row in db.execute(
             """SELECT end_at, requests, errors, p95_ms, error_rate_pct, outcome
                FROM processed_buckets WHERE service_name=? AND method=? AND route=?
                AND config_revision=? AND end_at>? AND end_at<=? ORDER BY end_at DESC LIMIT 60""",
-            (item["name"], item["method"], item["route"], item["revision"], cutoff, timestamp(now)),
+            (item["name"], item["method"], item["route"], item["revision"], cutoff, through),
         )] if item["enabled"] else []
     return items
 

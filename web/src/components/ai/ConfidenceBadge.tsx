@@ -33,7 +33,7 @@ export function ConfidenceBadge({ value, source, size = 'sm', className }: Confi
     : (isEn ? 'RCA score' : 'Điểm RCA');
   const note = source === 'rule'
     ? (isEn ? 'fixed rule score 0-1, not an ML probability' : 'điểm quy tắc cố định 0-1, không phải xác suất ML')
-    : (isEn ? 'weighted evidence score 0-1, not a probability' : 'điểm bằng chứng có trọng số 0-1, không phải xác suất');
+    : null;
   const sourceLabel = {
     ai: 'AI',
     fallback: 'Fallback',
@@ -85,7 +85,7 @@ export function ConfidenceBadge({ value, source, size = 'sm', className }: Confi
           </span>
         )}
       </span>
-      <span className="text-[11px]">{note}</span>
+      {note && <span className="text-[11px]">{note}</span>}
     </span>
   );
 }

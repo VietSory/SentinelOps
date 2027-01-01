@@ -197,13 +197,16 @@ def test_workspace_health_is_read_only_scoped_and_revision_checked(tmp_path):
         buckets = [
             {"end_at": (now-timedelta(minutes=delta)).isoformat(), "requests": 100,
              "errors": 5, "p95_ms": 900.0}
-            for delta in (1, 0)
+            for delta in (60, 1, 0)
         ]
         evaluator = runtime._require_evaluator()
         runtime._locked(evaluator.evaluate_buckets, endpoint, buckets, evaluated_at=now)
         health = "/v1/operations/endpoint-health"
         assert client.get(health).status_code == 401
-        row = client.get(health, headers=op).json()["items"][0]
+        # Read just after the minute turns, with both ends of the hour represented.
+        with patch.object(runtime, "_clock", return_value=now + timedelta(microseconds=1)):
+            row = client.get(health, headers=op).json()["items"][0]
+        assert row["minutes"][0]["end_at"] == now.isoformat().replace("+00:00", "Z")
         assert row["minutes"][0]["outcome"] == "breach"
         assert len(row["minutes"]) == 2
         assert client.get(f"/v1/operations/space/{child}/endpoint-health", headers=op).json()["items"] == []

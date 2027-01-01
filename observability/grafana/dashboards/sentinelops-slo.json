@@ -1,6 +1,6 @@
 {
   "uid": "sentinelops-slo",
-  "title": "SentinelOps — SLO / SLA",
+  "title": "SentinelOps — SLO / SLA · Payment",
   "description": "Theo dõi SLO/SLA HTTP của checkout-service, payment-service và inventory-service: Success Rate ≥ 99,5% (request không trả 5xx) và ngưỡng p95 latency 750 ms, cùng latency_ms trong configs/slo_health_policy.json. Gauge trạng thái dùng 5 phút; biểu đồ success có cửa sổ 5 phút, 1 giờ, 6 giờ; error budget dùng rule 6 giờ với ngân sách lỗi 0,5%. GIỚI HẠN RETENTION: Prometheus trên EKS sentinelops-dev lưu emptyDir, hiện chỉ có khoảng 3 giờ lịch sử và mất dữ liệu khi restart. Khoảng xem mặc định là 3 giờ; mọi cửa sổ bị giới hạn bởi retention và phần lịch sử thực sự còn lưu, nhất là rule 6 giờ. Đây là SLI và budget trượt, chưa phải bằng chứng SLA đủ kỳ. Thiếu dữ liệu/lưu lượng là CHƯA CÓ DỮ LIỆU, không mặc định đạt SLO. Hai ô sự cố/RCA cuối là số phát sinh trong khoảng thời gian đang xem (increase(), bỏ qua lần đặt lại khi worker khởi động lại), chỉ hiển thị nếu có series.",
   "tags": [
     "sentinelops",
