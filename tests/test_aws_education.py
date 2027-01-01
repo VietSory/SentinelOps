@@ -83,7 +83,8 @@ def test_student_pod_hardening_loopback_and_configs():
             assert sc['allowPrivilegeEscalation'] is False
             assert sc['readOnlyRootFilesystem'] is True
             assert sc['capabilities'] == {'drop': ['ALL']}
-            assert 'readinessProbe' in container and 'livenessProbe' in container
+            if container['name'] != 'education-traffic':
+                assert 'readinessProbe' in container and 'livenessProbe' in container
             assert container['resources']['requests'] and container['resources']['limits']
 
     student_dep = deployments['student-api']
@@ -92,6 +93,15 @@ def test_student_pod_hardening_loopback_and_configs():
     assert prom_dep['spec']['strategy'] == {'type': 'Recreate'}
     assert {'name': 'data', 'persistentVolumeClaim': {'claimName': 'education-prometheus'}} in prom_dep['spec']['template']['spec']['volumes']
     containers = {c['name']: c for c in student_dep['spec']['template']['spec']['containers']}
+    driver = containers.pop('education-traffic')
+    assert driver['image'] == IMAGES['operator-ui']
+    assert driver['command'] == ['python', '-B', '-u', '/driver/traffic.py']
+    assert driver['volumeMounts'] == [{'name': 'traffic', 'mountPath': '/driver', 'readOnly': True}]
+    assert not {'env', 'envFrom', 'ports', 'readinessProbe'} & driver.keys()
+    template = student_dep['spec']['template']
+    assert {'name': 'traffic', 'configMap': {'name': 'education-traffic'}} in template['spec']['volumes']
+    data = _by_kind(docs, 'ConfigMap')['education-traffic']['data']
+    assert template['metadata']['annotations']['sentinelops.io/traffic-sha256'] == education._sha256(data)
     assert set(containers) == {'student-api', 'course-service', 'grade-service', 'tuition-service'}
     port_names = [p['name'] for c in containers.values() for p in c['ports']]
     assert len(port_names) == len(set(port_names)) == 4
@@ -118,3 +128,47 @@ def test_student_pod_hardening_loopback_and_configs():
     jaeger = yaml.safe_load(cms['education-jaeger-config']['data']['config.yaml'])
     assert jaeger['extensions']['jaeger_query']['http']['endpoint'] == '0.0.0.0:16686'
     assert len(list(yaml.safe_load_all(yaml.safe_dump_all(docs, sort_keys=False)))) == len(docs)
+
+
+def test_education_traffic_only_reads_fixed_loopback_routes(monkeypatch):
+    from unittest.mock import MagicMock
+
+    code = _by_kind(education.render(IMAGES), 'ConfigMap')['education-traffic']['data']['traffic.py']
+    scope = {'__name__': 'offline_test'}
+    exec(compile(code, '<traffic ConfigMap>', 'exec'), scope)
+    connection = MagicMock()
+    monkeypatch.setitem(scope, 'HTTPConnection', connection)
+    response = connection.return_value.getresponse.return_value.__enter__.return_value
+    response.status = 503
+    assert scope['ROUTES'] == ((8101, '/v1/student/courses'), (8101, '/v1/student/grades'),
+                               (8104, '/v1/tuition/estimate'))
+    for port, path in scope['ROUTES']:
+        connection.reset_mock()
+        assert scope['read'](port, path) == '503'
+        connection.assert_called_once_with('127.0.0.1', port, timeout=4)
+        connection.return_value.request.assert_called_once_with(
+            'GET', path, headers={'User-Agent': 'SentinelOps-education-demo/1'})
+        connection.return_value.close.assert_called_once()
+
+
+def test_education_traffic_rate_and_failure_recovery(monkeypatch, capsys):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from scripts.aws_demo import education_traffic as traffic
+
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(traffic, 'time', SimpleNamespace(monotonic=Mock(side_effect=[0, 0, .1, 1, 4, 4, 30])))
+    monkeypatch.setattr(traffic, 'read', Mock(side_effect=[ConnectionRefusedError(), '503', '200']))
+    monkeypatch.setattr(traffic, 'asyncio', SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(traffic.entry(*traffic.ROUTES[0]))
+    assert sleeps == [.9, 0, 0]
+    assert yaml.safe_load(capsys.readouterr().out)['counts'] == {'ConnectionRefusedError': 1, '503': 1, '200': 1}

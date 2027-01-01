@@ -82,6 +82,14 @@ Không chạy các bước dưới đây trong tác vụ render này.
    `20-collector.yaml` sau khi role IRSA/log group/KMS đã tồn tại;
    Nếu có `workspace_binding`, dùng cấu hình demo đầy đủ ở [REBUILD.md](REBUILD.md#hai-workspace-trên-eks).
    Kiểm tra StorageClass và tạo `25-workspaces.yaml` trước `40-workers.yaml`.
+   Trong pod `student-api`, container `education-traffic` chạy liên tục từ ConfigMap
+   cùng tên. Mỗi giây nó gửi tối đa một GET cho từng đường dẫn nội bộ
+   `/v1/student/courses`, `/v1/student/grades` và `/v1/tuition/estimate`.
+   Trang môn học và ước tính học phí cùng truy vấn `/v1/courses`, nên API này
+   nhận khoảng 120 yêu cầu/phút khi hệ thống khỏe. Không có POST đăng ký.
+   Kiểm tra bằng `kubectl -n sentinelops-education logs deployment/student-api -c education-traffic --tail=6`.
+   Mỗi khoảng 30 giây, log ghi số phản hồi theo mã HTTP hoặc loại lỗi.
+   Lưu lượng giả lập được tính vào số liệu và trace của workspace dev.
    `30-api.yaml` cần OIDC, DB và Secret sẵn sàng.
    `35-traces.yaml` cùng lúc với API: cầu nối chỉ đọc `jaeger-grafana-compat`
    dịch Jaeger v3 sang JSON v1 cho các endpoint trace của API. Thiếu nó, trang
