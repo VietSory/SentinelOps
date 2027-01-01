@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the SentinelOps demo observer credential
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/sentinelops/observer.env
+ExecStart=/usr/bin/env python -B -m scripts.aws_demo.operator_tools.refresh_observer
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=4min

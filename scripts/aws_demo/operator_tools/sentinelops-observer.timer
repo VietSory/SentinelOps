@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the SentinelOps demo observer every 30 minutes
+
+[Timer]
+OnStartupSec=30s
+OnCalendar=*-*-* *:00,30:00
+Persistent=yes
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

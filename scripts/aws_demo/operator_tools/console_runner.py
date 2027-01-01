@@ -148,6 +148,42 @@ def driver_command(mode, demo):
                 ['--require-quiet-baseline'] if mode in ('abrupt', 'gradual') else [])
 
 
+# Run with the pod's own identities. The host's successful GETs do not verify either mount.
+RUNNER_CHECK = """import asyncio, json, shutil, tempfile
+from pathlib import Path
+from sentinelops.remediation.domain import Blocked, KubernetesUnavailable, Target
+from sentinelops.remediation.kubernetes import LocalKubernetes
+
+async def check():
+    target = Target(**json.loads(Path('/etc/sentinelops/remediation/target.json').read_text()))
+    for role in ('payment', 'observer'):
+        source = Path('/credentials') / role
+        with tempfile.NamedTemporaryFile() as token:
+            try:
+                with (source / 'token').open('rb') as mounted:
+                    shutil.copyfileobj(mounted, token)
+                token.flush()
+                client = LocalKubernetes('https://kubernetes.default.svc', target,
+                                         token_file=Path(token.name), ca_file=source / 'ca.crt')
+                try:
+                    if role == 'observer':
+                        await client.require_observer()
+                    await client.observe()
+                finally:
+                    await client.close()
+            except (Blocked, KubernetesUnavailable, OSError, ValueError) as exc:
+                hint = 'Check incident-observer-credentials and read-only access.' if role == 'observer' else 'Check the Payment service account.'
+                raise SystemExit(f'Runner {role} access check failed ({type(exc).__name__}). {hint} No regression started.') from None
+
+asyncio.run(check())
+"""
+
+
+def runner_command(pod, launcher='', *args):
+    return kube_args(namespaced=False) + [
+        '-n', NS, 'exec', pod, '-c', 'runner', '--', 'python', '-c', RUNNER_CHECK + launcher, *args]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['abrupt', 'gradual', 'reset'])
@@ -161,6 +197,8 @@ def main():
         if args.check:
             asyncio.run(paired_image.prepare(args.mode))
     if args.check:
+        if args.mode != 'reset':
+            subprocess.run(runner_command(runner['pod']), check=True, timeout=90)
         print('READ_ONLY_PREFLIGHT_PASS; no driver, fault, reset or approval invoked')
         return
     with (runtime_dir() / 'console-regression.lock').open('a') as lock:
@@ -191,12 +229,10 @@ with open('/tmp/console-driver.lock', 'w') as lock:
     command = sys.argv[1:] + ['--health-stream', os.environ['HEALTH_STREAM'],
         '--ledger-ref', os.environ['SENTINELOPS_KNOWN_GOOD_LEDGER_REF'],
         '--approved-by', os.environ['SENTINELOPS_KNOWN_GOOD_APPROVED_BY']]
+    print('Starting one regression. Owner Approve required for remediation. No automatic rollback.', flush=True)
     raise SystemExit(subprocess.call(command))
 '''
-        print('Starting one regression. Owner Approve required for remediation. No automatic rollback.', flush=True)
-        command = kube_args(namespaced=False) + [
-            '-n', NS, 'exec', runner['pod'], '-c', 'runner', '--',
-            'python', '-c', launcher, *driver_command(args.mode, demo)]
+        command = runner_command(runner['pod'], launcher, *driver_command(args.mode, demo))
         if pair:
             variant = 'payment-regression' if args.mode == 'abrupt' else 'payment-gradual-regression'
 
