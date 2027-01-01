@@ -316,7 +316,7 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
     assert [s['uid'] for s in sources.values() if s['isDefault']] == ['sentinelops-prometheus']
     assert all(s['access'] == 'proxy' and not s['editable'] for s in sources.values())
     files = resource(docs, 'ConfigMap', 'grafana-dashboards')['data']
-    assert len(files) == 10
+    assert len(files) == 11
     home = files['sentinelops-workspaces.json']
     assert '/explore' not in home
     for key, namespace, prom, service in (
@@ -368,6 +368,73 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
             'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'sentinelops-b-actions'}},
             'podSelector': {'matchLabels': {'app': 'grafana'}},
         }]
+
+
+def test_education_slo_uses_education_raw_metrics_and_separate_gauges():
+    docs = grafana.render(**inputs(), education_bridge_image='registry/control-plane@sha256:' + 'a'*64)
+    files = resource(docs, 'ConfigMap', 'grafana-dashboards')['data']
+    payment = json.loads(files['sentinelops-slo.json'])
+    education = json.loads(files['sentinelops-education-slo.json'])
+    assert payment['uid'] == 'sentinelops-slo' and payment['title'].endswith('Payment')
+    assert education['uid'] == 'sentinelops-education-slo' and education['title'].endswith('Education')
+    assert not education['editable']
+    # Health checks and console polls can succeed even if every payment is rejected.
+    for panel in payment['panels']:
+        if panel['id'] in (25, 26):
+            continue
+        for target in panel.get('targets', []):
+            assert target['datasource']['uid'] == 'sentinelops-prometheus'
+            assert 'route=~"/v1/.+"' in target['expr']
+            assert 'sentinelops:' not in target['expr']
+    assert [panel['id'] for panel in payment['panels']] == list(range(1, 27))
+    for key, dashboard in [('ecommerce', payment), ('education', education)]:
+        for page in ('workspaces', key):
+            assert f"/grafana/d/{dashboard['uid']}/" in files[f'sentinelops-{page}.json']
+    panels = education['panels']
+    assert len({panel['id'] for panel in panels}) == len(panels)
+    assert len([p for p in panels if p['type'] == 'gauge']) == 12
+    assert len([p for p in panels if p['type'] == 'timeseries']) == 12
+    services = {'student-api', 'grade-service', 'course-service', 'tuition-service'}
+    assert {p['title'] for p in panels if p['type'] == 'row'} >= services
+    for panel in panels:
+        assert panel['datasource']['uid'] == 'education-prometheus'
+        for target in panel.get('targets', []):
+            assert target['datasource'] == panel['datasource']
+            expr = target['expr']
+            assert 'route=~"/v1/.+"' in expr
+            assert 'sentinelops:' not in expr and 'up{job="otel-collector"}' in expr
+            assert sum(f'service="{service}"' in expr for service in services) == 1
+            if 'histogram_quantile' in expr:
+                assert 'sum by (le)' in expr and 'status_code=' not in expr
+            else:
+                assert 'sentinelops_http_requests_total' in expr
+            if 'clamp(' in expr:
+                assert '[6h]' in expr and '/ 0.01' in expr
+
+
+def test_workspace_home_shows_live_http_outcomes_above_total_traffic():
+    docs = grafana.render(**inputs(), education_bridge_image='registry/control-plane@sha256:' + 'a'*64)
+    files = resource(docs, 'ConfigMap', 'grafana-dashboards')['data']
+    home = json.loads(files['sentinelops-workspaces.json'])
+    assert home['refresh'] == '10s' and home['time']['from'] == 'now-30m'
+    panels = home['panels']
+    assert len({panel['id'] for panel in panels}) == len(panels)
+    for column, uid in enumerate(('sentinelops-prometheus', 'education-prometheus')):
+        charts = sorted((p for p in panels if p['type'] == 'timeseries' and p['datasource']['uid'] == uid),
+                        key=lambda p: p['gridPos']['y'])
+        success, errors, total, latency = charts
+        for chart, code, unit in [(success, '2..', 'reqps'), (errors, '5..', 'percentunit')]:
+            assert chart['gridPos']['x'] == column * 12
+            assert chart['fieldConfig']['defaults']['unit'] == unit
+            assert chart['fieldConfig']['defaults']['custom']['spanNulls'] is False
+            target, = chart['targets']
+            expr = target['expr']
+            assert target['datasource']['uid'] == uid and target['legendFormat'] == '{{service}}'
+            assert f'status_code=~"{code}"' in expr and '[20s]' in expr and '[5m]' not in expr
+            assert 'sum by (service)' in expr and ' > 0' in expr and 'up{job="otel-collector"}' in expr
+        assert ' / ' in errors['targets'][0]['expr']
+        assert '[5m]' in total['targets'][0]['expr'] and 'status_code' not in total['targets'][0]['expr']
+        assert 'histogram_quantile' in latency['targets'][0]['expr']
 
 
 def test_education_traffic_breakdown_keeps_existing_aggregates_separate():
