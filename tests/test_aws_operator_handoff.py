@@ -65,3 +65,12 @@ def test_optimized_python_cannot_disable_operator_preflight_assertions():
         'import scripts.aws_demo.operator_tools.common'], cwd=common.repo_root(), capture_output=True, text=True)
     assert result.returncode != 0
     assert 'safety checks require Python without -O' in result.stderr
+
+
+def test_wrapper_preserves_read_only_checks_and_rejects_unknown_args(tmp_path):
+    for path in start_console.wrappers(tmp_path, '/bin/echo').values():
+        command = subprocess.check_output(['bash', path], text=True).strip()
+        assert subprocess.check_output(['bash', path, '--check'], text=True).strip() == command + ' --check'
+        for args in (['--other'], ['--check', '--other']):
+            result = subprocess.run(['bash', path, *args], capture_output=True)
+            assert result.returncode == 2 and not result.stdout

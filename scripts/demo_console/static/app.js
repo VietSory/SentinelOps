@@ -6,6 +6,7 @@ const elements = Object.fromEntries([
 ].map(id => [id, document.getElementById(id)]));
 const cards = new Map();
 let current = null;
+let pairedMode;
 let pending = false;
 let polling = false;
 let generation = 0;
@@ -47,7 +48,22 @@ function blockReason(action, data) {
   return "";
 }
 
-function buildCards(actions) {
+const names = {
+  payment: "Ecommerce · Payment", inventory: "Ecommerce · Inventory",
+  grades: "Education · Grades", courses: "Education · Courses",
+};
+
+function impactText(action) {
+  if (action.id === "oom") return "Isolated workload only. Recovery requires operator approval.";
+  if (action.id === "reset-demo") return "Restore the Payment image and clear faults in both workspaces.";
+  if (action.id === "recover") return "Clear HTTP faults in both workspaces. Deployed images stay unchanged.";
+  const scope = action.services.map(name => names[name]).join(" + ");
+  return action.id.startsWith("deploy-")
+    ? scope + ". Grade reads slow down after the Payment rollout becomes ready."
+    : scope;
+}
+
+function buildCards(actions, paired) {
   for (const action of actions) {
     if (cards.has(action.id)) {
       cards.get(action.id).action = action;
@@ -58,7 +74,9 @@ function buildCards(actions) {
     if (action.id === "recover") card.classList.add("recovery");
     const state = node("p", "state", "Current state unavailable.");
     const match = node("p", "match", "");
-    const label = action.id === "recover" ? "Reset both fault modes"
+    const label = action.id === "recover" ? "Reset fault modes"
+      : action.id === "reset-demo" ? "Reset demo"
+      : action.id === "deploy-gradual-image" ? "Deploy gradual regression"
       : action.id === "deploy-bad-image" ? "Deploy regression image"
       : action.id === "oom" ? "Trigger isolated OOM" : "Inject fault";
     const button = node("button", "", label);
@@ -66,7 +84,9 @@ function buildCards(actions) {
     button.disabled = true;
     button.setAttribute("aria-label", action.title);
     button.addEventListener("click", () => apply(cards.get(action.id).action));
-    card.append(node("h2", "", action.title), node("p", "description", action.description), state, match, button);
+    card.append(node("h2", "", action.title));
+    if (paired) card.append(node("p", "scope", impactText(action)));
+    card.append(node("p", "description", action.description), state, match, button);
     elements.cards.append(card);
     cards.set(action.id, {card, state, match, button, action});
   }
@@ -111,7 +131,18 @@ function renderTerminal(data) {
 }
 
 function render(data) {
-  buildCards(data.actions);
+  if (pairedMode !== undefined && pairedMode !== Boolean(data.pair_education)) {
+    window.location.reload();
+    return;
+  }
+  pairedMode = Boolean(data.pair_education);
+  buildCards(data.actions, data.pair_education);
+  if (data.pair_education) {
+    document.querySelector(".page-heading p").textContent = "Ecommerce and Education · Paired fault scenarios";
+    document.querySelector(".context").textContent = "EKS dev · sentinelops-b-actions and sentinelops-education";
+    document.querySelector(".warning p").textContent =
+      "Payment affects grade reads. Inventory affects course reads. OOM runs separately. Verify the dev port-forwards before injecting faults.";
+  }
   current = data;
   elements.mode.textContent = data.enabled ? "Fault injection enabled" : "Read only · Fault injection off";
   elements.mode.className = `badge ${data.enabled ? "on" : "off"}`;
@@ -127,13 +158,14 @@ function render(data) {
     }
     const states = action.services.map(service => [service, data.services[service]]);
     const runner = scriptFor(action, data);
+    const displayName = service => data.pair_education ? names[service] : service;
     state.textContent = action.id === "oom"
       ? describeRunner("Isolated memory workload", runner)
       : ["reset-demo", "deploy-gradual-image"].includes(action.id)
       ? describeRunner(SCRIPT_LABELS[SCRIPT_ACTIONS[action.id]], runner)
       : states.map(([service, value]) => value?.ok
-        ? `${service}: mode=${value.mode}, delay=${value.delay_ms} ms\nObserved at ${clock(value.observed_at)}`
-        : `${service}: Unavailable\n${value?.error || "Current fault mode is unknown."}`).join("\n\n");
+        ? `${displayName(service)}: mode=${value.mode}, delay=${value.delay_ms} ms\nObserved at ${clock(value.observed_at)}`
+        : `${displayName(service)}: Unavailable\n${value?.error || "Current fault mode is unknown."}`).join("\n\n");
     state.classList.toggle("error", ["oom", "reset-demo", "deploy-gradual-image"].includes(action.id) ? !runner?.configured : states.some(([, value]) => !value?.ok));
     const matches = Boolean(action.fault) && states.length > 0 && states.every(([, value]) => value?.ok
       && value.mode === action.fault.mode && value.delay_ms === action.fault.delay_ms);
@@ -189,10 +221,11 @@ async function refresh() {
 
 async function apply(action) {
   if (!current || blockReason(action, current)) return;
-  const impact = action.id === "oom"
+  const paired = current.pair_education;
+  const impact = paired ? impactText(action) : action.id === "oom"
     ? "This starts the isolated OOM scenario. Recovery requires review and approval in the Operator UI."
     : "Development only. This action will disrupt the service.";
-  if (action.id !== "recover" && !window.confirm(`${action.title}\n\n${impact}\nContinue?`)) return;
+  if ((paired || action.id !== "recover") && !window.confirm(`${action.title}\n\n${impact}\nContinue?`)) return;
   pending = true;
   generation += 1;
   render(current);
@@ -200,8 +233,8 @@ async function apply(action) {
   elements.result.textContent = `Sending ${action.title}…`;
   try {
     const response = await fetch(`/api/actions/${action.id}`, {
-      method: "POST", headers: {"X-Console-Action": "apply"},
-      signal: AbortSignal.timeout(30000),
+      method: "POST", headers: {"X-Console-Action": "apply", ...(paired ? {"X-Console-Scope": "both"} : {})},
+      signal: AbortSignal.timeout(paired ? 120000 : 30000),
     });
     const data = await response.json();
     const details = data.results ? Object.entries(data.results).map(([service, value]) =>

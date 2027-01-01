@@ -83,6 +83,7 @@ p { margin: 8px 0; }
 }
 .card.active { border-color: var(--warning); }
 .card.recovery.active { border-color: var(--good); }
+.card .scope { margin: 0 0 10px; color: var(--blue); font-size: 13px; font-weight: 600; }
 .card .description { margin: 0 0 10px; color: var(--secondary); }
 .card .state, pre {
   padding: 12px;
@@ -95,7 +96,7 @@ p { margin: 8px 0; }
 }
 .card .state.error { color: var(--critical); }
 .card .match { color: var(--secondary); font-size: 12px; min-height: 1.6em; }
-.card button { margin-top: auto; }
+.card button { margin-top: auto; min-height: 44px; }
 button {
   border: 1px solid transparent;
   border-radius: 6px;

@@ -25,6 +25,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from services.common.faults import FaultMode, FaultRequest
 
+from . import paired
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -42,12 +44,15 @@ class Settings:
     gradual_script: str = ""
     reset_script: str = ""
     oom_enabled: bool = False
+    pair_education: bool = False
 
     def __post_init__(self):
         if not 1 <= self.port <= 65535:
             raise ValueError("DEMO_CONSOLE_PORT must be between 1 and 65535.")
         for service in SERVICE_NAMES:
             value = getattr(self, service + "_url")
+            if self.pair_education and value.rstrip("/") != getattr(Settings, service + "_url"):
+                raise ValueError("Paired scenarios require the default Payment and Inventory loopback ports.")
             parsed = urlsplit(value)
             if (parsed.scheme not in {"http", "https"} or not parsed.hostname
                     or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -61,6 +66,7 @@ class Settings:
     @classmethod
     def from_env(cls):
         return cls(
+            pair_education=os.getenv("DEMO_CONSOLE_PAIR_EDUCATION", "false").lower() == "true",
             enabled=os.getenv("DEMO_CONSOLE_ENABLE_FAULTS", "false").lower() == "true",
             payment_url=os.getenv("DEMO_CONSOLE_PAYMENT_URL", "http://127.0.0.1:18081"),
             inventory_url=os.getenv("DEMO_CONSOLE_INVENTORY_URL", "http://127.0.0.1:18082"),
@@ -73,6 +79,8 @@ class Settings:
         )
 
     def endpoint(self, service: str) -> str:
+        if self.pair_education and service in paired.EDUCATION:
+            return paired.EDUCATION[service][0] + "/_demo/fault"
         return getattr(self, service + "_url").rstrip("/") + "/internal/faults"
 
     @property
@@ -105,7 +113,7 @@ ACTIONS = (
     Action("inventory-latency-950", "Inventory · 950 ms delay", "Add 950 ms to each inventory request.", ("inventory",), "latency", 950),
     Action("inventory-error", "Inventory · HTTP 503", "Make the Inventory API return HTTP 503.", ("inventory",), "error"),
     Action("both-error", "Both services · HTTP 503", "Make Payment and Inventory return HTTP 503. Each service reports its result separately.", ("payment", "inventory"), "error"),
-    Action("recover", "Reset fault modes", "Set both fault modes to healthy with zero delay. Verify the deployed image and service health separately.", ("payment", "inventory"), "healthy"),
+    Action("recover", "Reset fault modes", "Set all targeted fault modes to healthy with zero delay. Verify the deployed image and service health separately.", ("payment", "inventory"), "healthy"),
     Action("deploy-bad-image", "Deploy regression image", "Start the configured B7 or B9 script. Check rollout and recovery evidence separately from the fault mode.", ("payment",)),
     Action("payment-gradual-fault", "Payment · latency creeps up (20 min)", "Raise Payment latency every 30 s up to 1,200 ms over 20 minutes through the fault endpoint, then reset. Shows the early warning on the evaluated gradual shape.", ("payment",)),
     Action("deploy-gradual-image", "Release Payment v2 (gradual regression)", "Start the configured script that deploys the Payment image whose latency creeps up after start. The early warning, incident and rollback proposal follow from real telemetry.", ("payment",)),
@@ -287,6 +295,11 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
     if journal:
         journal.add(action_id, command, "running", "Reading the actual fault mode.")
     try:
+        if service in paired.EDUCATION:
+            state = await paired.read_education(client, service)
+            if journal:
+                journal.add(action_id, command, "succeeded", json.dumps(state, sort_keys=True))
+            return {"ok": True, **state, "observed_at": now(), "error": None}
         try:
             response = await client.get(endpoint)
         except httpx.TimeoutException:
@@ -334,7 +347,8 @@ def script_runners(settings: Settings, *, runner=None, oom_runner=None):
         "deploy-bad-image": runner or DeploymentRunner(settings.deploy_script),
         "oom": oom_runner or DeploymentRunner(settings.oom_script, environment_key="DEMO_CONSOLE_OOM_SCRIPT"),
         "payment-gradual-fault": DeploymentRunner("", environment_key="DEMO_CONSOLE_PAYMENT_URL", argv=[
-            sys.executable, "-m", "scripts.demo_console.gradual_fault", "--url", settings.payment_url]),
+            sys.executable, "-m", "scripts.demo_console.gradual_fault", "--url", settings.payment_url,
+            *(["--pair-education"] if settings.pair_education else [])]),
         "deploy-gradual-image": DeploymentRunner(settings.gradual_script, environment_key="DEMO_CONSOLE_GRADUAL_SCRIPT"),
         "reset-demo": DeploymentRunner(settings.reset_script, environment_key="DEMO_CONSOLE_RESET_SCRIPT"),
     }
@@ -395,10 +409,17 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
             raise HTTPException(404)
         return FileResponse(HERE / "static" / filename)
 
+    service_names = paired.targets(SERVICE_NAMES) if settings.pair_education else tuple(SERVICE_NAMES)
+
+    def action_targets(action):
+        if not settings.pair_education:
+            return action.services
+        return paired.targets(SERVICE_NAMES if action.id == "reset-demo" else action.services)
+
     async def observations(*, record_action=""):
         rows = await asyncio.gather(*(observe(app.state.upstream, settings, s,
-            journal=journal if record_action else None, action_id=record_action) for s in SERVICE_NAMES))
-        return dict(zip(SERVICE_NAMES, rows))
+            journal=journal if record_action else None, action_id=record_action) for s in service_names))
+        return dict(zip(service_names, rows))
 
     @app.get("/api/status")
     async def status():
@@ -409,6 +430,7 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
         actions = []
         for action in ACTIONS:
             reason = None
+            names = action_targets(action)
             if not settings.enabled:
                 reason = "Fault injection is disabled by configuration."
             elif busy:
@@ -419,12 +441,15 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                 reason = snapshots[action.id]["configuration_error"]
                 if reason is None and action.id == "payment-gradual-fault" and not services["payment"]["ok"]:
                     reason = "The Payment fault endpoint is unavailable. Refresh and check the service connection."
-            elif any(not services[service]["ok"] for service in action.services):
+                if settings.pair_education and not reason and action.id != "reset-demo" and any(
+                        not services[n]["ok"] for n in names):
+                    reason = "Both workspaces must be reachable."
+            elif any(not services[service]["ok"] for service in names):
                 # A partial reset remains useful when one service is unreachable.
-                if action.id != "recover" or not any(services[service]["ok"] for service in action.services):
+                if action.id != "recover" or not any(services[service]["ok"] for service in names):
                     reason = "The target fault endpoint is unavailable. Refresh and check the service connection."
-            actions.append({**action.public(), "available": reason is None, "unavailable_reason": reason})
-        return {"enabled": settings.enabled, "actions": actions,
+            actions.append({**action.public(), "services": names, "available": reason is None, "unavailable_reason": reason})
+        return {"enabled": settings.enabled, "pair_education": settings.pair_education, "actions": actions,
                 "services": services, "deployment": deployment, "oom": oom,
                 "scripts": {SCRIPT_ACTIONS[k]: v for k, v in snapshots.items()},
                 "terminal": {"entries": journal.snapshot(), "logs": {
@@ -432,12 +457,14 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                 "busy": busy, "checked_at": now()}
 
     @app.post("/api/actions/{action_id}")
-    async def execute(action_id: str):
+    async def execute(action_id: str, request: Request):
         if not settings.enabled:
             raise HTTPException(403, "Fault injection is off. Actions require DEMO_CONSOLE_ENABLE_FAULTS=true at startup.")
         action = ACTION_BY_ID.get(action_id)
         if action is None:
             raise HTTPException(404, "Fault scenario not found.")
+        if request.headers.get("x-console-scope") != ("both" if settings.pair_education else None):
+            raise HTTPException(409, "Reload the console to confirm the current workspace scope.")
         if action_lock.locked() or any(r.snapshot()["state"] == "running" for r in runners.values()):
             raise HTTPException(409, "An action is in progress. If the deployment script is running, wait for it to finish.")
         async with action_lock:
@@ -451,6 +478,10 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                 key = SCRIPT_ACTIONS[action_id]
                 return JSONResponse({"accepted": True, "message": "The script started. Fault injection and recovery are unconfirmed.",
                                      key: selected.snapshot()}, status_code=202)
+            if settings.pair_education:
+                result = await paired.change(app.state.upstream, settings, action_targets(action),
+                                             action.payload(), journal=journal, action_id=action.id)
+                return JSONResponse(result, status_code=200 if result["verified"] else 502)
             results = {}
             for service in action.services:
                 # Check service identity before sending any mutation to a configurable URL.

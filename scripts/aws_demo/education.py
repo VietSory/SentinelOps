@@ -201,12 +201,22 @@ def render(images: dict[str, str]) -> list[dict]:
             ],
         }
 
+    traffic = {'traffic.py': Path(__file__).with_name('education_traffic.py').read_text(encoding='utf-8')}
     student_containers = [
         academic_container('course-service', 'course-http', 8103, ['--database', '/data/courses.db'],
                            [{'name': 'courses', 'mountPath': '/data'}]),
         academic_container('grade-service', 'grade-http', 8102, []),
         academic_container('tuition-service', 'tuition-http', 8104, ['--course-port', '8103']),
         academic_container('student-api', 'student-http', 8101, ['--course-port', '8103', '--grade-port', '8102']),
+        {
+            'name': 'education-traffic',
+            'image': images['operator-ui'],
+            'imagePullPolicy': 'IfNotPresent',
+            'command': ['python', '-B', '-u', '/driver/traffic.py'],
+            'resources': _resources('10m', '32Mi', '100m', '64Mi'),
+            'securityContext': _hardening(),
+            'volumeMounts': [{'name': 'traffic', 'mountPath': '/driver', 'readOnly': True}],
+        },
     ]
     jaeger_ports = [('http', 16686), ('otlp-grpc', 4317)]
     otel_ports = [('otlp-http', 4318), ('metrics', 8889)]
@@ -230,6 +240,7 @@ def render(images: dict[str, str]) -> list[dict]:
              'resources': {'requests': {'storage': '2Gi'}},
          }},
         configmap('education-scripts', scripts_data),
+        configmap('education-traffic', traffic),
         configmap('education-jaeger-config', {'config.yaml': jaeger_cfg}),
         configmap('education-otel-config', {'config.yaml': otel_cfg}),
         configmap('education-prometheus-config', {'prometheus.yml': prom_cfg}),
@@ -307,12 +318,14 @@ def render(images: dict[str, str]) -> list[dict]:
             uid=10001,
             strategy='Recreate',
             volumes=[
+                {'name': 'traffic', 'configMap': {'name': 'education-traffic'}},
                 {'name': 'scripts', 'configMap': {'name': 'education-scripts'}},
                 {'name': 'courses', 'persistentVolumeClaim': {'claimName': COURSES_PVC}},
                 {'name': 'tmp', 'emptyDir': {'sizeLimit': '32Mi'}},
             ],
             annotations={
                 'sentinelops.io/config-sha256': _sha256(scripts_data),
+                'sentinelops.io/traffic-sha256': _sha256(traffic),
                 'sentinelops.io/access': 'port-forward-only',
             },
         ),

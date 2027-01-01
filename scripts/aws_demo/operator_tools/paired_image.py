@@ -1,0 +1,75 @@
+"""Mirror a confirmed dev Payment rollout as latency on Education grade reads."""
+import asyncio
+import time
+
+import httpx
+
+from scripts.demo_console import paired
+from scripts.demo_console.app import Settings
+from scripts.payment_regression import GRADUAL_DEFAULTS, gradual_delay_ms
+
+
+def delay_ms(mode, elapsed):
+    if mode == 'abrupt':
+        return 950 if elapsed >= 130 else 0
+    if mode != 'gradual':
+        raise ValueError('unsupported scenario')
+    return gradual_delay_ms(elapsed, **GRADUAL_DEFAULTS)
+
+
+async def preflight(client, settings, mode):
+    if not settings.enabled or not settings.pair_education:
+        raise ValueError('paired console must be enabled')
+    if mode == 'reset':
+        for name in paired.EDUCATION:
+            await paired.read_education(client, name)
+    else:
+        await paired.require_healthy(client, settings, paired.targets(('payment',)))
+
+
+async def prepare(mode):
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        await preflight(client, Settings.from_env(), mode)
+
+
+async def clear_education():
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        await paired.set_delay(client, Settings.from_env(), tuple(paired.EDUCATION), 0)
+
+
+async def follow(mode, current, process, client, settings, *, clock=time.monotonic, interval=10):
+    """Observe only the bound Deployment. Never approve or roll back an image."""
+    started, last, touched = None, 0, False
+    try:
+        while process.returncode is None:
+            active = await asyncio.to_thread(current)
+            if not active and started is not None:
+                break
+            if active and process.returncode is None:
+                if started is None:
+                    started = clock()
+                desired = delay_ms(mode, clock() - started)
+                if desired != last:
+                    touched = True
+                    await paired.set_delay(client, settings, ('grades',), desired)
+                    last = desired
+            try:
+                await asyncio.wait_for(process.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+    finally:
+        if touched:
+            await paired.set_delay(client, settings, ('grades',), 0)
+
+
+async def run(mode, command, current):
+    settings = Settings.from_env()
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        await preflight(client, settings, mode)
+        process = await asyncio.create_subprocess_exec(*command)
+        try:
+            await follow(mode, current, process, client, settings)
+        finally:
+            # Always hold the console lock until the live driver exits.
+            code = await process.wait()
+        return code

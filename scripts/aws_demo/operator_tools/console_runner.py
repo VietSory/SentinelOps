@@ -1,7 +1,9 @@
 """AWS console adapters; only an explicit scenario invocation may mutate the demo."""
 import argparse
+import asyncio
 import fcntl
 import json
+import os
 import subprocess
 import sys
 import time
@@ -130,13 +132,22 @@ def main():
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     deployment, index, images, demo, runner = preflight(require_good=args.mode != 'reset')
+    pair = os.environ.get('DEMO_CONSOLE_PAIR_EDUCATION', '').lower() == 'true'
+    if pair:
+        from scripts.aws_demo.operator_tools import paired_image
+        if args.check:
+            asyncio.run(paired_image.prepare(args.mode))
     if args.check:
         print('READ_ONLY_PREFLIGHT_PASS; no driver, fault, reset or approval invoked')
         return
     with (runtime_dir() / 'console-regression.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.mode == 'reset':
-            reset(deployment, index, images)
+            try:
+                reset(deployment, index, images)
+            finally:
+                if pair:
+                    asyncio.run(paired_image.clear_education())
             return
         # Fixed Python launcher binds secrets from pod env without reflecting them in argv/logs.
         launcher = '''import fcntl, os, shutil, subprocess, sys
@@ -156,9 +167,25 @@ with open('/tmp/console-driver.lock', 'w') as lock:
     raise SystemExit(subprocess.call(command))
 '''
         print('Starting one regression. Owner Approve required for remediation. No automatic rollback.', flush=True)
-        result = subprocess.run(kube_args(namespaced=False) + ['-n', NS, 'exec', runner['pod'], '-c', 'runner', '--',
-                                       'python', '-c', launcher, *driver_command(args.mode, demo)])
-        raise SystemExit(result.returncode)
+        command = kube_args(namespaced=False) + [
+            '-n', NS, 'exec', runner['pod'], '-c', 'runner', '--',
+            'python', '-c', launcher, *driver_command(args.mode, demo)]
+        if pair:
+            variant = 'payment-regression' if args.mode == 'abrupt' else 'payment-gradual-regression'
+
+            def active():
+                live = get('deployment', 'payment-service')
+                assert live['metadata']['uid'] == deployment['metadata']['uid']
+                container = live['spec']['template']['spec']['containers'][index]
+                assert container['name'] == 'payment'
+                status = live['status']
+                return (container['image'] == demo[variant]['pinned']
+                        and status.get('observedGeneration') == live['metadata']['generation']
+                        and status.get('replicas') == status.get('availableReplicas') == 1
+                        and status.get('updatedReplicas') == status.get('readyReplicas') == 1)
+
+            raise SystemExit(asyncio.run(paired_image.run(args.mode, command, active)))
+        raise SystemExit(subprocess.run(command).returncode)
 
 
 if __name__ == '__main__':
