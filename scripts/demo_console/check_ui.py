@@ -198,6 +198,12 @@ def main():
             expect(payment_card.locator(".state")).to_contain_text("mode=error")
             response_lost = False
             state["pair_education"] = True
+            row = dict(expected=True, confirmed_at=state["checked_at"], reasons=[], lead_seconds=42)
+            state["drill"] = dict(id="a"*32, verdict="HOLD", through=state["checked_at"],
+                                  reasons=["rca-abstained"], rows={
+                                      "payment": dict(row, workspace="ecommerce", root="payment-service"),
+                                      "grades": dict(row, workspace="education", lead_seconds=None,
+                                                     reasons=["rca-abstained"])})
             state["services"]["grades"] = dict(state["services"]["inventory"])
             for action in state["actions"]:
                 if action["id"] == "payment-error":
@@ -209,7 +215,11 @@ def main():
             assert state["services"]["grades"]["mode"] == "error"
             assert not errors, errors
 
-            page.set_viewport_size({"width": 390, "height": 844})
+            for width in (1440, 768, 375):
+                page.set_viewport_size({"width": width, "height": 844})
+                expect(page.locator("#drill")).to_contain_text("42 s early")
+                expect(page.locator("#drill")).to_contain_text("Lead unavailable")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             page.locator("#terminal-output").focus()
             expect(page.locator("#terminal-output")).to_be_focused()

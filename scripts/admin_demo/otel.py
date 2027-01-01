@@ -6,13 +6,13 @@ Locked metric convention matching ``sentinelops.admin.telemetry``:
   ``DURATION_HISTOGRAM_BOUNDARIES_MS``)
 - Counter ``sentinelops_http_errors`` (``unit="{error}"``, CUMULATIVE) on 5xx
 
-Every HTTP metric datapoint carries canonical attributes:
+The original HTTP metrics retain their canonical attributes:
 ``service``, ``method``, ``route``, ``status_code``.
 """
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -145,7 +145,10 @@ class FaultController:
 class RequestTrace:
     """A server span and its local children. Propagate W3C version 00 only."""
 
-    def __init__(self, traceparent: str = "") -> None:
+    def __init__(self, traceparent: str = "", *, source: str | None = None) -> None:
+        if source not in (None, "portal", "synthetic", "unknown"):
+            raise ValueError("invalid traffic source")
+        self.source = source
         match = re.fullmatch(r"00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})", traceparent)
         self.parent_id = None
         self.flags = "01"
@@ -156,6 +159,9 @@ class RequestTrace:
         self.server_id = secrets.token_hex(8)
         self.children: list[dict[str, Any]] = []
 
+    def source_attributes(self):
+        return {"traffic_source": self.source} if self.source else {}
+
     def child(self, span_id: str, name: str, start_ns: int, attributes: dict, status: int) -> None:
         self.children.append({
             "traceId": self.trace_id,
@@ -165,7 +171,7 @@ class RequestTrace:
             "kind": 3,
             "startTimeUnixNano": str(start_ns),
             "endTimeUnixNano": str(time.time_ns()),
-            "attributes": _attributes(attributes),
+            "attributes": _attributes({**attributes, **self.source_attributes()}),
             "status": {"code": 2 if status >= 500 else 1},
         })
 
@@ -194,6 +200,7 @@ class OTelHttpEmitter:
         self._pending = threading.Condition(self._lock)
         self._requests_in_flight = 0
         self._export_lock = threading.Lock()
+        self._traffic = {}
         self._drop_traces = False
         self._trace_errors = self._metric_errors = self._traces_dropped = 0
         self._export_errors = 0
@@ -327,6 +334,7 @@ class OTelHttpEmitter:
             "http.request.method": method,
             "http.route": route,
             "http.response.status_code": status,
+            **trace.source_attributes(),
         }
         span_status = {"code": 2, "message": f"HTTP {status}"} if status >= 500 else {"code": 1}
         return {
@@ -357,6 +365,30 @@ class OTelHttpEmitter:
                 }
             ]
         }
+
+    def _traffic_gauges(self, method, route, status, source, end_ns):
+        # Keep one slot per second, bounded by the academic route allowlist.
+        # Export even the first 5xx. A counter delta would lose a new series' first sample.
+        now = int(time.monotonic())
+        slots = self._traffic.setdefault((method, route), deque(maxlen=60))
+        if not slots or slots[-1][0] != now:
+            slots.append((now, Counter()))
+        while slots[0][0] <= now - 60:
+            slots.popleft()
+        slots[-1][1][source] += 1
+        if status >= 500:
+            slots[-1][1][source + "_errors"] += 1
+        totals = Counter()
+        for _, counts in slots:
+            totals.update(counts)
+        tags = {"service": self.service_name, "method": method, "route": route}
+        for metric, suffix in (("requests", ""), ("errors", "_errors")):
+            points = [{"attributes": _attributes({**tags, "traffic_source": name}),
+                       "timeUnixNano": str(end_ns), "asInt": str(totals[name + suffix])}
+                      for name in ("portal", "synthetic", "unknown")]
+            yield {"name": "sentinelops_education_" + metric + "_60s", "gauge": {"dataPoints": points}}
+        yield {"name": "sentinelops_education_observed_seconds", "gauge": {"dataPoints": [
+            {"attributes": _attributes(tags), "timeUnixNano": str(end_ns), "asDouble": end_ns / 1e9}]}}
 
     def _build_metric_payload(
         self,
@@ -492,16 +524,12 @@ class OTelHttpEmitter:
                 trace=trace,
             ),
         )
-        ok_metric = self._post_json(
-            f"{self.otlp_endpoint}/v1/metrics",
-            self._build_metric_payload(
-                method=method,
-                route=route,
-                status=status,
-                end_ns=end_ns,
-                cumulative=cumulative,
-            ),
-        )
+        payload = self._build_metric_payload(method=method, route=route, status=status,
+                                             end_ns=end_ns, cumulative=cumulative)
+        if trace.source:
+            payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"].extend(
+                self._traffic_gauges(method, route, status, trace.source, end_ns))
+        ok_metric = self._post_json(f"{self.otlp_endpoint}/v1/metrics", payload)
         with self._lock:
             self._trace_errors += int(not ok_trace)
             self._metric_errors += int(not ok_metric)

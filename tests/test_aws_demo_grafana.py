@@ -368,3 +368,20 @@ def test_workspace_dashboards_keep_viewer_access_and_scope_each_source():
             'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'sentinelops-b-actions'}},
             'podSelector': {'matchLabels': {'app': 'grafana'}},
         }]
+
+
+def test_education_traffic_breakdown_keeps_existing_aggregates_separate():
+    from scripts.aws_demo.workspace_monitoring import _overview
+
+    commerce, _ = _overview('ecommerce')
+    education, _ = _overview('education')
+    assert len(education) == len(commerce) + 1
+    sources = education[-1]
+    assert sources['id'] == 9 and sources['datasource']['uid'] == 'education-prometheus'
+    for target in sources['targets']:
+        expr = target['expr']
+        assert 'traffic_source' in expr and 'sentinelops_education_observed_seconds > time() - 30' in expr
+        assert 'max(up{job="otel-collector"}) == 1' in expr
+        assert 'sentinelops_http_requests_total' not in expr
+    assert 'Chưa có lượt dùng' in sources['targets'][0]['expr']
+    assert 'sentinelops_education_errors_60s' in sources['targets'][1]['expr']

@@ -120,6 +120,10 @@ async def require_healthy(client, settings, names):
 async def set_delay(client, settings, names, delay):
     fault = {"mode": "latency", "delay_ms": delay} if delay else HEALTHY
     result = await change(client, settings, names, fault)
+    from .drills import script_event
     if not result["verified"]:
+        script_event("unconfirmed")
         raise ValueError(result["message"])
+    script_event("effect" if delay else "cleared",
+                 observed={name: state["observed_at"] for name, state in result["services"].items()})
     print(f"Verified {', '.join(names)} delay {delay} ms", flush=True)

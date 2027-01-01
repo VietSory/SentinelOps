@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from services.common.faults import FaultMode, FaultRequest
 
-from . import paired
+from . import drills, paired
 
 
 HERE = Path(__file__).resolve().parent
@@ -45,6 +45,7 @@ class Settings:
     reset_script: str = ""
     oom_enabled: bool = False
     pair_education: bool = False
+    drills_dir: str = ""
 
     def __post_init__(self):
         if not 1 <= self.port <= 65535:
@@ -66,6 +67,7 @@ class Settings:
     @classmethod
     def from_env(cls):
         return cls(
+            drills_dir=os.getenv("DEMO_CONSOLE_DRILLS_DIR", ""),
             pair_education=os.getenv("DEMO_CONSOLE_PAIR_EDUCATION", "false").lower() == "true",
             enabled=os.getenv("DEMO_CONSOLE_ENABLE_FAULTS", "false").lower() == "true",
             payment_url=os.getenv("DEMO_CONSOLE_PAYMENT_URL", "http://127.0.0.1:18081"),
@@ -213,6 +215,7 @@ class DeploymentRunner:
     """One inherited-environment Bash process; logs cannot fill a pipe or memory."""
 
     def __init__(self, script: str, *, environment_key="DEMO_CONSOLE_DEPLOY_SCRIPT", argv=None):
+        self.drill = None
         self.script = script
         self.environment_key = environment_key
         self.argv = list(argv) if argv else None
@@ -273,8 +276,12 @@ class DeploymentRunner:
         try:
             if self.journal:
                 self.journal.add(self.action_id, self.command, "starting", "Starting the configured scenario script.")
+            env = os.environ.copy()
+            env.pop("DEMO_CONSOLE_ACTIVE_DRILL", None)
+            if self.drill:
+                env["DEMO_CONSOLE_ACTIVE_DRILL"] = str(self.drill)
             self.process = subprocess.Popen(
-                self.argv or ["bash", self.script], cwd=ROOT, env=os.environ.copy(),
+                self.argv or ["bash", self.script], cwd=ROOT, env=env,
                 stdin=subprocess.DEVNULL, stdout=self.output, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
@@ -360,6 +367,18 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
     runner, oom_runner = runners["deploy-bad-image"], runners["oom"]
     action_lock = asyncio.Lock()
     journal = ExecutionJournal()
+    recorder = None
+    if settings.pair_education and settings.drills_dir:
+        from .drill_observer import watch
+        recorder = drills.Recorder(settings.drills_dir)
+
+    def evidence(action_id, operation, *args):
+        # A failed disk write must never prevent a recovery attempt.
+        try:
+            return operation(*args)
+        except (OSError, ValueError, KeyError, TypeError):
+            journal.add(action_id, "", "unconfirmed", "Drill evidence unavailable. Verify manually.")
+            return None
     for action_id, process_runner in runners.items():
         process_runner.journal = journal
         process_runner.action_id = action_id
@@ -370,7 +389,13 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
             timeout=UPSTREAM_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=transport,
         ) as client:
             app.state.upstream = client
-            yield
+            observer = asyncio.create_task(watch(recorder)) if recorder else None
+            try:
+                yield
+            finally:
+                if observer:
+                    observer.cancel()
+                    await asyncio.gather(observer, return_exceptions=True)
 
     app = FastAPI(title="SentinelOps Dev Fault Console", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
@@ -454,6 +479,7 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                 "scripts": {SCRIPT_ACTIONS[k]: v for k, v in snapshots.items()},
                 "terminal": {"entries": journal.snapshot(), "logs": {
                     SCRIPT_ACTIONS[k]: v["log_tail"] for k, v in snapshots.items()}},
+                "drill": evidence("", recorder.summary) if recorder else None,
                 "busy": busy, "checked_at": now()}
 
     @app.post("/api/actions/{action_id}")
@@ -474,13 +500,17 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                     journal.add(action_id, "", "blocked", message)
                     raise HTTPException(403, message)
                 selected = runners[action_id]
+                if recorder and action_id != "oom" and not selected.configuration_error():
+                    selected.drill = evidence(action_id, recorder.begin, action_id, action_targets(action))
                 selected.start()
                 key = SCRIPT_ACTIONS[action_id]
                 return JSONResponse({"accepted": True, "message": "The script started. Fault injection and recovery are unconfirmed.",
                                      key: selected.snapshot()}, status_code=202)
             if settings.pair_education:
+                folder = evidence(action_id, recorder.begin, action_id, action_targets(action)) if recorder else None
                 result = await paired.change(app.state.upstream, settings, action_targets(action),
                                              action.payload(), journal=journal, action_id=action.id)
+                evidence(action_id, drills.record_change, folder, result, action.id == "recover")
                 return JSONResponse(result, status_code=200 if result["verified"] else 502)
             results = {}
             for service in action.services:

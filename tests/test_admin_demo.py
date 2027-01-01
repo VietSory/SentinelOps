@@ -490,3 +490,65 @@ class AdminDemoTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_education_traffic_source_counts_and_expiry(monkeypatch):
+    from scripts.admin_demo import otel
+
+    emitter = otel.OTelHttpEmitter("course-service", otlp_endpoint="http://offline.invalid")
+    packets = {}
+    monkeypatch.setattr(emitter, "_post_json", lambda url, payload: not packets.update({url.split("/")[-1]: payload}))
+    now = [100]
+    monkeypatch.setattr(otel, "time", type("Clock", (), {"monotonic": lambda: now[0]}))
+
+    def record(source, status):
+        emitter.record(method="GET", route="/v1/courses", status=status, start_ns=10, end_ns=20,
+                       trace=otel.RequestTrace(source=source))
+        return {m["name"]: m for m in packets["metrics"]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]}
+
+    def counts(metrics, kind):
+        points = metrics["sentinelops_education_" + kind + "_60s"]["gauge"]["dataPoints"]
+        return {_attrs_to_dict(p["attributes"])["traffic_source"]: int(p["asInt"]) for p in points}
+
+    for _ in range(120):
+        metrics = record("synthetic", 200)
+    assert int(metrics[otel.REQUEST_METRIC]["sum"]["dataPoints"][0]["asInt"]) == 120
+    metrics = record("portal", 503)
+    assert counts(metrics, "requests") == {"portal": 1, "synthetic": 120, "unknown": 0}
+    assert counts(metrics, "errors") == {"portal": 1, "synthetic": 0, "unknown": 0}
+    assert int(metrics[otel.ERROR_METRIC]["sum"]["dataPoints"][0]["asInt"]) == 1
+    now[0] += 60
+    metrics = record("unknown", 200)
+    assert counts(metrics, "requests") == {"portal": 0, "synthetic": 0, "unknown": 1}
+    assert int(metrics[otel.REQUEST_METRIC]["sum"]["dataPoints"][0]["asInt"]) == 121
+
+
+def test_portal_overrides_incoming_source_and_propagates_it_to_grades():
+    from contextlib import ExitStack
+    from scripts.admin_demo.otel import FaultController, OTelHttpEmitter
+
+    with ExitStack() as stack:
+        def serve(server):
+            stack.callback(server.server_close)
+            stack.callback(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server.server_port
+
+        collector = _FakeOtlpCollector()
+        stack.callback(collector.close)
+        grade = serve(student_api.create_server(port=0, service="grade-service", otlp_endpoint=collector.url)[0])
+        emitter = OTelHttpEmitter("student-api", otlp_endpoint=collector.url)
+        for key, expected in [("fixture", "portal"), (None, "synthetic")]:
+            handler = student_api.make_handler(student_api.StudentStore(), emitter, FaultController(),
+                                               {"grade-service": grade}, portal_key=key)
+            port = serve(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+            request = Request(f"http://127.0.0.1:{port}/v1/student/grades",
+                              headers={"Authorization": "Bearer fixture", "X-SentinelOps-Demo": "1"})
+            with urlopen(request, timeout=5) as response:
+                assert response.status == 200
+            total = 2 if key else 4
+            collector.wait_for(traces=total, metrics=total)
+            assert len(collector.traces) == total
+            for trace in collector.traces[-2:]:
+                for span in trace["resourceSpans"][0]["scopeSpans"][0]["spans"]:
+                    assert _attrs_to_dict(span["attributes"])["traffic_source"] == expected

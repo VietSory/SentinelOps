@@ -18,7 +18,7 @@ ROUTES = (
 def read(port, path):
     # No proxy, redirects, credentials or retries. Never log student data.
     with closing(HTTPConnection('127.0.0.1', port, timeout=4)) as conn:
-        conn.request('GET', path, headers={'User-Agent': 'SentinelOps-education-demo/1'})
+        conn.request('GET', path, headers={'User-Agent': 'SentinelOps-education-demo/1', 'X-SentinelOps-Demo': '1'})
         with conn.getresponse() as response:
             response.read(65536)
             return str(response.status)

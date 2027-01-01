@@ -145,6 +145,10 @@ def main():
         if args.mode == 'reset':
             try:
                 reset(deployment, index, images)
+                if pair:
+                    from scripts.demo_console import drills
+                    drills.script_event('cleared', image_verified=True,
+                                        observed={'payment': drills.now(), 'inventory': drills.now()})
             finally:
                 if pair:
                     asyncio.run(paired_image.clear_education())
