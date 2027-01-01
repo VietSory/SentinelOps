@@ -10,7 +10,7 @@ from scripts.aws_demo.operator_tools.console_runner import NS, call, get
 
 SECRET = 'incident-observer-credentials'
 ACCOUNT = 'incident-worker'
-RENEW_BEFORE = 6 * 3600
+RENEW_BEFORE = 2 * 3600
 
 
 def expires(token, secret_uid=None):
@@ -38,15 +38,16 @@ def refresh():
         raise ValueError('unexpected observer Secret')
     now = datetime.now(timezone.utc).timestamp()
     expiry = expires(base64.b64decode(secret['data']['token'], validate=True).decode())
-    if expiry - now > RENEW_BEFORE:
+    if expiry - now >= RENEW_BEFORE:
         return 'current', expiry
 
+    # With two-hour checks, a 23-hour lifetime leaves an hour at the last check.
     # Bind to this Secret. Never put the token in command arguments, files or logs.
-    issued = call(['-n', NS, 'create', 'token', ACCOUNT, '--duration=24h',
+    issued = call(['-n', NS, 'create', 'token', ACCOUNT, '--duration=23h',
                    '--bound-object-kind=Secret', '--bound-object-name=' + SECRET,
                    '--bound-object-uid=' + meta['uid']]).strip()
     expiry = expires(issued, meta['uid'])
-    if expiry - now <= RENEW_BEFORE:
+    if expiry - now < RENEW_BEFORE:
         raise ValueError('issued lifetime too short')
     patch = [{'op': 'test', 'path': '/metadata/' + key, 'value': meta[key]}
              for key in ('uid', 'resourceVersion')]

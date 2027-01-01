@@ -82,11 +82,12 @@ Reset does not depend on the observer.
 For the EKS demo in `sentinelops-b-actions`, run the renewal timer on the console
 host with the existing operator profile. It checks the cluster and namespace
 UIDs in `runtime-model.json`, which must name `incident-observer-credentials`
-as `observer_secret`. When six hours or less remain, it requests a 24-hour
+as `observer_secret`. When less than two hours remain, it requests a 23-hour
 `incident-worker` token bound to the existing Secret UID. It replaces only
 `data.token` if the resource version is unchanged. This requires permission
 to issue the account's tokens and read and patch that Secret. The timer
-does not change RBAC or start a drill.
+does not change RBAC or start a drill. A 23-hour lifetime leaves about an hour
+before expiry at the scheduled check after 22 hours.
 
 From the checkout root with the project virtual environment active and the
 AWS and SentinelOps variables above set, install the user units.
@@ -107,7 +108,7 @@ systemctl --user enable --now sentinelops-observer.timer
 systemctl --user start sentinelops-observer.service
 ```
 
-The timer checks every 30 minutes while the user manager is running. Keep
+The timer checks at startup and every two hours while the user manager is running. Keep
 the host online and the AWS session valid. Check the latest result with
 `journalctl --user -u sentinelops-observer.service -n 10`. Allow time for
 Kubernetes to update the mounted Secret, then run the read-only check above.

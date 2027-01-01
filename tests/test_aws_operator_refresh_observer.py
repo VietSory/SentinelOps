@@ -10,9 +10,9 @@ import pytest
 from scripts.aws_demo.operator_tools import refresh_observer as job
 
 
-def token(hours, account='incident-worker', uid='secret-uid'):
+def token(hours, account='incident-worker', uid='secret-uid', *, now=None):
     claims = {'sub': f'system:serviceaccount:sentinelops-b-actions:{account}',
-              'exp': int(time.time()) + hours * 3600, 'kubernetes.io': {'secret': {'uid': uid}}}
+              'exp': int(time.time() if now is None else now) + hours * 3600, 'kubernetes.io': {'secret': {'uid': uid}}}
     return 'test.' + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode() + '.test'
 
 
@@ -35,6 +35,7 @@ def test_rotates_only_expiring_token_with_identity_and_version_guards(runtime, c
     job.main()
     issue, update = job.call.call_args_list
     assert issue.args[0][2:5] == ['create', 'token', 'incident-worker']
+    assert '--duration=23h' in issue.args[0]
     assert '--bound-object-uid=secret-uid' in issue.args[0]
     argv, payload = update.args
     assert argv[2:5] == ['patch', 'secret', job.SECRET] and '--patch-file=/dev/stdin' in argv
@@ -65,3 +66,14 @@ def test_conflict_does_not_retry_or_expose_provider_errors(runtime, capsys):
         job.main()
     assert job.call.call_count == 2
     assert 'private' not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize('seconds_left, expected', [(7201, 'current'), (7200, 'current'), (7199, 'renewed')])
+def test_strict_two_hour_threshold(runtime, monkeypatch, seconds_left, expected):
+    now = int(time.time())
+    clock = Mock()
+    clock.now.return_value.timestamp.return_value = now
+    monkeypatch.setattr(job, 'datetime', clock)
+    runtime['data']['token'] = base64.b64encode(token(0, now=now + seconds_left).encode()).decode()
+    assert job.refresh()[0] == expected
+    assert job.call.call_count == (2 if expected == 'renewed' else 0)

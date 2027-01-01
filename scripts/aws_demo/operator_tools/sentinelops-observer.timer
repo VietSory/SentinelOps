@@ -1,9 +1,9 @@
 [Unit]
-Description=Check the SentinelOps demo observer every 30 minutes
+Description=Check the SentinelOps demo observer every 2 hours
 
 [Timer]
 OnStartupSec=30s
-OnCalendar=*-*-* *:00,30:00
+OnCalendar=*-*-* 00/2:00:00
 Persistent=yes
 AccuracySec=30s
 
