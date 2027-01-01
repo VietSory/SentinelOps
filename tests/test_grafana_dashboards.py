@@ -54,6 +54,22 @@ def test_real_console_satisfies_every_guard():
     assert len(checks) == 7 + 3
 
 
+def test_status_cards_show_only_the_current_value_on_a_neutral_background(board):
+    for name in ('sentinelops-incidents.json', 'sentinelops-risk.json'):
+        for card in board[name]['panels']:
+            if card['type'] != 'stat':
+                continue
+            assert card['options']['colorMode'] == 'value'
+            assert card['options']['textMode'] == 'value'
+            assert card['targets'][0]['instant'] is True
+            assert card['targets'][0]['range'] is False
+    risk = board['sentinelops-risk.json']['panels']
+    current = next(p for p in risk if p['type'] == 'stat')
+    count = current['targets'][0]['expr']
+    assert any(p['type'] == 'timeseries' and t['expr'] == count and not t.get('instant')
+               for p in risk for t in p['targets'])
+
+
 def test_dashboard_declares_its_limits():
     description = dashboards()[WORKERS]['description'].lower()
     for phrase in ('not business', 'not model quality', 'not rca accuracy'):
@@ -340,7 +356,7 @@ def test_runtime_verification_interpolates_every_dashboard_query_without_mutatin
     boards, evaluated = running_grafana(monkeypatch)
     original = copy.deepcopy(boards)
     result = checker.verify_running('http://grafana.invalid', boards)
-    assert result['expressions_evaluated_on_prometheus'] == len(evaluated) == 66  # +4 risk dashboard queries (WP6)
+    assert result['expressions_evaluated_on_prometheus'] == len(evaluated) == 67
     assert sum(len(checker.queries(board)) for board in boards.values()) == len(evaluated)
     assert any('sentinelops_oom_demo_memory_limit_bytes' in expression for expression in evaluated)
     for metric in ('sentinelops_incident_groups_total', 'sentinelops_rca_abstentions_total'):

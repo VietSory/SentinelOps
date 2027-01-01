@@ -147,9 +147,12 @@ def test_every_declared_rule_file_ships_in_the_kubernetes_rules_configmap():
 def test_incident_status_panels_read_the_tested_status_rule():
     # The status semantics live in one promtool-tested rule; panels must not re-derive them.
     dashboard = json.loads((PROJECT / 'observability/grafana/dashboards/sentinelops-incidents.json').read_text())
-    status = [p for p in dashboard['panels'] if p.get('title', '').endswith('trạng thái SLO')]
+    status = [p for p in dashboard['panels'] if p['type'] == 'stat']
     assert len(status) == 3
+    assert {p['targets'][0]['legendFormat'] for p in status} == {
+        'checkout-service', 'payment-service', 'inventory-service'}
     for panel in status:
         service = panel['targets'][0]['legendFormat']
+        assert service in panel['title']
         assert panel['targets'][0]['expr'] == f'sentinelops:slo_status{{service="{service}"}}'
     assert 'sentinelops:slo_status' in _business_rules()

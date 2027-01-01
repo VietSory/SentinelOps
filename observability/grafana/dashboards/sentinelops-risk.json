@@ -48,28 +48,31 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Dịch vụ đang có cảnh báo sớm",
+      "title": "Cảnh báo sớm hiện tại",
       "datasource": {
         "type": "prometheus",
         "uid": "sentinelops-prometheus"
       },
       "gridPos": {
-        "h": 5,
+        "h": 3,
         "w": 8,
         "x": 0,
         "y": 0
       },
-      "description": "Số dịch vụ đang ở trong một đợt cảnh báo. Không có số liệu nghĩa là bộ chấm rủi ro chưa chạy.",
+      "description": "Số dịch vụ đang có cảnh báo sớm. Khi chưa có dữ liệu, ô này hiển thị “Chưa có dự báo”.",
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(sentinelops_risk_episode_active)"
+          "expr": "sum(sentinelops_risk_episode_active)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "Dịch vụ đang cảnh báo"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "noValue": "Chưa có dự báo",
-          "unit": "none",
+          "unit": "suffix: dịch vụ",
           "mappings": [
             {
               "type": "value",
@@ -79,20 +82,48 @@
                   "color": "green"
                 }
               }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Chưa có dự báo",
+                  "color": "semi-dark-orange"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Dữ liệu lỗi",
+                  "color": "semi-dark-orange"
+                }
+              }
             }
           ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "semi-dark-orange",
                 "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
               },
               {
                 "color": "red",
                 "value": 1
               }
             ]
+          },
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
           }
         },
         "overrides": []
@@ -100,11 +131,17 @@
       "options": {
         "reduceOptions": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ]
         },
-        "colorMode": "background",
-        "textMode": "value_and_name"
+        "colorMode": "value",
+        "textMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "text": {
+          "valueSize": 24
+        }
       }
     },
     {
@@ -172,6 +209,57 @@
         },
         "tooltip": {
           "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Lịch sử cảnh báo sớm",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sentinelops-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(sentinelops_risk_episode_active)",
+          "legendFormat": "Dịch vụ đang cảnh báo"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "axisSoftMax": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
         }
       }
     },
