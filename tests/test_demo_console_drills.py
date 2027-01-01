@@ -137,10 +137,22 @@ def test_capture_read_only_bounded_sanitized_trace(monkeypatch):
                     attr('http.route', '/v1/grades'), attr('http.response.status_code', '503'),
                     attr('extra', 'PRIVATE_TEST_VALUE')]) for s in sample('grades')['spans']]
         frame = dict(resource=dict(attributes=[attr('service.name', service)]), scopeSpans=[dict(spans=raw)])
-        return httpx.Response(200, json=dict(result=dict(resourceSpans=[frame])))
+        parents = []
+        for item in raw:
+            item['parentSpanId'] = '2'*16
+            parents.append(dict(item, spanId='2'*16, parentSpanId='3'*16, kind=3,
+                                attributes=item['attributes'] + [attr('peer.service', service)]))
+            parents.append(dict(item, spanId='3'*16, parentSpanId=None,
+                                attributes=[attr('http.request.method', 'GET'),
+                                            attr('http.route', '/v1/student/grades'),
+                                            attr('http.response.status_code', '503')]))
+        student = dict(resource=dict(attributes=[attr('service.name', 'student-api')]),
+                       scopeSpans=[dict(spans=parents)])
+        return httpx.Response(200, json=dict(result=dict(resourceSpans=[frame, student])))
 
     monkeypatch.setattr(observer.PrometheusAdminTelemetry, 'buckets', buckets)
     observed = asyncio.run(observer.capture('grades', end, transport=httpx.MockTransport(handler)))
     assert requested == [19091, 19091, 19687, 19687]
     assert 'PRIVATE_TEST_VALUE' not in json.dumps(observed)
+    assert len(observed['spans']) == 6
     assert scoring.attribute('grades', observed) == service

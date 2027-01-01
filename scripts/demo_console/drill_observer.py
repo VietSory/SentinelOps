@@ -11,6 +11,7 @@ import time
 
 import httpx
 
+from scripts.admin_demo.student_api import _ROUTES as EDUCATION_ROUTES
 from sentinelops.admin.telemetry import (
     DEFAULT_WATERMARK_SECONDS, PrometheusAdminTelemetry, TelemetrySourceError, bounded_body,
 )
@@ -21,12 +22,10 @@ from .drill_score import ENDPOINTS, breach, score
 from .drills import event, write
 
 PORTS = {'ecommerce': (19090, 19686), 'education': (19091, 19687)}
-SERVICES = {
-    'ecommerce': set(BUSINESS_ROUTES),
-    'education': {'grade-service', 'course-service', 'student-api', 'tuition-service'},
-}
-ROUTES = {r for _, r in BUSINESS_ROUTES.values()} | {
-    '/v1/grades', '/v1/courses', '/v1/student/courses', '/v1/tuition/estimate', '/v1/student/enroll',
+SERVICES = {'ecommerce': set(BUSINESS_ROUTES), 'education': set(EDUCATION_ROUTES)}
+ROUTES = {
+    'ecommerce': {route for _, route in BUSINESS_ROUTES.values()},
+    'education': {route for routes in EDUCATION_ROUTES.values() for _, route in routes},
 }
 
 
@@ -50,7 +49,7 @@ async def spans(client, workspace, service, method, route, end):
                 if (span.service not in SERVICES[workspace] or
                         (span.peer not in (None, *SERVICES[workspace]) and
                          not (span.kind == 'database' and span.peer == 'rds')) or
-                        span.method not in (None, 'GET', 'POST') or span.route not in (None, *ROUTES)):
+                        span.method not in (None, 'GET', 'POST') or span.route not in (None, *ROUTES[workspace])):
                     raise ValueError('unrecognized span')
                 if result.setdefault((span.trace, span.id), span) != span or len(result) > MAX_SPANS:
                     raise ValueError('ambiguous trace')
