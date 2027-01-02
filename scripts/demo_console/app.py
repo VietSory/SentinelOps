@@ -119,7 +119,7 @@ ACTIONS = (
     Action("recover", "Reset fault modes", "Set all targeted fault modes to healthy with zero delay. Verify the deployed image and service health separately.", ("payment", "inventory"), "healthy"),
     Action("deploy-bad-image", "Deploy regression image", "Start the configured B7 or B9 script. Check rollout and recovery evidence separately from the fault mode.", ("payment",)),
     Action("payment-gradual-fault", "Payment · latency creeps up (20 min)", "Raise Payment latency every 30 s up to 1,200 ms over 20 minutes through the fault endpoint, then reset. Shows the early warning on the evaluated gradual shape.", ("payment",)),
-    Action("deploy-gradual-image", "Release Payment v2 (gradual regression)", "Start the configured script that deploys the Payment image whose latency creeps up after start. The early warning, incident and rollback proposal follow from real telemetry.", ("payment",)),
+    Action("deploy-gradual-image", "Payment v2 · latency + HTTP 503", "After 1 minute, latency rises to +1,200 ms over 10 minutes. After 7 min 40 s, HTTP 503 responses increase to 100% by minute 11.", ("payment",)),
     Action("reset-demo", "Reset demo", "Start the configured script that restores the known-good Payment image, resets fault modes and waits until services are healthy.", ()),
     Action("oom", "Pod memory · OOM", "Run the configured bounded OOM scenario on the isolated demo workload. Recovery still requires approval in the incident workspace.", ()),
 )
@@ -162,8 +162,8 @@ def action_catalog(pair_education):
                              "Deploy the Payment image. After rollout, delay grade reads by 950 ms."),
         "payment-gradual-fault": ("Payment + Grades · gradual latency",
                                   "Increase delays on both services up to 1,200 ms over 20 minutes, then reset."),
-        "deploy-gradual-image": ("Payment v2 + gradual Grades delay",
-                                 "Deploy Payment v2. After rollout, increase the delay on grade reads up to 1,200 ms."),
+        "deploy-gradual-image": ("Payment v2 · latency + HTTP 503",
+                                 "Payment and Grades slow down after 1 minute. After 7 min 40 s, HTTP 503 errors rise to 100% by minute 11. Failed requests still wait up to 1,200 ms."),
         "reset-demo": ("Reset demo · both workspaces",
                        "Restore the Payment image and clear HTTP faults on all four services."),
     }

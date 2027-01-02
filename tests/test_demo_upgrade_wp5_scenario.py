@@ -26,6 +26,15 @@ def test_gradual_delay_values():
     assert regression.GRADUAL_DEFAULTS == {'start_delay_s': 60, 'ramp_s': 600, 'max_ms': 1200}
 
 
+def test_v2_keeps_latency_and_ramps_delayed_failures():
+    scenario = regression.GradualRegression()
+    for elapsed, delay, errors in [(0, 0, 0), (460, 800, 0), (480, 840, 10),
+                                   (540, 960, 40), (600, 1080, 70), (660, 1200, 100),
+                                   (1200, 1200, 100)]:
+        assert regression.gradual_delay_ms(elapsed, **regression.GRADUAL_DEFAULTS) == delay
+        assert sum(scenario.should_fail(delay, 1200) for _ in range(100)) == errors
+
+
 def test_gradual_patch_and_dockerfile():
     text = regression.gradual_dockerfile(BASE)
     assert text == (ROOT / 'docker' / 'Dockerfile.payment-gradual-regression').read_text()
@@ -43,6 +52,11 @@ def test_gradual_patch_and_dockerfile():
         {'TARGET': type('P', (), {'read_text': lambda self: patched,
                                   'write_text': lambda self, v: namespace.update(out=v)})()})
     assert 'gradual_delay_ms(' in namespace['out'] and namespace['out'].count('await fault.apply(SERVICE_NAME)') == 1
+    patched = namespace['out']
+    compile(patched, 'payment_v2', 'exec')
+    wait = patched.index('await asyncio.sleep(_gradual_ms / 1000)')
+    fail = patched.index('raise HTTPException(status_code=503, detail="Payment v2 unavailable")')
+    assert wait < fail < patched.index('await fault.apply(SERVICE_NAME)') < patched.index('INSERT INTO payments')
     for bad in ({'start_delay_s': 121}, {'ramp_s': 299}, {'ramp_s': 901}, {'max_ms': 799}, {'max_ms': 2001}):
         with pytest.raises(ValueError):
             regression.gradual_dockerfile(BASE, **{**regression.GRADUAL_DEFAULTS, **bad})

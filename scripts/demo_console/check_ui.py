@@ -259,6 +259,10 @@ def main():
             school.select_option("grades")
             assert not errors, errors
 
+            state["services"]["grades"].update(mode="error", delay_ms=1200, error_rate=1.0)
+            page.clock.fast_forward(5000)
+            expect(page.locator("#school-services")).to_contain_text("+1200 ms · 100% HTTP 503")
+            expect(page.locator("#cards")).to_contain_text("Payment v2 · latency + HTTP 503")
             for width in (1440, 768, 375):
                 page.set_viewport_size({"width": width, "height": 844})
                 expect(page.locator("#drill")).to_contain_text("42 s early")

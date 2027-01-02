@@ -117,8 +117,11 @@ def test_gradual_fault_pair_cleans_up():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("mode,at,expected", [("gradual", 360, 600), ("abrupt", 130, 950)])
-def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, expected):
+@pytest.mark.parametrize("mode,at,expected,rate", [
+    ("gradual", 360, 600, 0), ("gradual", 540, 960, .4), ("gradual", 660, 1200, 1),
+    ("abrupt", 130, 950, 0),
+])
+def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, expected, rate):
     async def exercise():
         targets = Targets()
         class Driver:
@@ -134,6 +137,22 @@ def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, 
                                       clock=lambda: next(clock), interval=.001)
         assert [(key, body["delay_ms"]) for key, body in targets.writes] == [
             ("grades", expected), ("grades", 0)]
+        assert targets.writes[0][1]["error_rate"] == rate
+        assert not targets.academic["grades"].snapshot()["enabled"]
+    asyncio.run(exercise())
+
+
+def test_failed_change_restores_mixed_grades_state():
+    async def exercise():
+        targets = Targets()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(targets)) as client:
+            await paired.set_delay(client, SETTINGS, ("grades",), 960, error_pct=40)
+            previous = targets.academic["grades"].snapshot()
+            targets.lose_response = True
+            with pytest.raises(ValueError, match="Previous modes verified"):
+                await paired.set_delay(client, SETTINGS, ("grades",), 1200, error_pct=100)
+            assert targets.academic["grades"].snapshot() == previous
+
     asyncio.run(exercise())
 
 
