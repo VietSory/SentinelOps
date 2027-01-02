@@ -52,11 +52,13 @@ def test_new_incident_without_proposal_sends_once_across_restarts(tmp_path, inci
     assert opening.key == 'incident-opened:INC-payment+inventory:1'
     assert opening.subject == f'[SentinelOps] New incident ({severity}): payment-service, inventory-service'
     for text in ('Services: payment-service, inventory-service', f'Severity: {severity}',
-                 'Opened at: 2026-11-30 04:00:00 UTC (11:00:00 +07:00)', 'Evidence at opening: 2 metric, 1 trace'):
+                 'Incident: INC-payment+inventory',
+                 'Opened at: 2026-11-30 04:00:00 UTC (11:00:00 +07:00)', 'Evidence: 2 metric, 1 trace'):
         assert text in opening.message
     assert 'SECRET-EVIDENCE-TEXT' not in opening.message
     assert 'approve' not in opening.message
-    link = urlsplit(opening.message.splitlines()[-1].removeprefix('View incident: '))
+    link_line = next(line for line in opening.message.splitlines() if line.startswith('View incident: '))
+    link = urlsplit(link_line.removeprefix('View incident: '))
     assert (link.scheme, link.netloc, link.path, link.query) == ('https', 'ui.example', '/ui/', '')
     assert parse_qs(link.fragment) == {'incident': [incident['incident_id']]}
 

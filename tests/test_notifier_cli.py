@@ -139,16 +139,16 @@ def test_proposal_outcome_share_short_incident_and_recorded_event_clock(tmp_path
     value.update(incident_id='INC-' + 'f' * 64, target={'deployment': 'payment-service'})
     view = {'proposal': value, 'final': {'phase': 'recovered', 'recorded_at': '2026-12-01T10:20:00Z'}}
     pending, outcome = proposal_notifications([view], 'https://ui/')
-    assert '2/3' in pending.subject and '3/3' in outcome.subject
     short = value['incident_id'][:20]
-    assert short in pending.subject and short in outcome.subject
-    assert 'SLO recovered' in outcome.subject
-    assert '2026-12-01 10:20:00 UTC' in outcome.message and '17:20:00' in outcome.message
+    assert pending.subject == f'[SentinelOps] Approval needed: payment-service ({short})'
+    assert outcome.subject == f'[SentinelOps] SLO recovered: payment-service ({short})'
+    assert '2/3' not in pending.subject and '3/3' not in outcome.subject
+    assert 'Recorded at: 2026-12-01 10:20:00 UTC (17:20:00 +07:00)' in outcome.message
     assert 'The forecast warning may clear later.' in outcome.message
     view['final'].pop('recorded_at')
     _, without_clock = proposal_notifications([view], 'https://ui/')
-    assert 'Outcome recorded at:' not in without_clock.message
+    assert 'Recorded at:' not in without_clock.message
     view['outcome'] = {'phase': 'escalated', 'recorded_at': '2026-12-01T10:21:00Z'}
-    assert 'Outcome recorded at:' not in proposal_notifications([view], 'https://ui/')[1].message
+    assert 'Recorded at:' not in proposal_notifications([view], 'https://ui/')[1].message
     view['memory_action'] = {'phase': 'recovered', 'updated_at': '2026-12-01T10:20:00Z'}
-    assert '2026-12-01 10:20:00 UTC' in proposal_notifications([view], 'https://ui/')[1].message
+    assert 'Recorded at: 2026-12-01 10:20:00 UTC' in proposal_notifications([view], 'https://ui/')[1].message

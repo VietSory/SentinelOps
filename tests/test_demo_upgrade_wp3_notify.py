@@ -108,12 +108,76 @@ def test_message_contents_are_bounded_and_safe(tmp_path):
         assert UI in notification.message
         assert not SECRET.search(notification.subject + notification.message)
     warning = next(n for n in values if n.kind == 'early_warning')
-    assert warning.subject == '[SentinelOps] 1/3 Early warning 2026-12-01 17:03 +07: payment-service'
-    assert 'Forecast: payment-service is at risk of breaching its SLO within the next 5 minutes.' in warning.message
+    assert warning.subject == '[SentinelOps] Early warning: payment-service (2026-12-01 17:03 +07)'
+    assert 'payment-service is at risk of breaching its SLO within the next 5 minutes.' in warning.message
     assert 'This is a forecast, not an incident. No action has been taken.' in warning.message
     assert '+07:00' in warning.message and 'UTC' in warning.message
     pending = next(n for n in values if n.kind == 'proposal_pending')
     assert 'INC-demo' in pending.subject and 'INC-demo' in pending.message
+
+
+def test_email_format_has_no_stage_numbers_keeps_suffix_and_uses_shared_layout(tmp_path):
+    started = '2026-12-01T10:03:00Z'
+    long_service = 's' * 200
+    long_incident = 'INC-' + 'x' * 30
+    dispatcher = Dispatcher(tmp_path / 'notified', RecordingNotifier())
+    warning, = warning_notifications({long_service: started}, dispatcher, UI)
+    dispatcher.deliver(warning)
+    cleared, = warning_notifications({long_service: None}, dispatcher, UI)
+    opening = incident_opened_notification({
+        'incident_id': long_incident, 'opened_at': started, 'severity': 'critical',
+        'services': [long_service], 'evidence_types': ['metric'],
+    }, UI)
+    base = view('pending')
+    base['proposal']['incident_id'] = long_incident
+    base['proposal']['target'] = {'deployment': long_service}
+    pending, = proposal_notifications([base], UI)
+    outcomes = [
+        proposal_notifications([{**base, 'final': {'phase': 'recovered', 'recorded_at': started}}], UI)[1],
+        proposal_notifications([{**base, 'outcome': {'phase': 'escalated', 'reason': 'approval-rejected'}}], UI)[1],
+        proposal_notifications([{**base, 'outcome': {'phase': 'escalated', 'reason': 'Custom_reason!'}}], UI)[1],
+        proposal_notifications([{**base, 'outcome': {'phase': 'obsolete', 'reason': 'incident-changed'}}], UI)[1],
+    ]
+
+    all_notifications = [opening, warning, cleared, pending, *outcomes]
+    stage_pattern = re.compile(r'\d/3')
+    footer = '--\nSentinelOps automated notification. Please do not reply to this email.'
+    allowed_labels = {'Service', 'Services', 'Severity', 'Incident', 'Runbook', 'Evidence',
+                      'Opened at', 'Created at', 'Recorded at', 'Warning started', 'Reason'}
+    for n in all_notifications:
+        assert n.subject.startswith('[SentinelOps] ') and len(n.subject) <= 100
+        assert not stage_pattern.search(n.subject), n.subject
+        assert not stage_pattern.search(n.message), n.message
+        assert n.message.endswith(footer + '\n'), n.message
+        sections = n.message.rstrip('\n').split('\n\n')
+        assert len(sections) in (4, 5), (n.kind, sections)
+        assert sections[-1] == footer
+        for line in sections[1].splitlines():
+            label, value = line.split(': ', 1)
+            assert label in allowed_labels and value
+        action_block = sections[-2].splitlines()
+        assert len(action_block) == 2
+        assert action_block[0].startswith('Next step: ')
+        assert action_block[1].startswith(('View incident: ', 'Review proposal: ', 'View details: '))
+
+    short = long_incident[:20]
+    assert opening.subject.startswith('[SentinelOps] New incident (critical): ')
+    assert warning.subject.endswith('(2026-12-01 17:03 +07)')
+    assert cleared.subject.endswith('(2026-12-01 17:03 +07)')
+    assert pending.subject.endswith(f'({short})')
+    for outcome in outcomes:
+        assert outcome.subject.endswith(f'({short})')
+        assert f'Incident: {long_incident}' in outcome.message
+    assert f'Incident: {long_incident}' in pending.message
+    assert f'Incident: {long_incident}' in opening.message
+    assert 'Reason: Approval rejected' in outcomes[1].message
+    assert 'Reason: Custom_reason!' in outcomes[2].message
+    assert 'Reason: Incident changed' in outcomes[3].message
+    assert 'Next step: No action is required.' in outcomes[0].message
+    assert 'Next step: No action is required.' in outcomes[3].message
+    assert 'Next step: No action is required.' in cleared.message
+    assert 'Next step: Review the incident and handle remediation manually if needed.' in outcomes[1].message
+    assert 'Next step: Review the outcome and take manual remediation action.' in outcomes[2].message
 
 
 def test_all_sns_email_subjects_and_bodies_use_english_copy(tmp_path):

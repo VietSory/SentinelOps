@@ -188,7 +188,7 @@ receipt native, kết quả tái dựng và các lượt chưa đạt.
 
 ### Reading demo notification order
 
-Run the main gradual demo alone, after the quiet-baseline preflight. Warning subjects include the forecast episode date and time (+07); proposal and outcome subjects share a short incident ID. The numbered stages describe the main gradual flow; OOM and abrupt incidents do not require a preceding forecast warning. The full incident ID and event timestamps remain in the message body.
+Run the main gradual demo alone, after the quiet-baseline preflight. Warning subjects include the forecast episode date and time (+07); proposal and outcome subjects share a short incident ID. Emails do not use stage numbers; OOM and abrupt incidents do not require a preceding forecast warning. The full incident ID and event timestamps remain in the message body.
 
 The notifier attempts warnings before proposals within a polling cycle and publishes an outcome only after the matching proposal notification has a successful publish record. A retry of a failed proposal cannot be overtaken by its outcome. Existing notification keys and persistent records are retained, so a rollout does not resend history.
 
