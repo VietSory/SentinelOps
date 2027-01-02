@@ -1,4 +1,4 @@
-"""Mirror a confirmed dev Payment rollout as latency on Education grade reads."""
+"""Mirror a confirmed dev Payment rollout on Education grade reads."""
 import asyncio
 import time
 
@@ -6,7 +6,7 @@ import httpx
 
 from scripts.demo_console import drills, paired
 from scripts.demo_console.app import Settings
-from scripts.payment_regression import GRADUAL_DEFAULTS, gradual_delay_ms
+from scripts.payment_regression import GRADUAL_DEFAULTS, gradual_delay_ms, gradual_error_pct
 
 
 def delay_ms(mode, elapsed):
@@ -52,7 +52,8 @@ async def follow(mode, current, process, client, settings, *, clock=time.monoton
                 desired = delay_ms(mode, clock() - started)
                 if desired != last:
                     touched = True
-                    await paired.set_delay(client, settings, ('grades',), desired)
+                    errors = gradual_error_pct(desired, GRADUAL_DEFAULTS['max_ms']) if mode == 'gradual' else 0
+                    await paired.set_delay(client, settings, ('grades',), desired, error_pct=errors)
                     last = desired
             try:
                 await asyncio.wait_for(process.wait(), timeout=interval)

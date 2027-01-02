@@ -76,6 +76,12 @@ function matchingAction(effect) {
     (action.fault.mode === "latency" ? String(action.fault.delay_ms) : action.fault.mode) === effect);
 }
 
+function configuredRate(rate) {
+  if (rate < 0.01) return "<1%";
+  if (rate > 0.99 && rate < 1) return ">99%";
+  return rate.toLocaleString("en-US", {style: "percent", maximumFractionDigits: 1});
+}
+
 function renderServices(container, services, selected) {
   const rows = services.map(name => {
     const value = current?.services[name];
@@ -83,9 +89,13 @@ function renderServices(container, services, selected) {
     row.classList.toggle("chosen", selected.includes(name));
     const label = node("div", "", "");
     label.append(node("strong", "", names[name].split(" · ")[1]), node("code", "", routes[name]));
-    const status = !value?.ok ? "Unavailable" : value.mode === "healthy" ? "No fault"
-      : value.mode === "latency" ? `+${value.delay_ms} ms` : "HTTP 503";
+    const status = !value?.ok ? "Unavailable"
+      : value.mode === "healthy" ? (name === "payment" ? "No HTTP override" : "No fault")
+      : value.mode === "latency" ? `+${value.delay_ms} ms`
+      : value.error_rate ? `+${value.delay_ms} ms · ${configuredRate(value.error_rate)} HTTP 503`
+      : "HTTP 503";
     const badge = node("span", `service-mode ${!value?.ok ? "unknown" : value.mode}`, status);
+    if (name === "payment" && value?.mode === "healthy") badge.classList.add("neutral");
     row.append(label, badge);
     if (value?.error) row.append(node("small", "", value.error));
     return row;
@@ -159,7 +169,7 @@ function buildCards(actions, paired) {
     const match = node("p", "match", "");
     const label = action.id === "recover" ? "Reset fault modes"
       : action.id === "reset-demo" ? "Reset demo"
-      : action.id === "deploy-gradual-image" ? "Deploy gradual regression"
+      : action.id === "deploy-gradual-image" ? "Deploy Payment v2"
       : action.id === "deploy-bad-image" ? "Deploy regression image"
       : action.id === "oom" ? "Trigger isolated OOM" : "Inject fault";
     const button = node("button", "", label);

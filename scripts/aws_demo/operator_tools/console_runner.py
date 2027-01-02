@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 
 from scripts.aws_demo.operator_tools.common import kube_args, namespace, runtime_dir
+from scripts.payment_regression import GRADUAL_DEFAULTS
 
 NS = namespace()
 
@@ -133,7 +134,7 @@ def reset(deployment, index, images):
 def driver_command(mode, demo):
     scenario = 'abrupt-regression' if mode == 'abrupt' else 'gradual-regression'
     key = 'payment-regression' if mode == 'abrupt' else 'payment-gradual-regression'
-    parameters = (['--image-params', json.dumps({'max_ms': 1200, 'ramp_s': 600, 'start_delay_s': 60})]
+    parameters = (['--image-params', json.dumps(GRADUAL_DEFAULTS)]
                   if mode == 'gradual' else [])
     return ['python', '-u', '/opt/demo/run_runbook_demo.py', '--rounds', '1', '--timeout', '1200',
             '--poll-seconds', '5', '--regression-image', demo[key]['pinned'], '--scenario', scenario,

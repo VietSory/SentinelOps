@@ -68,6 +68,23 @@ def gradual_delay_ms(elapsed_s, *, start_delay_s, ramp_s, max_ms):
     return int(min(max_ms, max_ms * (elapsed_s - start_delay_s) / ramp_s))
 
 
+def gradual_error_pct(delay_ms, max_ms):
+    """Ramp 503s from zero to 100% in the last third of the latency ramp."""
+    return max(0, min(100, 300 * delay_ms // max_ms - 200))
+
+
+class GradualRegression:
+    """Distribute failures across requests without relying on random sampling."""
+
+    def __init__(self):
+        self.remainder = 0
+
+    def should_fail(self, delay_ms, max_ms):
+        failures, self.remainder = divmod(
+            self.remainder + gradual_error_pct(delay_ms, max_ms), 100)
+        return bool(failures)
+
+
 def _gradual_params(params):
     values = {**GRADUAL_DEFAULTS, **params}
     if set(values) != set(GRADUAL_DEFAULTS):
@@ -82,7 +99,8 @@ def gradual_patch(**params):
     """Build-time patch: the delay curve is baked into the image, no environment toggle."""
     values = _gradual_params(params)
     import inspect
-    source = inspect.getsource(gradual_delay_ms)
+    source = '\n'.join(inspect.getsource(item) for item in (
+        gradual_delay_ms, gradual_error_pct, GradualRegression))
     return (
         "from pathlib import Path\n"
         "p = Path('/app/services/payment/app.py')\n"
@@ -92,10 +110,12 @@ def gradual_patch(**params):
         "assert s.count(marker) == s.count(gate) == 1\n"
         f"helper = {source!r}\n"
         "s = s.replace(gate, 'import asyncio\\nimport time\\n' + helper + gate + "
-        "'\\n_gradual_started = time.monotonic()')\n"
+        "'\\n_gradual_started = time.monotonic()\\n_regression = GradualRegression()')\n"
         "s = s.replace(marker, '    _gradual_ms = gradual_delay_ms(time.monotonic() - _gradual_started, "
         f"start_delay_s={values['start_delay_s']}, ramp_s={values['ramp_s']}, max_ms={values['max_ms']})\\n"
-        "    if _gradual_ms:\\n        await asyncio.sleep(_gradual_ms / 1000)\\n' + marker, 1)\n"
+        f"    _fail = _regression.should_fail(_gradual_ms, {values['max_ms']})\\n"
+        "    if _gradual_ms:\\n        await asyncio.sleep(_gradual_ms / 1000)\\n"
+        "    if _fail:\\n        raise HTTPException(status_code=503, detail=\"Payment v2 unavailable\")\\n' + marker, 1)\n"
         "p.write_text(s)\n"
     )
 

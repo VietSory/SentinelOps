@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .app import ACTIONS, HERE, action_catalog
+from .app import ACTIONS, HERE, SCRIPT_ACTIONS, action_catalog
 
 
 def main():
@@ -59,12 +59,13 @@ def main():
             if disconnected:
                 route.abort("failed")
             else:
+                runners = state.get("scripts") or {k: state[k] for k in ("deployment", "oom")}
                 for action in state["actions"]:
-                    runner = state["oom"] if action["id"] == "oom" else state["deployment"] if action["id"] == "deploy-bad-image" else None
+                    runner = runners.get(SCRIPT_ACTIONS.get(action["id"]))
                     unavailable = [not state["services"][s]["ok"] for s in action["services"]]
                     target_unavailable = (all(unavailable) if action["id"] == "recover" else any(unavailable))
                     reason = ("Fault injection is off." if not state["enabled"] else
-                              "Another scenario is running." if state["busy"] or any(state[r]["state"] == "running" for r in ("deployment", "oom")) else
+                              "Another scenario is running." if state["busy"] or any(r["state"] == "running" for r in runners.values()) else
                               runner["configuration_error"] if runner and not runner["configured"] else
                               "Service observation unavailable." if not runner and target_unavailable else None)
                     action.update(available=reason is None, unavailable_reason=reason)
@@ -81,8 +82,8 @@ def main():
                     state["services"][service].update(action.payload())
                     journal(action, f'POST http://{service}-service:8000/internal/faults {action.payload()}')
             else:
-                key = "oom" if action.id == "oom" else "deployment"
-                state[key].update(state="running", log_tail="Offline fixture: script running")
+                key = SCRIPT_ACTIONS[action.id]
+                (state.get("scripts") or state)[key].update(state="running", log_tail="Offline fixture: script running")
                 state["terminal"]["logs"][key] = "Offline fixture: script running"
                 journal(action, f"bash /opt/demo/{key}.sh", "Process started; recovery unconfirmed", "running")
             if response_lost:
@@ -202,6 +203,9 @@ def main():
             expect(payment_card.locator(".state")).to_contain_text("mode=error")
             response_lost = False
             state["pair_education"] = True
+            state["scripts"] = {"deployment": state["deployment"], "oom": state["oom"],
+                                "gradual_image": dict(idle)}
+            state["terminal"]["logs"]["gradual_image"] = ""
             row = dict(expected=True, confirmed_at=state["checked_at"], reasons=[], lead_seconds=42)
             state["drill"] = dict(id="a"*32, verdict="HOLD", through=state["checked_at"],
                                   reasons=["rca-abstained"], rows={
@@ -259,6 +263,38 @@ def main():
             school.select_option("grades")
             assert not errors, errors
 
+            gradual_card = page.locator('.card[data-action-id="deploy-gradual-image"]')
+            gradual_button = gradual_card.get_by_role("button")
+            expect(gradual_button).to_be_enabled()
+            gradual_button.click()
+            expect(gradual_card.locator(".state")).to_contain_text("the script is running")
+            assert posts[-1] == "deploy-gradual-image"
+            assert "Ecommerce · Payment" in dialogs[-1] and "Education · Grades" in dialogs[-1]
+            assert "HTTP 503" in dialogs[-1]
+            assert state["deployment"]["state"] == "exited"
+            expect(page.locator("#deployment-status")).to_contain_text("code 2")
+            expect(page.locator("#terminal-output")).to_contain_text("bash /opt/demo/gradual_image.sh")
+            assert all(button.is_disabled() for button in page.locator(".card button").all())
+            expect(inject).to_be_disabled()
+            expect(reset).to_be_disabled()
+            state["services"]["payment"].update(mode="healthy", delay_ms=0)
+            state["services"]["grades"].update(mode="error", delay_ms=960, error_rate=0.4)
+            state["scripts"]["gradual_image"].update(state="exited", returncode=0)
+            page.get_by_role("button", name="Refresh", exact=True).click()
+            expect(gradual_card.locator(".state")).to_contain_text("code 0")
+            expect(gradual_button).to_be_enabled()
+            expect(page.locator("#shop-services")).to_contain_text("No HTTP override")
+            expect(page.locator("#school-services")).to_contain_text("+960 ms · 40% HTTP 503")
+            assert not errors, errors
+
+            for rate, label in ((0.004, "<1%"), (0.996, ">99%")):
+                state["services"]["grades"]["error_rate"] = rate
+                page.clock.fast_forward(5000)
+                expect(page.locator("#school-services")).to_contain_text(f"+960 ms · {label} HTTP 503")
+            state["services"]["grades"].update(mode="error", delay_ms=1200, error_rate=1.0)
+            page.clock.fast_forward(5000)
+            expect(page.locator("#school-services")).to_contain_text("+1200 ms · 100% HTTP 503")
+            expect(page.locator("#cards")).to_contain_text("Payment v2 · latency + HTTP 503")
             for width in (1440, 768, 375):
                 page.set_viewport_size({"width": width, "height": 844})
                 expect(page.locator("#drill")).to_contain_text("42 s early")
