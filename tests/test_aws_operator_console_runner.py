@@ -107,6 +107,8 @@ def test_read_retries_transport_failure_without_leaking_stderr(capsys):
      'Kubernetes GET namespace blocked (connection interrupted). Check cluster access.'),
     ('secret-host Client.Timeout exceeded while awaiting headers', 8,
      'Kubernetes GET namespace blocked (connection interrupted). Check cluster access.'),
+    ("secret-token aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'.", 1,
+     'Kubernetes GET namespace blocked (AWS CLI session expired). Run aws login --profile sentinelops in WSL and retry.'),
     ('secret-token ExpiredTokenException: token expired', 1,
      'Kubernetes GET namespace blocked (AWS token expired or unauthorized). Refresh AWS credentials and retry.'),
     ('secret-token error: You must be logged in to the server (Unauthorized)', 1,
@@ -118,7 +120,8 @@ def test_read_retries_transport_failure_without_leaking_stderr(capsys):
     ('secret-detail unexpected exit', 1,
      'Kubernetes GET namespace blocked (kubectl failed). Check cluster access.'),
 ])
-def test_failed_read_stops_before_dispatch(error, attempts, expected, capsys):
+def test_failed_read_stops_before_dispatch(error, attempts, expected, capsys, monkeypatch):
+    monkeypatch.setenv('AWS_PROFILE', 'sentinelops')
     failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr=error)
     with patch.object(adapter, 'call', side_effect=failure) as call, pytest.raises(type(failure)):
         adapter.get('namespace', 'kube-system', None)

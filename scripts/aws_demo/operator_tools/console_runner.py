@@ -35,6 +35,9 @@ TRANSPORT_ERRORS = ('context deadline exceeded', 'i/o timeout', 'tls handshake t
 
 def read_error_message(stderr):
     text = (stderr or '').lower()
+    if 'session has expired' in text and 'aws login' in text:
+        profile = ' --profile sentinelops' if os.getenv('AWS_PROFILE') == 'sentinelops' else ''
+        return 'AWS CLI session expired', f'Run aws login{profile} in WSL and retry.', False
     if any(pattern in text for pattern in AUTH_ERRORS):
         return 'AWS token expired or unauthorized', 'Refresh AWS credentials and retry.', False
     if any(pattern in text for pattern in FORBIDDEN_ERRORS):
