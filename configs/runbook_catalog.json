@@ -10,7 +10,7 @@
       "allowed_severities": ["low", "medium", "high", "critical"],
       "required": {"root_service": "payment-service", "deployment_change": true, "rca_abstained": false},
       "features": [
-        {"field": "modality", "equals": "latency", "weight": 0.30},
+        {"field": "modality", "in": ["latency", "both"], "weight": 0.30},
         {"field": "latency_band", "in": ["mild", "moderate"], "weight": 0.25},
         {"field": "db_lock", "equals": false, "weight": 0.20},
         {"field": "onset", "in": ["abrupt", "unknown"], "weight": 0.15},
