@@ -24,9 +24,24 @@ def call(args, data=None):
 
 # Limit retries to GET. A dropped exec or patch may already have changed the cluster.
 READ_ATTEMPTS = 8
+AUTH_ERRORS = ('expiredtoken', 'token has expired', 'token included in the request is expired',
+               'session has expired', 'unauthorized', 'you must be logged in to the server',
+               'aws sso login')
+FORBIDDEN_ERRORS = ('forbidden',)
 TRANSPORT_ERRORS = ('context deadline exceeded', 'i/o timeout', 'tls handshake timeout',
                     'client.timeout exceeded while awaiting headers',
                     'no route to host', 'connection reset by peer', 'connection timed out')
+
+
+def read_error_message(stderr):
+    text = (stderr or '').lower()
+    if any(pattern in text for pattern in AUTH_ERRORS):
+        return 'AWS token expired or unauthorized', 'Refresh AWS credentials and retry.', False
+    if any(pattern in text for pattern in FORBIDDEN_ERRORS):
+        return 'forbidden', 'Check IAM and RBAC access.', False
+    if any(pattern in text for pattern in TRANSPORT_ERRORS):
+        return 'connection interrupted', 'Check cluster access.', True
+    return 'kubectl failed', 'Check cluster access.', False
 
 
 def read_resource(kind, *args, namespace=NS):
@@ -37,10 +52,9 @@ def read_resource(kind, *args, namespace=NS):
             return json.loads(call(command))
         except subprocess.CalledProcessError as exc:
             # Do not echo kubectl stderr, which can contain credentials or internal URLs.
-            transient = any(text in (exc.stderr or '').lower() for text in TRANSPORT_ERRORS)
+            cause, action, transient = read_error_message(exc.stderr)
             if not transient or attempt == READ_ATTEMPTS:
-                cause = 'connection interrupted' if transient else 'kubectl failed'
-                print(f'Kubernetes GET {kind} blocked ({cause}). Check cluster access.', flush=True)
+                print(f'Kubernetes GET {kind} blocked ({cause}). {action}', flush=True)
                 raise
             print(f'Kubernetes GET {kind}: connection interrupted. Retrying read {attempt+1}/{READ_ATTEMPTS}.',
                   flush=True)
