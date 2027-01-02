@@ -192,3 +192,69 @@ def test_runner_checks_both_identities_before_launch(tmp_path, monkeypatch, deni
     clients['observer'].require_observer.assert_awaited_once()
     for client in clients.values():
         client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize('restore_error', [None, RuntimeError('grades failed')])
+def test_reset_recovers_education_after_payment_preflight_failure(monkeypatch, restore_error):
+    from scripts.aws_demo.operator_tools import grade_image, paired_image
+    from scripts.demo_console import drills
+
+    calls = []
+    monkeypatch.setenv('DEMO_CONSOLE_PAIR_EDUCATION', 'true')
+    monkeypatch.setattr(adapter.sys, 'argv', ['adapter', 'reset'])
+    monkeypatch.setattr(grade_image, 'configured', lambda: True)
+
+    def restore():
+        calls.append('restore')
+        if restore_error:
+            raise restore_error
+
+    async def clear():
+        calls.append('clear')
+
+    original = RuntimeError('payment preflight failed')
+    with patch.object(adapter, 'preflight', side_effect=original), \
+         patch.object(adapter, 'reset') as reset, \
+         patch.object(grade_image, 'restore', side_effect=restore), \
+         patch.object(paired_image, 'clear_education', side_effect=clear), \
+         patch.object(drills, 'script_event') as event:
+        with pytest.raises(RuntimeError, match='payment preflight failed') as exc_info:
+            adapter.main()
+    assert exc_info.value is original
+    assert calls == ['restore', 'clear']
+    reset.assert_not_called()
+    event.assert_not_called()
+
+
+def test_reset_skips_education_when_lock_is_held(tmp_path, monkeypatch):
+    import fcntl
+    from scripts.aws_demo.operator_tools import grade_image, paired_image
+
+    monkeypatch.setenv('DEMO_CONSOLE_PAIR_EDUCATION', 'true')
+    monkeypatch.setattr(adapter.sys, 'argv', ['adapter', 'reset'])
+    monkeypatch.setattr(grade_image, 'configured', lambda: True)
+    with (tmp_path / 'console-regression.lock').open('a') as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with patch.object(adapter, 'preflight') as preflight, \
+             patch.object(grade_image, 'restore') as restore, \
+             patch.object(paired_image, 'clear_education') as clear:
+            with pytest.raises(BlockingIOError):
+                adapter.main()
+    preflight.assert_not_called()
+    restore.assert_not_called()
+    clear.assert_not_called()
+
+
+@pytest.mark.parametrize('mode', ['abrupt', 'gradual'])
+def test_non_reset_preflight_failure_never_touches_education(mode, monkeypatch):
+    from scripts.aws_demo.operator_tools import grade_image, paired_image
+
+    monkeypatch.setenv('DEMO_CONSOLE_PAIR_EDUCATION', 'true')
+    monkeypatch.setattr(adapter.sys, 'argv', ['adapter', mode])
+    with patch.object(adapter, 'preflight', side_effect=RuntimeError('preflight failed')), \
+         patch.object(grade_image, 'restore') as restore, \
+         patch.object(paired_image, 'clear_education') as clear:
+        with pytest.raises(RuntimeError, match='preflight failed'):
+            adapter.main()
+    restore.assert_not_called()
+    clear.assert_not_called()

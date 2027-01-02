@@ -213,35 +213,47 @@ def main():
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
     print('Checking Kubernetes access and deployment state. No changes requested yet.', flush=True)
-    deployment, index, images, demo, runner = preflight(require_good=args.mode != 'reset')
     pair = os.environ.get('DEMO_CONSOLE_PAIR_EDUCATION', '').lower() == 'true'
     if pair:
         from scripts.aws_demo.operator_tools import paired_image
-        if args.check:
+    if args.check or args.mode != 'reset':
+        deployment, index, images, demo, runner = preflight(require_good=args.mode != 'reset')
+        if pair and args.check:
             asyncio.run(paired_image.prepare(args.mode))
-    if args.check:
-        if args.mode != 'reset':
-            subprocess.run(runner_command(runner['pod']), check=True, timeout=90)
-        print('READ_ONLY_PREFLIGHT_PASS; no driver, fault, reset or approval invoked')
-        return
+        if args.check:
+            if args.mode != 'reset':
+                subprocess.run(runner_command(runner['pod']), check=True, timeout=90)
+            print('READ_ONLY_PREFLIGHT_PASS; no driver, fault, reset or approval invoked')
+            return
     with (runtime_dir() / 'console-regression.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.mode == 'reset':
+            payment_error = None
             try:
+                deployment, index, images, demo, runner = preflight(require_good=False)
                 reset(deployment, index, images)
                 if pair:
                     from scripts.demo_console import drills
                     drills.script_event('cleared', image_verified=True,
                                         observed={'payment': drills.now(), 'inventory': drills.now()})
+            except BaseException as exc:
+                payment_error = exc
+                raise
             finally:
-                # A failed Payment reset must not leave Education faulty.
+                # A failed Payment preflight or reset must not leave Education faulty.
                 if pair:
                     from scripts.aws_demo.operator_tools import grade_image
                     try:
-                        if grade_image.configured():
-                            grade_image.restore()
-                    finally:
-                        asyncio.run(paired_image.clear_education())
+                        try:
+                            if grade_image.configured():
+                                grade_image.restore()
+                        finally:
+                            asyncio.run(paired_image.clear_education())
+                    except Exception as exc:
+                        print('Education reset blocked: ' + type(exc).__name__ +
+                              '; check Grades and Courses manually', flush=True)
+                        if payment_error is None:
+                            raise
             return
         # Fixed Python launcher binds secrets from pod env without reflecting them in argv/logs.
         launcher = '''import fcntl, os, shutil, subprocess, sys

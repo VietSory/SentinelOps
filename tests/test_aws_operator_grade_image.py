@@ -13,7 +13,8 @@ def deployment(image=GOOD, **metadata):
     return {'metadata': {'uid': 'edu', 'name': 'student-api', 'resourceVersion': '1', 'generation': 2, **metadata},
             'spec': {'replicas': 1, 'template': {'spec': {'containers': [
                 {'name': 'course-service', 'image': GOOD}, {'name': 'grade-service', 'image': image}]}}},
-            'status': {'observedGeneration': 2, 'updatedReplicas': 1, 'readyReplicas': 1}}
+            'status': {'observedGeneration': 2, 'replicas': 1, 'availableReplicas': 1,
+                       'updatedReplicas': 1, 'readyReplicas': 1}}
 
 
 @pytest.fixture
@@ -83,3 +84,16 @@ def test_image_swap_is_guarded_and_bound_to_its_namespace():
     assert all(o['op'] == 'test' for o in operations[:-1]) and operations[-1] == {
         'op': 'replace', 'path': '/spec/template/spec/containers/1/image', 'value': FAULTY}
     assert 'sentinelops-education' in rollout.call_args.args[0]
+
+
+@pytest.mark.parametrize('overrides', [
+    {'replicas': 2, 'availableReplicas': 1},
+    {'replicas': 1, 'availableReplicas': 0},
+    {'replicas': None, 'availableReplicas': 1},
+])
+def test_switch_rejects_unsettled_replicas(cluster, overrides):
+    live, events = cluster
+    live['deployment']['status'].update(overrides)
+    with pytest.raises(AssertionError):
+        grade_image.restore()
+    assert events == []

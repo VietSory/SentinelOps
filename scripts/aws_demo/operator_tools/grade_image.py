@@ -50,6 +50,7 @@ def switch(deployment, index, image):
     assert live['metadata']['uid'] == deployment['metadata']['uid']
     assert live['spec']['template']['spec']['containers'][index]['image'] == image
     assert status.get('observedGeneration') == live['metadata']['generation']
+    assert status.get('replicas') == status.get('availableReplicas') == 1
     assert status.get('updatedReplicas') == status.get('readyReplicas') == 1
 
 
