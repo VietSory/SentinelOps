@@ -159,11 +159,11 @@ def action_catalog(pair_education):
 
     scripts = {
         "deploy-bad-image": ("Payment regression + Grades delay",
-                             "Deploy the Payment image. After rollout, delay grade reads by 950 ms."),
+                             "Deploy the Payment image. After rollout, delay grade reads by 950 ms. Both stay faulty until Payment is rolled back or Reset demo runs."),
         "payment-gradual-fault": ("Payment + Grades · gradual latency",
                                   "Increase delays on both services up to 1,200 ms over 20 minutes, then reset."),
         "deploy-gradual-image": ("Payment v2 · latency + HTTP 503",
-                                 "Payment adds up to 1,200 ms from minute 1 to 11. Delayed HTTP 503 responses rise from 0% at 7 min 40 s to 100% at 11 min. Grades follows after rollout. Roll back or use Reset demo to restore Payment."),
+                                 "Payment adds up to 1,200 ms from minute 1 to 11. Delayed HTTP 503 responses rise from 0% at 7 min 40 s to 100% at 11 min. Grades follows after rollout. Both stay faulty until Payment is rolled back or Reset demo runs."),
         "reset-demo": ("Reset demo · both workspaces",
                        "Restore the Payment image and clear HTTP faults on all four services."),
     }

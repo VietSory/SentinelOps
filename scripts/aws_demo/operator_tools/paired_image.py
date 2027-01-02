@@ -1,5 +1,6 @@
 """Mirror a confirmed dev Payment rollout on Education grade reads."""
 import asyncio
+import subprocess
 import time
 
 import httpx
@@ -38,11 +39,22 @@ async def clear_education():
 
 
 async def follow(mode, current, process, client, settings, *, clock=time.monotonic, interval=10):
-    """Observe only the bound Deployment. Never approve or roll back an image."""
-    started, last, touched = None, 0, False
+    """Observe only the bound Deployment. Never approve or roll back an image.
+
+    Grades keeps its fault for as long as the faulty Payment image may be live,
+    even after the driver exits. Only an observed rollback or Reset clears it.
+    """
+    started, last, touched, active = None, 0, False, False
+
+    async def observe():
+        try:
+            return await asyncio.to_thread(current)
+        except subprocess.CalledProcessError:
+            return active  # An unreadable cluster is not evidence of a rollback.
+
     try:
         while process.returncode is None:
-            active = await asyncio.to_thread(current)
+            active = await observe()
             if not active and started is not None:
                 break
             if active and process.returncode is None:
@@ -59,8 +71,14 @@ async def follow(mode, current, process, client, settings, *, clock=time.monoton
                 await asyncio.wait_for(process.wait(), timeout=interval)
             except asyncio.TimeoutError:
                 continue
+        else:
+            # The driver may exit just after a rollback that no poll has seen yet.
+            active = await observe()
     finally:
-        if touched:
+        if touched and active:
+            print('Payment still runs the faulty image, so Grades keeps its fault. Use Reset demo to restore both.',
+                  flush=True)
+        elif touched:
             await paired.set_delay(client, settings, ('grades',), 0)
 
 

@@ -1,6 +1,7 @@
 """Run paired Fault Console requests against in-memory services only."""
 import asyncio
 import json
+import subprocess
 from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
@@ -139,6 +140,36 @@ def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, 
             ("grades", expected), ("grades", 0)]
         assert targets.writes[0][1]["error_rate"] == rate
         assert not targets.academic["grades"].snapshot()["enabled"]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("final,cleared", [(True, False), ("unreadable", False), (False, True)])
+def test_grades_stays_faulty_after_driver_exit_until_payment_returns(final, cleared, capsys):
+    async def exercise():
+        targets = Targets()
+
+        class Driver:
+            returncode = None
+
+            async def wait(self):
+                if targets.writes:
+                    self.returncode = 1
+
+        states = iter([True, final])
+
+        def current():
+            state = next(states)
+            if state == "unreadable":
+                raise subprocess.CalledProcessError(1, ["kubectl"])
+            return state
+
+        clock = iter([0, 660])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(targets)) as client:
+            await paired_image.follow("gradual", current, Driver(), client, SETTINGS,
+                                      clock=lambda: next(clock), interval=.001)
+        assert [body["delay_ms"] for _, body in targets.writes] == ([1200, 0] if cleared else [1200])
+        assert targets.academic["grades"].snapshot()["enabled"] is not cleared
+        assert ("Use Reset demo" in capsys.readouterr().out) is not cleared
     asyncio.run(exercise())
 
 
