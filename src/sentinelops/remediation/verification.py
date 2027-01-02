@@ -56,6 +56,7 @@ class _VerifiedRecoveryPrefix:
     stream_id: str | None = None
     policy_sha256: str | None = None
     environment: str | None = None
+    caught_up: bool = False
 
 
 def _validate_batch(verified, source, expected_environment, policy_hash, last_end):
@@ -78,11 +79,11 @@ def _next_checkpoint(batch, row, verified, source):
             'source': {'health_stream_id': source.stream_id}}
 
 
-def _prefix_matches(prefix, *, source, policy_hash, expected_environment, max_batches, available_by,
+def _prefix_matches(prefix, *, source, policy_hash, expected_environment, available_by,
                     effective=None):
     if (prefix is None or prefix.checkpoint is None or prefix.latest_receipt is None
         or prefix.stream_id != source.stream_id or prefix.policy_sha256 != policy_hash
-        or prefix.environment != expected_environment or prefix.verified_batches > max_batches):
+        or prefix.environment != expected_environment):
         return False
     if available_by is not None and prefix.latest_receipt > available_by:
         return False
@@ -95,11 +96,12 @@ def _prefix_matches(prefix, *, source, policy_hash, expected_environment, max_ba
 async def warm_verification_prefix(
     source: HealthLedgerReader, *, expected_environment: str,
     prefix: _VerifiedRecoveryPrefix | None = None, as_of: datetime | None = None,
-    max_batches: int = 16,
+    max_batches: int = 64,
 ) -> _VerifiedRecoveryPrefix:
     """Advance an in-process prefix from origin with a bounded read budget.
 
     Never mutates *prefix* in place: an error propagates with no partial result.
+    *max_batches* bounds reads in this call only; there is no total prefix cap.
     """
     if not isinstance(expected_environment, str) or not expected_environment:
         raise ValueError('verification prefix requires an explicit environment')
@@ -108,17 +110,18 @@ async def warm_verification_prefix(
     cutoff = utc_time(timestamp(as_of)) if as_of is not None else None
     policy_hash = stable_id(source.policy)
     if _prefix_matches(prefix, source=source, policy_hash=policy_hash,
-                       expected_environment=expected_environment, max_batches=10000,
-                       available_by=cutoff):
+                       expected_environment=expected_environment, available_by=cutoff):
         checkpoint = dict(prefix.checkpoint)
         last_end = utc_time(checkpoint['last_bucket_end'])
         verified_batches = prefix.verified_batches
         latest_receipt = prefix.latest_receipt
     else:
         checkpoint, last_end, verified_batches, latest_receipt = None, None, 0, None
+    caught_up = False
     for _ in range(max_batches):
         verified = await source.next(checkpoint)
         if verified is None:
+            caught_up = True
             break
         batch, row, end, recorded_at = _validate_batch(
             verified, source, expected_environment, policy_hash, last_end)
@@ -131,7 +134,7 @@ async def warm_verification_prefix(
     return _VerifiedRecoveryPrefix(
         effective_at=None, checkpoint=checkpoint, verified_batches=verified_batches,
         latest_receipt=latest_receipt, stream_id=source.stream_id,
-        policy_sha256=policy_hash, environment=expected_environment,
+        policy_sha256=policy_hash, environment=expected_environment, caught_up=caught_up,
     )
 
 
@@ -163,7 +166,7 @@ propagate. Exceeding the read budget is explicitly inconclusive.
     reason = 'awaiting-post-action-telemetry'
     verified_batches = 0
     if _prefix_matches(_prefix, source=source, policy_hash=policy_hash,
-                       expected_environment=expected_environment, max_batches=max_batches,
+                       expected_environment=expected_environment,
                        available_by=available_by, effective=effective):
         checkpoint = _prefix.checkpoint
         last_end = utc_time(checkpoint['last_bucket_end'])
@@ -181,7 +184,7 @@ propagate. Exceeding the read budget is explicitly inconclusive.
             'recovery_accepted': False,
         }
 
-    for _ in range(verified_batches, max_batches):
+    for _ in range(max_batches):
         verified = await source.next(checkpoint)
         if verified is None:
             break

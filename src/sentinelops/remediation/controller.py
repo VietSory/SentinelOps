@@ -32,7 +32,7 @@ TARGET_BINDING = ('target', 'current_image', 'rollback_image', 'known_good_ledge
 class AutoRunbookController:
     def __init__(self, *, incidents, evidence, executor, catalog, kill_switch: Path,
                  store, clock=lambda: datetime.now(timezone.utc), max_actions_per_tick=1,
-                 max_prefix_batches_per_tick=16):
+                 max_prefix_batches_per_tick=64):
         if type(max_actions_per_tick) is not int or not 1 <= max_actions_per_tick <= 100:
             raise ValueError('invalid controller action budget')
         if type(max_prefix_batches_per_tick) is not int or not 1 <= max_prefix_batches_per_tick <= 10000:

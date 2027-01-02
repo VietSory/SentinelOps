@@ -369,7 +369,9 @@ def test_warm_prefix_matches_origin_and_enforces_cutoff_and_bindings(tmp_path):
     asyncio.run(run())
 
 
-def test_warm_prefix_error_resets_prefix_without_keeping_partial_state(tmp_path):
+def test_warm_prefix_error_handling_keeps_on_transient_and_resets_on_lineage(tmp_path, caplog):
+    import json
+    import logging
     from sentinelops.remediation.executor import LedgerRecovery
 
     async def run():
@@ -377,23 +379,94 @@ def test_warm_prefix_error_resets_prefix_without_keeping_partial_state(tmp_path)
         recovery = LedgerRecovery(source, object(), environment='fixture')
         original = source.next
         cursors = []
-        fail_at = [True]
+        mode = [None]
 
         async def flaky(checkpoint=None):
             cursors.append(checkpoint['last_bucket_end'] if checkpoint else None)
-            if fail_at[0] and checkpoint and checkpoint['last_bucket_end'] == timestamp(START + timedelta(minutes=2)):
-                raise ConnectionError('fixture db down')
+            if mode[0] is not None and checkpoint and checkpoint['last_bucket_end'] == timestamp(START + timedelta(minutes=2)):
+                raise mode[0]
             return await original(checkpoint)
 
         source.next = flaky
+        with caplog.at_level(logging.INFO, logger='sentinelops-remediation'):
+            assert await recovery.warm(max_batches=2) == 2
+            assert recovery._warm_prefix is not None and recovery._warm_prefix.verified_batches == 2
+            # Transient DB/network/timeout errors preserve the previous verified prefix.
+            for err in (ConnectionError('db down'), OSError('disk blip'), TimeoutError('timed out')):
+                mode[0] = err
+                assert await recovery.warm(max_batches=4) == 0
+                assert recovery._warm_prefix is not None and recovery._warm_prefix.verified_batches == 2
+            # Resume succeeds from minute 1 (does not restart from origin) and logs ready once.
+            mode[0] = None
+            cursors.clear()
+            assert await recovery.warm() == 4
+            assert cursors[0] == timestamp(START + timedelta(minutes=1))
+            assert await recovery.warm() == 0
+            ready = [json.loads(r.message) for r in caplog.records
+                     if 'recovery_prefix_ready' in r.message]
+            assert len(ready) == 1
+            assert ready[0]['verified_batches'] == 6
+            assert ready[0]['last_bucket_end'] == timestamp(START + timedelta(minutes=5))
+            # ValueError/lineage error resets prefix and ready flag; next catch-up logs again.
+            mode[0] = ValueError('lineage mismatch')
+            original_fail_at = START + timedelta(minutes=5)
+
+            async def flaky_lineage(checkpoint=None):
+                cursors.append(checkpoint['last_bucket_end'] if checkpoint else None)
+                if mode[0] is not None and checkpoint and checkpoint['last_bucket_end'] == timestamp(original_fail_at):
+                    raise mode[0]
+                return await original(checkpoint)
+
+            source.next = flaky_lineage
+            assert await recovery.warm(max_batches=4) == 0
+            assert recovery._warm_prefix is None and not recovery._ready_logged
+            mode[0] = None
+            cursors.clear()
+            assert await recovery.warm(max_batches=2) == 2
+            assert cursors[0] is None
+            assert await recovery.warm() == 4
+            ready = [json.loads(r.message) for r in caplog.records
+                     if 'recovery_prefix_ready' in r.message]
+            assert len(ready) == 2
+
+    asyncio.run(run())
+
+
+def test_warm_prefix_budget_counts_only_new_reads(tmp_path):
+    from sentinelops.remediation.executor import LedgerRecovery
+
+    async def run():
+        source = RawLedgerFixture(tmp_path, [0] * 9)
+        target = object()
+        recovery = LedgerRecovery(source, target, environment='fixture')
+        next_batch = source.next
+        cursors = []
+
+        async def observed(checkpoint=None):
+            cursors.append(checkpoint['last_bucket_end'] if checkpoint else None)
+            return await next_batch(checkpoint)
+
+        source.next = observed
         assert await recovery.warm(max_batches=2) == 2
-        assert recovery._warm_prefix is not None and recovery._warm_prefix.verified_batches == 2
-        # Failure mid-batch drops prefix instead of retaining partial/corrupt state.
-        assert await recovery.warm(max_batches=4) == 0
-        assert recovery._warm_prefix is None
-        fail_at[0] = False
+        assert await recovery.warm(max_batches=2) == 2
+        assert recovery._warm_prefix.verified_batches == 4
+        # Continuing warm when prefix.verified_batches > max_batches must NOT restart from 0.
         cursors.clear()
-        assert await recovery.warm(max_batches=2) == 2
-        assert cursors[0] is None
+        assert await recovery.warm(max_batches=1) == 1
+        assert cursors == [timestamp(START + timedelta(minutes=3))]
+        assert recovery._warm_prefix.verified_batches == 5
+
+        # verify_post_action_health counts only unread batches against max_batches (4 < 5).
+        effective = START + timedelta(minutes=4, seconds=5)
+        cutoff = START + timedelta(minutes=9)
+        cold = await verify_post_action_health(source, effective_at=effective, as_of=cutoff,
+                                               expected_environment='fixture', max_batches=4)
+        assert cold['status'] == 'inconclusive' and cold['reason'] == 'verified-history-budget-exhausted'
+        warmed = await verify_post_action_health(source, effective_at=effective, as_of=cutoff,
+                                                 expected_environment='fixture', max_batches=4,
+                                                 _prefix=recovery._warm_prefix)
+        expected = await verify_post_action_health(source, effective_at=effective, as_of=cutoff,
+                                                   expected_environment='fixture', max_batches=20)
+        assert warmed == expected and warmed['status'] == 'telemetry_verified'
 
     asyncio.run(run())
