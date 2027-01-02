@@ -76,6 +76,12 @@ function matchingAction(effect) {
     (action.fault.mode === "latency" ? String(action.fault.delay_ms) : action.fault.mode) === effect);
 }
 
+function configuredRate(rate) {
+  if (rate < 0.01) return "<1%";
+  if (rate > 0.99 && rate < 1) return ">99%";
+  return rate.toLocaleString("en-US", {style: "percent", maximumFractionDigits: 1});
+}
+
 function renderServices(container, services, selected) {
   const rows = services.map(name => {
     const value = current?.services[name];
@@ -86,9 +92,10 @@ function renderServices(container, services, selected) {
     const status = !value?.ok ? "Unavailable"
       : value.mode === "healthy" ? (name === "payment" ? "No HTTP override" : "No fault")
       : value.mode === "latency" ? `+${value.delay_ms} ms`
-      : value.error_rate ? `+${value.delay_ms} ms · ${Math.round(value.error_rate * 100)}% HTTP 503`
+      : value.error_rate ? `+${value.delay_ms} ms · ${configuredRate(value.error_rate)} HTTP 503`
       : "HTTP 503";
     const badge = node("span", `service-mode ${!value?.ok ? "unknown" : value.mode}`, status);
+    if (name === "payment" && value?.mode === "healthy") badge.classList.add("neutral");
     row.append(label, badge);
     if (value?.error) row.append(node("small", "", value.error));
     return row;

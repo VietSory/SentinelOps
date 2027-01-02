@@ -249,6 +249,7 @@ body:has(#selector:not([hidden])) .warning {
 .service code { display: block; color: var(--secondary); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .service small { grid-column: 1 / -1; color: var(--critical); overflow-wrap: anywhere; }
 .service-mode { color: var(--good); font-size: 13px; font-weight: 600; }
+.service-mode.neutral { color: var(--secondary); }
 .service-mode.error, .service-mode.latency { color: var(--critical); }
 .service-mode.unknown { color: var(--warning); }
 #target-guide { margin: 6px 0 12px; }
