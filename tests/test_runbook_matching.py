@@ -119,6 +119,18 @@ def test_abstention_precedes_severity_and_preserves_null_root(catalog):
     assert decide(s, catalog)["decision"] == "engineer"
 
 
+@pytest.mark.parametrize("onset", ["unknown", "gradual"])
+def test_deployment_with_latency_and_errors_reaches_oncall(catalog, onset):
+    # Payment v2 slows down and returns HTTP 503 in the same opening window.
+    observed = dict(severity="critical", modality="both", root_p95_ms=1237.5, root_error_rate=.71,
+                    latency_band="mild", onset=onset)
+    result = decide(symptoms(**observed), catalog)
+    assert (result["decision"], result["runbook_id"]) == ("oncall", "payment-bad-deploy-rollback")
+    assert result["reasons"] == ["oncall-approval-required"]
+    # Errors without a deployment change must never offer the rollback.
+    assert decide(symptoms(**observed, deployment_change=False), catalog)["decision"] == "engineer"
+
+
 def test_two_close_matches_prevent_auto_and_ties_sort_by_id(catalog):
     competing = deepcopy(catalog["entries"][0])
     competing.update(id="nearby-manual", executable=False, executor_runbook=None)
@@ -285,7 +297,7 @@ def test_fingerprint_is_stable_but_changes_with_each_identity_field(field):
 @pytest.mark.parametrize("mutation", [
     lambda c: c["entries"][0].update(allowed_severities=["low"]),
     lambda c: c["entries"][0]["required"].update(severity="low"),
-    lambda c: c["entries"][0]["features"][0].update(field="severity", equals="low"),
+    lambda c: c["entries"][0]["features"][2].update(field="severity", equals="low"),
     lambda c: c.update(extra=True),
     lambda c: c["thresholds"].update(extra=True),
     lambda c: c["thresholds"].update(auto_min_score=1.1),
@@ -300,9 +312,9 @@ def test_fingerprint_is_stable_but_changes_with_each_identity_field(field):
     lambda c: c["entries"][0]["features"][0].update(weight=0),
     lambda c: c["entries"][0]["features"][0].update(weight=float("nan")),
     lambda c: c["entries"][0]["features"][0].update(field="unknown"),
-    lambda c: c["entries"][0]["features"][0].update(equals="UNKNOWN"),
+    lambda c: c["entries"][0]["features"][2].update(equals="UNKNOWN"),
     lambda c: c["entries"][0]["features"][0].update(extra=True),
-    lambda c: c["entries"][0]["features"][0].update(**{"in": ["latency"]}),
+    lambda c: c["entries"][0]["features"][2].update(**{"in": [False]}),
     lambda c: c["entries"][0]["features"].append(deepcopy(c["entries"][0]["features"][0])),
 ])
 def test_invalid_catalog_rejected(tmp_path, catalog, mutation):
