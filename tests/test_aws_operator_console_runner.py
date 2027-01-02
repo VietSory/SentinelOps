@@ -102,14 +102,49 @@ def test_read_retries_transport_failure_without_leaking_stderr(capsys):
     assert 'Retrying read' in output and 'sensitive host' not in output
 
 
-@pytest.mark.parametrize('error, attempts', [('dial tcp: i/o timeout', 8),
-                                             ('Client.Timeout exceeded while awaiting headers', 8),
-                                             ('Forbidden', 1)])
-def test_failed_read_stops_before_dispatch(error, attempts):
+@pytest.mark.parametrize('error, attempts, expected', [
+    ('secret-host dial tcp: i/o timeout', 8,
+     'Kubernetes GET namespace blocked (connection interrupted). Check cluster access.'),
+    ('secret-host Client.Timeout exceeded while awaiting headers', 8,
+     'Kubernetes GET namespace blocked (connection interrupted). Check cluster access.'),
+    ("secret-token aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'.", 1,
+     'Kubernetes GET namespace blocked (AWS CLI session expired). Run aws login --profile sentinelops in WSL and retry.'),
+    ('secret-token ExpiredTokenException: token expired', 1,
+     'Kubernetes GET namespace blocked (AWS token expired or unauthorized). Refresh AWS credentials and retry.'),
+    ('secret-token error: You must be logged in to the server (Unauthorized)', 1,
+     'Kubernetes GET namespace blocked (AWS token expired or unauthorized). Refresh AWS credentials and retry.'),
+    ('secret-token Error when retrieving token from sso: Token has expired', 1,
+     'Kubernetes GET namespace blocked (AWS token expired or unauthorized). Refresh AWS credentials and retry.'),
+    ('secret-user Error from server (Forbidden): namespaces is forbidden', 1,
+     'Kubernetes GET namespace blocked (forbidden). Check IAM and RBAC access.'),
+    ('secret-detail unexpected exit', 1,
+     'Kubernetes GET namespace blocked (kubectl failed). Check cluster access.'),
+])
+def test_failed_read_stops_before_dispatch(error, attempts, expected, capsys, monkeypatch):
+    monkeypatch.setenv('AWS_PROFILE', 'sentinelops')
     failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr=error)
     with patch.object(adapter, 'call', side_effect=failure) as call, pytest.raises(type(failure)):
-        adapter.get('deployment', 'payment-service')
+        adapter.get('namespace', 'kube-system', None)
     assert call.call_count == attempts
+    output = capsys.readouterr().out
+    assert expected in output
+    assert 'secret-' not in output
+
+
+@pytest.mark.parametrize('profile', [None, 'other'])
+def test_login_hint_names_only_the_demo_profile(profile, monkeypatch):
+    monkeypatch.delenv('AWS_PROFILE', raising=False)
+    if profile:
+        monkeypatch.setenv('AWS_PROFILE', profile)
+    cause, action, transient = adapter.read_error_message("Your session has expired. Use 'aws login'.")
+    assert (cause, action, transient) == ('AWS CLI session expired', 'Run aws login in WSL and retry.', False)
+
+
+@pytest.mark.parametrize('error', ['run aws sso login', 'the security token included in the request is expired',
+                                   'Your session has expired', 'You must be logged in to the server'])
+def test_each_auth_error_stops_without_retry(error):
+    cause, _, transient = adapter.read_error_message(error)
+    assert cause == 'AWS token expired or unauthorized' and not transient
 
 
 def test_patch_is_never_retried_after_network_timeout():
