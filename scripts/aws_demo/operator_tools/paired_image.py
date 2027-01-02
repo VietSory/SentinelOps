@@ -40,7 +40,7 @@ async def follow(current, process, *, interval=10):
         nonlocal seen
         try:
             state = await asyncio.to_thread(current)
-        except subprocess.CalledProcessError:
+        except subprocess.SubprocessError:
             return  # An unreadable cluster is not evidence of a rollback.
         if state == 'faulty' and seen is None:
             drills.script_event('effect', observed={'payment': drills.now()})

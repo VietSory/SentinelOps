@@ -145,6 +145,29 @@ def test_payment_image_is_recorded_without_touching_education(final, phases, mon
     assert ("Reset demo" in capsys.readouterr().out) is (phases == ["effect"])
 
 
+def test_payment_image_follow_ignores_kubectl_timeout(monkeypatch):
+    events = []
+    monkeypatch.setattr(paired_image.drills, "script_event", lambda phase, **kw: events.append((phase, kw)))
+
+    class Driver:
+        returncode = None
+
+        async def wait(self):
+            if len(events) >= 2:
+                self.returncode = 0
+
+    states = iter(["faulty", "timeout", "good", "good"])
+
+    def current():
+        state = next(states)
+        if state == "timeout":
+            raise subprocess.TimeoutExpired(["kubectl"], 45)
+        return state
+
+    asyncio.run(paired_image.follow(current, Driver(), interval=.001))
+    assert [phase for phase, _ in events] == ["effect", "cleared"]
+
+
 def test_image_scenarios_have_separate_targets():
     with console() as (client, _):
         actions = {row["id"]: row for row in client.get("/api/status").json()["actions"]}
