@@ -696,3 +696,34 @@ def test_approval_waits_for_consumer_and_revalidates_before_dispatch(tmp_path, m
             assert read_slot(c.store, 'used', proposal['proposal_id']) is not None
 
     asyncio.run(run())
+
+
+def test_controller_warms_prefix_only_when_idle_and_bounded(tmp_path, monkeypatch):
+    async def run():
+        c = fixture(tmp_path, monkeypatch, verdict='engineer')
+        calls = []
+
+        async def warm(*, as_of=None, max_batches=16):
+            calls.append((as_of, max_batches))
+            return 0
+
+        c.f.recovery.warm = warm
+        controller = AutoRunbookController(**c.kwargs, max_prefix_batches_per_tick=3)
+        await controller.tick()
+        assert calls == [(c.f.clock(), 3)]
+
+        calls.clear()
+        for phase in ('dispatching', 'verifying'):
+            controller._pending = {'a' * 64: {'action_id': 'a' * 64, 'revision': 2, 'phase': phase}}
+
+            async def reconcile(action_id):
+                return {'action_id': action_id, 'revision': 2, 'phase': phase}
+
+            monkeypatch.setattr(c.f.executor, 'reconcile', reconcile)
+            await controller.tick()
+            assert calls == []
+
+        with pytest.raises(ValueError, match='prefix batch budget'):
+            AutoRunbookController(**c.kwargs, max_prefix_batches_per_tick=0)
+
+    asyncio.run(run())
