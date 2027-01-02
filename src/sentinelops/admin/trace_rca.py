@@ -221,6 +221,7 @@ def rank(traces, incident, start_ns, end_ns):
     evidence = []
     matched = violating = 0
     evidence_truncated = False
+    partial = False
     identity = incident["service"], incident["method"], incident["route"]
     for spans in traces.values():
         entries = [s for s in spans.values() if s.kind == "server" and start_ns <= s.start < end_ns
@@ -236,7 +237,9 @@ def rank(traces, incident, start_ns, end_ns):
         # siblings and ancestors from both the vote and the exported evidence.
         if root.parent:
             if root.parent not in spans:
-                reasons.add("missing-parent")
+                # Callers may send a parent that is never exported. Such a trace
+                # casts no vote, but it does not invalidate the complete ones.
+                partial = True
                 continue
             descendants = defaultdict(list)
             for s in spans.values():
@@ -272,6 +275,8 @@ def rank(traces, incident, start_ns, end_ns):
             votes[_suspect(root, calls, children, failed)] += 1
         except ValueError as exc:
             reasons.add(str(exc))
+    if partial and violating < 2:
+        reasons.add("missing-parent")
     winner, count = votes.most_common(1)[0] if votes else (None, 0)
     second = votes.most_common(2)[1][1] if len(votes) > 1 else 0
     if not reasons:
