@@ -112,31 +112,36 @@ def preflight(require_good=True):
     return deployment, index, images, demo, runner
 
 
+def replace_image(deployment, index, image, *, namespace=NS):
+    """Compare-and-swap one container image, then wait for the rollout. Never retried."""
+    patch = [{'op': 'test', 'path': '/metadata/' + field, 'value': deployment['metadata'][field]}
+             for field in ('uid', 'resourceVersion', 'generation')]
+    patch += [{'op': 'test', 'path': '/spec', 'value': deployment['spec']},
+              {'op': 'replace', 'path': f'/spec/template/spec/containers/{index}/image', 'value': image}]
+    name = deployment['metadata']['name']
+    call(['-n', namespace, 'patch', 'deployment', name, '--type=json',
+          '--patch-file=/dev/stdin'], json.dumps(patch))
+    subprocess.run(kube_args(namespaced=False) + ['-n', namespace, 'rollout', 'status', 'deployment/' + name,
+                          '--timeout=180s'], check=True, timeout=190)
+
+
 def reset(deployment, index, images):
     """Only an explicit Reset click restores Payment and clears HTTP faults."""
     if deployment['spec']['template']['spec']['containers'][index]['image'] != images['application']:
-        patch = [{'op': 'test', 'path': '/metadata/' + field, 'value': deployment['metadata'][field]}
-                 for field in ('uid', 'resourceVersion', 'generation')]
-        patch += [{'op': 'test', 'path': '/spec', 'value': deployment['spec']},
-                  {'op': 'replace', 'path': f'/spec/template/spec/containers/{index}/image',
-                   'value': images['application']}]
-        call(['-n', NS, 'patch', 'deployment', 'payment-service', '--type=json',
-              '--patch-file=/dev/stdin'], json.dumps(patch))
-        subprocess.run(kube_args(namespaced=False) + ['-n', NS, 'rollout', 'status', 'deployment/payment-service',
-                              '--timeout=180s'], check=True, timeout=190)
+        replace_image(deployment, index, images['application'])
     # Service forwards reconnect after rollout. A failed request remains visible; never retry a POST.
     for service, port in [('payment', 18081), ('inventory', 18082)]:
         runtime = json.loads((runtime_dir() / 'runtime-model.json').read_text())
         assert get('deployment', service + '-service')['metadata']['uid'] == runtime['deployment_uids'][service + '-service']
         with httpx.Client(timeout=10, trust_env=False) as client:
             url = f'http://127.0.0.1:{port}/internal/faults'
-            for attempt in range(10):
+            for attempt in range(30):
                 try:
                     state = client.get(url)
                     state.raise_for_status()
                     break
                 except httpx.HTTPError:
-                    if attempt == 9:
+                    if attempt == 29:
                         raise
                     time.sleep(1)
             assert state.json()['service'] == service + '-service'
@@ -229,8 +234,14 @@ def main():
                     drills.script_event('cleared', image_verified=True,
                                         observed={'payment': drills.now(), 'inventory': drills.now()})
             finally:
+                # A failed Payment reset must not leave Education faulty.
                 if pair:
-                    asyncio.run(paired_image.clear_education())
+                    from scripts.aws_demo.operator_tools import grade_image
+                    try:
+                        if grade_image.configured():
+                            grade_image.restore()
+                    finally:
+                        asyncio.run(paired_image.clear_education())
             return
         # Fixed Python launcher binds secrets from pod env without reflecting them in argv/logs.
         launcher = '''import fcntl, os, shutil, subprocess, sys
@@ -254,18 +265,19 @@ with open('/tmp/console-driver.lock', 'w') as lock:
         if pair:
             variant = 'payment-regression' if args.mode == 'abrupt' else 'payment-gradual-regression'
 
-            def active():
+            def current():
                 live = get('deployment', 'payment-service')
                 assert live['metadata']['uid'] == deployment['metadata']['uid']
                 container = live['spec']['template']['spec']['containers'][index]
                 assert container['name'] == 'payment'
                 status = live['status']
-                return (container['image'] == demo[variant]['pinned']
-                        and status.get('observedGeneration') == live['metadata']['generation']
+                if not (status.get('observedGeneration') == live['metadata']['generation']
                         and status.get('replicas') == status.get('availableReplicas') == 1
-                        and status.get('updatedReplicas') == status.get('readyReplicas') == 1)
+                        and status.get('updatedReplicas') == status.get('readyReplicas') == 1):
+                    return None
+                return {demo[variant]['pinned']: 'faulty', images['application']: 'good'}.get(container['image'])
 
-            raise SystemExit(asyncio.run(paired_image.run(args.mode, command, active)))
+            raise SystemExit(asyncio.run(paired_image.run(args.mode, command, current)))
         raise SystemExit(subprocess.run(command).returncode)
 
 

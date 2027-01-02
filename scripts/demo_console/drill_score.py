@@ -70,7 +70,8 @@ def grade(predictions, truth, events):
                 confirmed.setdefault(name, at)
         if row['phase'] == 'cleared':
             for name, at in row['observed'].items():
-                if (name == 'payment' and truth['action'] in ('deploy-bad-image', 'deploy-gradual-image')
+                if (name == {'deploy-bad-image': 'payment', 'deploy-gradual-image': 'payment',
+                             'deploy-grade-image': 'grades'}.get(truth['action'])
                         and not row.get('image_verified')):
                     continue
                 if name in confirmed and utc_time(at) > utc_time(confirmed[name]):

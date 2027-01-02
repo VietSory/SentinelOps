@@ -46,15 +46,17 @@ Kiểm tra `/api/status` có `pair_education=true`, bốn dịch vụ đúng tê
   **Payment v2 · latency + HTTP 503** dùng image Payment riêng. Sau 60 giây,
   độ trễ tăng tuyến tính đến 1.200 ms trong 10 phút. Từ phút 7:40 đến 11:00,
   tỷ lệ HTTP 503 tăng từ 0% đến 100%. Request lỗi chờ đủ độ trễ rồi trả 503
-  trước khi ghi thanh toán. Khi ghép Education, Grades áp dụng cùng quy luật
-  kể từ lúc xác nhận rollout, cập nhật khoảng 10 giây một lần. Tỷ lệ trên
-  console là mức cấu hình. Grafana đo lưu lượng thực trong cửa sổ thời gian.
-  Grades giữ lỗi chừng nào Payment còn chạy image lỗi, kể cả khi script đã dừng.
-  Để khôi phục cả hai, duyệt rollback Payment khi có đề xuất hoặc dùng
-  **Reset demo**. Nếu rollback diễn ra sau khi script dừng, dùng **Reset demo**
-  để gỡ lỗi Grades. Reset HTTP riêng
+  trước khi ghi thanh toán. Chỉ Ecommerce bị ảnh hưởng. Để khôi phục, duyệt
+  rollback Payment khi có đề xuất hoặc dùng **Reset demo**. Reset HTTP riêng
   không thay image. Khi cập nhật, build lại Dockerfile.payment-gradual-regression
   và thay digest payment-gradual-regression trong demo-images.json cùng bản console.
+
+  **Grades v2 · latency + HTTP 503** dùng image Grades riêng với cùng đường cong
+  trễ và lỗi 503. Chỉ Education bị ảnh hưởng. Các dịch vụ Education chạy chung
+  một Pod nên đều khởi động lại trong chốc lát khi deploy và khi khôi phục.
+  Education chưa có đề xuất rollback, vì vậy dùng **Reset demo** để khôi phục.
+  Tệp `grade-image.json` trong thư mục runtime ghi UID Deployment `student-api`
+  (`deployment_uid`), image tốt (`good`) và image lỗi (`faulty`), đều ghim digest.
 
   Thay đổi hai ô chọn không đổi phạm vi chạy script. Khi gọi API,
   dùng đúng `id` và `scope` của thao tác từ `/api/status` làm đường dẫn
@@ -62,14 +64,10 @@ Kiểm tra `/api/status` có `pair_education=true`, bốn dịch vụ đúng tê
 - Console kiểm tra danh tính trước khi gửi và đọc lại sau khi ghi. Các lần ghi
   qua HTTP có thể thành công một phần. Nếu mất kết nối, kiểm tra từng dịch vụ.
   Console chỉ hoàn tác những thay đổi quan sát được khớp với yêu cầu.
-- Với hai kịch bản deploy, chỉ Payment thay image. Console kiểm tra rollout
-  mỗi khoảng 10 giây. Tính từ lúc thấy image đã sẵn sàng, Grades chậm thêm
-  950 ms sau 130 giây hoặc tăng dần đến 1.200 ms trong 600 giây sau 60 giây chờ.
-  Hai bên có thể lệch thời điểm. Console yêu cầu xóa độ trễ Grades khi thấy
-  Payment đã rollback. Nếu tiến trình kết thúc khi Payment còn lỗi, Grades giữ
-  nguyên lỗi cho đến khi chạy **Reset demo**.
+- Mỗi kịch bản deploy chỉ thay image của một dịch vụ. Lỗi còn đến khi image
+  được rollback hoặc chạy **Reset demo**, kể cả khi script đã dừng.
 - **Reset selected** chỉ gỡ lỗi ở các dịch vụ được chọn còn truy cập được.
-  Kiểm tra lại sau khi nối lại. **Reset demo** khôi phục image Payment và
+  Kiểm tra lại sau khi nối lại. **Reset demo** khôi phục image Payment, Grades và
   gỡ lỗi HTTP trên cả bốn dịch vụ.
   Nếu tiến trình bị ngắt đột ngột, kiểm tra và khôi phục thủ công.
 - OOM chỉ chạy trên workload riêng. Operator phải duyệt đề xuất khắc phục

@@ -118,70 +118,50 @@ def test_gradual_fault_pair_cleans_up():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("mode,at,expected,rate", [
-    ("gradual", 360, 600, 0), ("gradual", 540, 960, .4), ("gradual", 660, 1200, 1),
-    ("abrupt", 130, 950, 0),
-])
-def test_image_mirror_waits_for_ready_and_clears_when_payment_returns(mode, at, expected, rate):
-    async def exercise():
-        targets = Targets()
-        class Driver:
-            returncode = None
+@pytest.mark.parametrize("final,phases", [
+    ("faulty", ["effect"]), ("unreadable", ["effect"]), (None, ["effect"]), ("good", ["effect", "cleared"])])
+def test_payment_image_is_recorded_without_touching_education(final, phases, monkeypatch, capsys):
+    events = []
+    monkeypatch.setattr(paired_image.drills, "script_event", lambda phase, **kw: events.append((phase, kw)))
 
-            async def wait(self):
-                await asyncio.sleep(1)
+    class Driver:
+        returncode = None
 
-        ready = iter([False, True, True, False])
-        clock = iter([0, 0, at])
-        async with httpx.AsyncClient(transport=httpx.MockTransport(targets)) as client:
-            await paired_image.follow(mode, lambda: next(ready), Driver(), client, SETTINGS,
-                                      clock=lambda: next(clock), interval=.001)
-        assert [(key, body["delay_ms"]) for key, body in targets.writes] == [
-            ("grades", expected), ("grades", 0)]
-        assert targets.writes[0][1]["error_rate"] == rate
-        assert not targets.academic["grades"].snapshot()["enabled"]
-    asyncio.run(exercise())
+        async def wait(self):
+            if events:
+                self.returncode = 1
 
+    states = iter([None, "faulty", final])
 
-@pytest.mark.parametrize("final,cleared", [(True, False), ("unreadable", False), (False, True)])
-def test_grades_stays_faulty_after_driver_exit_until_payment_returns(final, cleared, capsys):
-    async def exercise():
-        targets = Targets()
+    def current():
+        state = next(states)
+        if state == "unreadable":
+            raise subprocess.CalledProcessError(1, ["kubectl"])
+        return state
 
-        class Driver:
-            returncode = None
-
-            async def wait(self):
-                if targets.writes:
-                    self.returncode = 1
-
-        states = iter([True, final])
-
-        def current():
-            state = next(states)
-            if state == "unreadable":
-                raise subprocess.CalledProcessError(1, ["kubectl"])
-            return state
-
-        clock = iter([0, 660])
-        async with httpx.AsyncClient(transport=httpx.MockTransport(targets)) as client:
-            await paired_image.follow("gradual", current, Driver(), client, SETTINGS,
-                                      clock=lambda: next(clock), interval=.001)
-        assert [body["delay_ms"] for _, body in targets.writes] == ([1200, 0] if cleared else [1200])
-        assert targets.academic["grades"].snapshot()["enabled"] is not cleared
-        assert ("Use Reset demo" in capsys.readouterr().out) is not cleared
-    asyncio.run(exercise())
+    asyncio.run(paired_image.follow(current, Driver(), interval=.001))
+    assert [phase for phase, _ in events] == phases
+    assert all(set(values["observed"]) == {"payment"} for _, values in events)
+    assert ("Reset demo" in capsys.readouterr().out) is (phases == ["effect"])
 
 
-def test_failed_change_restores_mixed_grades_state():
+def test_image_scenarios_have_separate_targets():
+    with console() as (client, _):
+        actions = {row["id"]: row for row in client.get("/api/status").json()["actions"]}
+    assert (actions["deploy-gradual-image"]["services"], actions["deploy-gradual-image"]["scope"]) == (["payment"], "ecommerce")
+    assert (actions["deploy-grade-image"]["services"], actions["deploy-grade-image"]["scope"]) == (["grades"], "education")
+    assert "DEMO_CONSOLE_GRADE_SCRIPT" in actions["deploy-grade-image"]["unavailable_reason"]
+
+
+def test_failed_change_restores_previous_grades_state():
     async def exercise():
         targets = Targets()
         async with httpx.AsyncClient(transport=httpx.MockTransport(targets)) as client:
-            await paired.set_delay(client, SETTINGS, ("grades",), 960, error_pct=40)
+            await paired.set_delay(client, SETTINGS, ("grades",), 960)
             previous = targets.academic["grades"].snapshot()
             targets.lose_response = True
             with pytest.raises(ValueError, match="Previous modes verified"):
-                await paired.set_delay(client, SETTINGS, ("grades",), 1200, error_pct=100)
+                await paired.set_delay(client, SETTINGS, ("grades",), 1200)
             assert targets.academic["grades"].snapshot() == previous
 
     asyncio.run(exercise())
@@ -243,7 +223,7 @@ def test_unselected_service_is_not_a_prerequisite_or_a_reset_target():
         targets.wrong = "grades"
         rows = client.get("/api/status").json()["actions"]
         for row in rows:
-            if row["services"] == ["payment"] and row["fault"]["mode"] == "healthy":
+            if row["services"] == ["payment"] and row["fault"] and row["fault"]["mode"] == "healthy":
                 assert row["available"]
                 response = client.post("/api/actions/" + row["id"], headers={"x-console-scope": row["scope"]})
                 assert response.json()["verified"]
@@ -259,7 +239,7 @@ def test_selected_only_receipt_keeps_target_on_recovery(tmp_path):
     with TestClient(app, base_url=SETTINGS.origin, client=("127.0.0.1", 50000), headers=HEADERS) as client:
         rows = client.get("/api/status").json()["actions"]
         for mode in ("error", "healthy"):
-            action, = [a for a in rows if a["services"] == ["grades"] and a["fault"]["mode"] == mode]
+            action, = [a for a in rows if a["services"] == ["grades"] and a["fault"] and a["fault"]["mode"] == mode]
             assert client.post("/api/actions/" + action["id"], headers={"x-console-scope": action["scope"]}).json()["verified"]
     folder = Recorder(tmp_path).current()
     assert json.loads((folder / "truth.json").read_text())["targets"] == ["grades"]

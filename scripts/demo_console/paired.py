@@ -24,7 +24,7 @@ def payload(name, fault):
     mode = fault["mode"]
     return {"enabled": mode != "healthy", "delay_ms": fault["delay_ms"],
             "route": EDUCATION[name][2] if mode != "healthy" else None,
-            "error_rate": fault.get("error_rate", 0.0 if mode == "latency" else 1.0), "status_code": 503}
+            "error_rate": 0.0 if mode == "latency" else 1.0, "status_code": 503}
 
 
 async def read_education(client, name):
@@ -45,9 +45,6 @@ async def read_education(client, name):
         return dict(service=service, mode="error", delay_ms=0)
     if state.get("error_rate") == 0 and 0 < delay <= 10000:
         return dict(service=service, mode="latency", delay_ms=delay)
-    rate = state.get("error_rate")
-    if name == "grades" and type(rate) in (float, int) and 0 < rate <= 1 and 0 < delay <= 1200:
-        return dict(service=service, mode="error", delay_ms=delay, error_rate=rate)
     raise ValueError("Unrecognized Education fault")
 
 
@@ -97,7 +94,7 @@ async def change(client, settings, names, fault, *, journal=None, action_id=""):
     if not verified and not recovering:
         # A dropped response may hide a successful mutation. Only revert an
         # observed match, never an unrelated value or an unreachable target.
-        previous = {n: {k: before[n][k] for k in ("mode", "delay_ms", "error_rate") if k in before[n]}
+        previous = {n: {k: before[n][k] for k in ("mode", "delay_ms") if k in before[n]}
                     for n in ready}
         changed = [n for n in ready if matches(after[n], fault) and previous[n] != fault]
         await asyncio.gather(*(write(n, previous[n]) for n in changed))
@@ -121,12 +118,8 @@ async def require_healthy(client, settings, names):
         raise ValueError("Both workspaces must start healthy. Check the fault modes.")
 
 
-async def set_delay(client, settings, names, delay, *, error_pct=0):
+async def set_delay(client, settings, names, delay):
     fault = {"mode": "latency", "delay_ms": delay} if delay else HEALTHY
-    if error_pct:
-        if names != ("grades",) or not 0 < delay <= 1200 or not 0 < error_pct <= 100:
-            raise ValueError("Combined faults require the Payment v2 Grades target")
-        fault = {"mode": "error", "delay_ms": delay, "error_rate": error_pct / 100}
     result = await change(client, settings, names, fault)
     from .drills import script_event
     if not result["verified"]:
@@ -134,5 +127,4 @@ async def set_delay(client, settings, names, delay, *, error_pct=0):
         raise ValueError(result["message"])
     script_event("effect" if delay else "cleared",
                  observed={name: state["observed_at"] for name, state in result["services"].items()})
-    errors = f" and {error_pct}% HTTP 503" if error_pct else ""
-    print(f"Verified {', '.join(names)} delay {delay} ms{errors}", flush=True)
+    print(f"Verified {', '.join(names)} delay {delay} ms", flush=True)

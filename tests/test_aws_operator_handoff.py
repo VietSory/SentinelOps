@@ -54,9 +54,10 @@ def test_context_is_explicit_and_kubeconfig_is_bound_to_runtime(tmp_path, monkey
 
 def test_wrappers_quote_paths_and_only_bind_an_explicit_command(tmp_path):
     paths = start_console.wrappers(tmp_path, '/a path/python')
-    assert set(paths) == {'abrupt', 'gradual', 'reset', 'oom'}
+    assert set(paths) == {'abrupt', 'gradual', 'reset', 'oom', 'grade'}
     assert "'/a path/python'" in (tmp_path / 'console-gradual.sh').read_text()
     assert 'console_runner gradual' in (tmp_path / 'console-gradual.sh').read_text()
+    assert (tmp_path / 'console-grade.sh').read_text().count('operator_tools.grade_image "$@"') == 1
     assert 'approve_runbook' not in ''.join(path.read_text() for path in tmp_path.glob('*.sh'))
 
 
