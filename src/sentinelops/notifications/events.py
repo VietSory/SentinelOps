@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import re
 from urllib.parse import urlencode, urlsplit
 
 from sentinelops.contracts import utc_time
@@ -11,6 +12,14 @@ from sentinelops.notifications import Notification
 LOCAL = timezone(timedelta(hours=7))
 OUTCOMES = {'recovered': 'Recovered', 'escalated': 'Engineer action required', 'rejected': 'Rejected',
             'obsolete': 'Closed because conditions changed'}
+_REASON_CODE = re.compile(r'^[a-z0-9-]+$')
+_OUTCOME_ACTIONS = {
+    'recovered': 'No action is required.',
+    'obsolete': 'No action is required.',
+    'rejected': 'Review the incident and handle remediation manually if needed.',
+    'escalated': 'Review the outcome and take manual remediation action.',
+}
+_FOOTER = '--\nSentinelOps automated notification. Please do not reply to this email.'
 
 
 def _when(value):
@@ -19,8 +28,26 @@ def _when(value):
             f"({moment.astimezone(LOCAL).strftime('%H:%M:%S')} +07:00)")
 
 
-def _subject(text):
-    return text if len(text) <= 100 else text[:99] + '…'
+def _subject(prefix, value, suffix=''):
+    full = f'{prefix}{value}{suffix}'
+    if len(full) <= 100:
+        return full
+    available = max(0, 100 - len(prefix) - len(suffix))
+    trimmed = '' if available == 0 else ('…' if available == 1 else value[:available - 1] + '…')
+    return f'{prefix}{trimmed}{suffix}'
+
+
+def _body(summary, details, action, link_label, link, note=None):
+    sections = [summary, '\n'.join(f'{label}: {value}' for label, value in details)]
+    if note:
+        sections.append(note)
+    sections.append(f'Next step: {action}\n{link_label}: {link}')
+    sections.append(_FOOTER)
+    return '\n\n'.join(sections) + '\n'
+
+
+def _reason_text(reason):
+    return reason.replace('-', ' ').capitalize() if _REASON_CODE.fullmatch(reason) else reason
 
 
 def _episode_time(value):
@@ -41,12 +68,20 @@ def incident_opened_notification(row, ui_url):
         raise ValueError('incident emails need the HTTPS operator UI URL')
     link = url._replace(fragment=urlencode({'incident': incident})).geturl()
     return Notification('incident_opened', f'incident-opened:{incident}:1',
-        _subject(f'[SentinelOps] New incident ({severity}): {services}'),
-        f'Services: {services}\n'
-        f'Severity: {severity}\n'
-        f'Opened at: {_when(row["opened_at"])}\n'
-        f'Evidence at opening: {evidence}\n'
-        f'View incident: {link}\n')
+        _subject(f'[SentinelOps] New incident ({severity}): ', services),
+        _body(
+            f'SentinelOps opened a new {severity} incident for {services}.',
+            (
+                ('Service(s)', services),
+                ('Severity', severity),
+                ('Incident', incident),
+                ('Opened at', _when(row['opened_at'])),
+                ('Evidence', evidence),
+            ),
+            'Review the incident and its evidence in the UI.',
+            'View incident',
+            link,
+        ))
 
 
 def _outcome_phase(view):
@@ -76,14 +111,20 @@ def proposal_notifications(views, ui_url):
         short_incident = incident[:20]
         service = proposal.get('target', {}).get('deployment') or proposal['runbook_id']
         values.append(Notification('proposal_pending', 'proposal:' + pid,
-            _subject(f"[SentinelOps] 2/3 Approval needed {short_incident}: {service}"),
-            f"Stage 2/3 — Remediation proposal. Incident ID: {short_incident}.\n"
-            f"The on-call operator needs to decide on the remediation proposal for incident {incident}.\n"
-            f"Service: {service}\n"
-            f"Runbook: {proposal['runbook_id']}\n"
-            f"Created at: {_when(proposal['created_at'])}\n"
-            "The proposal stays pending until a decision is made and has no deadline.\n"
-            f"Review the evidence and proposal in the UI: {ui_url}\n"))
+            _subject('[SentinelOps] Approval needed: ', service, f' ({short_incident})'),
+            _body(
+                f'A remediation proposal for {service} is waiting for your decision.',
+                (
+                    ('Service(s)', service),
+                    ('Incident', incident),
+                    ('Runbook', proposal['runbook_id']),
+                    ('Created at', _when(proposal['created_at'])),
+                ),
+                'Review the evidence and approve or reject the proposal.',
+                'Review proposal',
+                ui_url,
+                note='This proposal stays pending until you decide. It has no deadline.',
+            )))
         phase = _outcome_phase(view)
         if phase:
             reason = (view.get('outcome') or {}).get('reason') or (view.get('memory_action') or {}).get('reason')
@@ -98,15 +139,23 @@ def proposal_notifications(views, ui_url):
             slo_recovered = phase == 'recovered' and proposal.get('executor_runbook') == 'payment-rollback-known-good/v1'
             if slo_recovered:
                 label = 'SLO recovered'
+            details = [('Service(s)', service), ('Incident', incident)]
+            if event_at:
+                details.append(('Recorded at', _when(event_at)))
+            if reason and phase != 'recovered':
+                details.append(('Reason', _reason_text(reason)))
+            note = ('Forecast warnings and SLO verification follow separate timelines. '
+                    'The forecast warning may clear later.' if slo_recovered else None)
             values.append(Notification('outcome', f'outcome:{pid}:{phase}',
-                _subject(f"[SentinelOps] 3/3 {label} {short_incident}: {service}"),
-                f"Stage 3/3 — Remediation outcome. Incident ID: {short_incident}.\n"
-                f"Remediation outcome for incident {incident}: {label}.\n"
-                + (f"Outcome recorded at: {_when(event_at)}\n" if event_at else '')
-                + ("Forecast warnings and SLO verification follow separate timelines. "
-                   "The forecast warning may clear later.\n" if slo_recovered else '')
-                + (f"Reason: {reason}\n" if reason and phase != 'recovered' else '')
-                + f"Details: {ui_url}\n"))
+                _subject(f'[SentinelOps] {label}: ', service, f' ({short_incident})'),
+                _body(
+                    f'Remediation outcome for {service}: {label}.',
+                    details,
+                    _OUTCOME_ACTIONS[phase],
+                    'View details',
+                    ui_url,
+                    note=note,
+                )))
     return values
 
 
@@ -116,11 +165,18 @@ def warning_notifications(active, dispatcher, ui_url):
     for service, started in sorted(active.items()):
         if started:
             values.append(Notification('early_warning', f'warning:{service}:{started}',
-                _subject(f"[SentinelOps] 1/3 Early warning {_episode_time(started)}: {service}"),
-                f"Forecast: {service} is at risk of breaching its SLO within the next 5 minutes.\n"
-                "This is a forecast, not an incident. No action has been taken.\n"
-                f"Warning started: {_when(started)}\n"
-                f"Track it at: {ui_url}\n",
+                _subject('[SentinelOps] Early warning: ', service, f' ({_episode_time(started)})'),
+                _body(
+                    f'{service} is at risk of breaching its SLO within the next 5 minutes.',
+                    (
+                        ('Service(s)', service),
+                        ('Warning started', _when(started)),
+                    ),
+                    'Monitor the service in the UI.',
+                    'View details',
+                    ui_url,
+                    note='This is a forecast, not an incident. No action has been taken.',
+                ),
                 (('service', service), ('started_at', started))))
             continue
         for record in dispatcher.records('early_warning'):
@@ -130,9 +186,17 @@ def warning_notifications(active, dispatcher, ui_url):
             if dispatcher.sent(key):
                 continue
             values.append(Notification('warning_cleared', key,
-                _subject(f"[SentinelOps] Forecast warning cleared {_episode_time(record['started_at'])}: {service}"),
-                f"The forecast warning for {service} (started {_when(record['started_at'])}) has ended.\n"
-                "Forecast warnings and SLO verification follow separate timelines. "
-                "This email confirms only that the forecast warning ended.\n"
-                f"Track it at: {ui_url}\n"))
+                _subject('[SentinelOps] Forecast warning cleared: ', service, f" ({_episode_time(record['started_at'])})"),
+                _body(
+                    f'The forecast warning for {service} has ended.',
+                    (
+                        ('Service(s)', service),
+                        ('Warning started', _when(record['started_at'])),
+                    ),
+                    'No action is required.',
+                    'View details',
+                    ui_url,
+                    note=('Forecast warnings and SLO verification follow separate timelines. '
+                          'This email confirms only that the forecast warning ended.'),
+                )))
     return values
