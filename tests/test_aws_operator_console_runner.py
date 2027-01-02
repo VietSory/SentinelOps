@@ -44,7 +44,7 @@ def test_check_never_mutates():
 
 
 def test_reset_uses_cas_and_never_touches_oom():
-    deployment = {'metadata': {'uid': 'u', 'resourceVersion': 'r', 'generation': 2},
+    deployment = {'metadata': {'uid': 'u', 'name': 'payment-service', 'resourceVersion': 'r', 'generation': 2},
                   'spec': {'template': {'spec': {'containers': [{'image': 'bad'}]}}}}
     with patch.object(adapter, 'call') as call, \
          patch.object(adapter.subprocess, 'run', side_effect=RuntimeError('stop after image patch')):

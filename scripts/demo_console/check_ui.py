@@ -204,8 +204,8 @@ def main():
             response_lost = False
             state["pair_education"] = True
             state["scripts"] = {"deployment": state["deployment"], "oom": state["oom"],
-                                "gradual_image": dict(idle)}
-            state["terminal"]["logs"]["gradual_image"] = ""
+                                "gradual_image": dict(idle), "grade_image": dict(idle)}
+            state["terminal"]["logs"].update(gradual_image="", grade_image="")
             row = dict(expected=True, confirmed_at=state["checked_at"], reasons=[], lead_seconds=42)
             state["drill"] = dict(id="a"*32, verdict="HOLD", through=state["checked_at"],
                                   reasons=["rca-abstained"], rows={
@@ -269,7 +269,7 @@ def main():
             gradual_button.click()
             expect(gradual_card.locator(".state")).to_contain_text("the script is running")
             assert posts[-1] == "deploy-gradual-image"
-            assert "Ecommerce · Payment" in dialogs[-1] and "Education · Grades" in dialogs[-1]
+            assert "Ecommerce · Payment" in dialogs[-1] and "Education · Grades" not in dialogs[-1]
             assert "HTTP 503" in dialogs[-1]
             assert state["deployment"]["state"] == "exited"
             expect(page.locator("#deployment-status")).to_contain_text("code 2")
@@ -278,22 +278,24 @@ def main():
             expect(inject).to_be_disabled()
             expect(reset).to_be_disabled()
             state["services"]["payment"].update(mode="healthy", delay_ms=0)
-            state["services"]["grades"].update(mode="error", delay_ms=960, error_rate=0.4)
+            state["services"]["grades"].update(mode="healthy", delay_ms=0)
             state["scripts"]["gradual_image"].update(state="exited", returncode=0)
             page.get_by_role("button", name="Refresh", exact=True).click()
             expect(gradual_card.locator(".state")).to_contain_text("code 0")
             expect(gradual_button).to_be_enabled()
             expect(page.locator("#shop-services")).to_contain_text("No HTTP override")
-            expect(page.locator("#school-services")).to_contain_text("+960 ms · 40% HTTP 503")
             assert not errors, errors
 
-            for rate, label in ((0.004, "<1%"), (0.996, ">99%")):
-                state["services"]["grades"]["error_rate"] = rate
-                page.clock.fast_forward(5000)
-                expect(page.locator("#school-services")).to_contain_text(f"+960 ms · {label} HTTP 503")
-            state["services"]["grades"].update(mode="error", delay_ms=1200, error_rate=1.0)
-            page.clock.fast_forward(5000)
-            expect(page.locator("#school-services")).to_contain_text("+1200 ms · 100% HTTP 503")
+            grade_card = page.locator('.card[data-action-id="deploy-grade-image"]')
+            expect(grade_card).to_contain_text("Use Reset demo to restore Grades")
+            grade_card.get_by_role("button", name="Grades v2").click()
+            expect(grade_card.locator(".state")).to_contain_text("the script is running")
+            assert posts[-1] == "deploy-grade-image"
+            assert "Education · Grades" in dialogs[-1] and "Ecommerce · Payment" not in dialogs[-1]
+            assert all(button.is_disabled() for button in page.locator(".card button").all())
+            state["scripts"]["grade_image"].update(state="exited", returncode=0)
+            page.get_by_role("button", name="Refresh", exact=True).click()
+            expect(grade_card.locator(".state")).to_contain_text("code 0")
             expect(page.locator("#cards")).to_contain_text("Payment v2 · latency + HTTP 503")
             for width in (1440, 768, 375):
                 page.set_viewport_size({"width": width, "height": 844})

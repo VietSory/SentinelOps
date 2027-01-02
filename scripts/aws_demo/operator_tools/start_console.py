@@ -10,10 +10,10 @@ from scripts.aws_demo.operator_tools.common import context, namespace, repo_root
 
 def wrappers(work, python):
     paths = {}
-    for mode in ('abrupt', 'gradual', 'reset', 'oom'):
-        module = 'console_oom' if mode == 'oom' else 'console_runner'
+    for mode in ('abrupt', 'gradual', 'reset', 'oom', 'grade'):
+        module = {'oom': 'console_oom', 'grade': 'grade_image'}.get(mode, 'console_runner')
         command = [python, '-B', '-u', '-m', 'scripts.aws_demo.operator_tools.' + module]
-        if mode != 'oom':
+        if module == 'console_runner':
             command.append(mode)
         path = work / ('console-' + mode + '.sh')
         path.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -48,6 +48,7 @@ def main():
         'DEMO_CONSOLE_ENABLE_FAULTS': str(args.enable_faults).lower(),
         'DEMO_CONSOLE_PAYMENT_URL': args.payment_url, 'DEMO_CONSOLE_INVENTORY_URL': args.inventory_url,
         'DEMO_CONSOLE_DEPLOY_SCRIPT': scripts['abrupt'], 'DEMO_CONSOLE_GRADUAL_SCRIPT': scripts['gradual'],
+        'DEMO_CONSOLE_GRADE_SCRIPT': scripts['grade'],
         'DEMO_CONSOLE_RESET_SCRIPT': scripts['reset'], 'DEMO_CONSOLE_OOM_SCRIPT': scripts['oom'],
         'DEMO_CONSOLE_ENABLE_OOM': str(args.enable_oom).lower(),
         'DEMO_CONSOLE_OOM_EXECUTE': '1' if args.enable_oom else '0',

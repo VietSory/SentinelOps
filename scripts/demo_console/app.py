@@ -42,6 +42,7 @@ class Settings:
     deploy_script: str = ""
     oom_script: str = ""
     gradual_script: str = ""
+    grade_script: str = ""
     reset_script: str = ""
     oom_enabled: bool = False
     pair_education: bool = False
@@ -76,6 +77,7 @@ class Settings:
             deploy_script=os.getenv("DEMO_CONSOLE_DEPLOY_SCRIPT", ""),
             oom_script=os.getenv("DEMO_CONSOLE_OOM_SCRIPT", ""),
             gradual_script=os.getenv("DEMO_CONSOLE_GRADUAL_SCRIPT", ""),
+            grade_script=os.getenv("DEMO_CONSOLE_GRADE_SCRIPT", ""),
             reset_script=os.getenv("DEMO_CONSOLE_RESET_SCRIPT", ""),
             oom_enabled=os.getenv("DEMO_CONSOLE_ENABLE_OOM", "false").lower() == "true",
         )
@@ -125,6 +127,12 @@ ACTIONS = (
 )
 
 
+GRADE_IMAGE = Action("deploy-grade-image", "Grades v2 · latency + HTTP 503",
+    "Grades adds up to 1,200 ms from minute 1 to 11. Delayed HTTP 503 responses rise from 0% at 7 min 40 s to 100% at 11 min. "
+    "Education stays faulty until Reset demo runs. Ecommerce is unaffected. All Education services restart briefly.",
+    ("grades",), scope="education")
+
+
 def action_catalog(pair_education):
     """Bind each public action to its exact targets before status or dispatch."""
     if not pair_education:
@@ -158,23 +166,29 @@ def action_catalog(pair_education):
                                       mode, delay, "both" if preset else scope))
 
     scripts = {
-        "deploy-bad-image": ("Payment regression + Grades delay",
-                             "Deploy the Payment image. After rollout, delay grade reads by 950 ms."),
+        "deploy-bad-image": ("Payment regression · 950 ms",
+                             "Deploy the Payment image that adds 950 ms after 130 seconds. Ecommerce stays faulty until the rollback is approved or Reset demo runs. Education is unaffected."),
         "payment-gradual-fault": ("Payment + Grades · gradual latency",
                                   "Increase delays on both services up to 1,200 ms over 20 minutes, then reset."),
         "deploy-gradual-image": ("Payment v2 · latency + HTTP 503",
-                                 "Payment adds up to 1,200 ms from minute 1 to 11. Delayed HTTP 503 responses rise from 0% at 7 min 40 s to 100% at 11 min. Grades follows after rollout. Roll back or use Reset demo to restore Payment."),
+                                 "Payment adds up to 1,200 ms from minute 1 to 11. Delayed HTTP 503 responses rise from 0% at 7 min 40 s to 100% at 11 min. Ecommerce stays faulty until the rollback is approved or Reset demo runs. Education is unaffected."),
         "reset-demo": ("Reset demo · both workspaces",
-                       "Restore the Payment image and clear HTTP faults on all four services."),
+                       "Restore the Payment and Grades images and clear HTTP faults on all four services."),
     }
     for action in ACTIONS:
         if action.id == "oom":
             actions.append(replace(action, scope="isolated"))
         elif action.mode is None:
             title, description = scripts[action.id]
-            services = SERVICE_NAMES if action.id == "reset-demo" else action.services
-            actions.append(replace(action, scope="both", services=paired.targets(services),
+            if action.id in ("deploy-bad-image", "deploy-gradual-image"):
+                scope, services = "ecommerce", action.services
+            else:
+                scope, services = "both", paired.targets(
+                    SERVICE_NAMES if action.id == "reset-demo" else action.services)
+            actions.append(replace(action, scope=scope, services=services,
                                    title=title, description=description))
+            if action.id == "deploy-gradual-image":
+                actions.append(GRADE_IMAGE)
     return tuple(actions)
 
 
@@ -398,7 +412,7 @@ async def observe(client: httpx.AsyncClient, settings: Settings, service: str, *
 UPSTREAM_TIMEOUT_SECONDS = 10.0
 
 SCRIPT_ACTIONS = {"deploy-bad-image": "deployment", "oom": "oom", "payment-gradual-fault": "gradual_fault",
-                  "deploy-gradual-image": "gradual_image", "reset-demo": "reset"}
+                  "deploy-gradual-image": "gradual_image", "deploy-grade-image": "grade_image", "reset-demo": "reset"}
 
 
 def script_runners(settings: Settings, *, runner=None, oom_runner=None):
@@ -410,6 +424,7 @@ def script_runners(settings: Settings, *, runner=None, oom_runner=None):
             sys.executable, "-m", "scripts.demo_console.gradual_fault", "--url", settings.payment_url,
             *(["--pair-education"] if settings.pair_education else [])]),
         "deploy-gradual-image": DeploymentRunner(settings.gradual_script, environment_key="DEMO_CONSOLE_GRADUAL_SCRIPT"),
+        "deploy-grade-image": DeploymentRunner(settings.grade_script, environment_key="DEMO_CONSOLE_GRADE_SCRIPT"),
         "reset-demo": DeploymentRunner(settings.reset_script, environment_key="DEMO_CONSOLE_RESET_SCRIPT"),
     }
 
@@ -518,7 +533,7 @@ def create_app(settings: Settings | None = None, *, transport=None, runner=None,
                     reason = "The Payment fault endpoint is unavailable. Refresh and check the service connection."
                 if settings.pair_education and not reason and action.id != "reset-demo" and any(
                         not services[n]["ok"] for n in names):
-                    reason = "Both workspaces must be reachable."
+                    reason = "Every target service must be reachable."
             elif any(not services[service]["ok"] for service in names):
                 # A partial reset remains useful when one service is unreachable.
                 if action.mode != "healthy" or not any(services[service]["ok"] for service in names):

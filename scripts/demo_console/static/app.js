@@ -25,9 +25,9 @@ function clock(value) {
 }
 
 const SCRIPT_ACTIONS = {"deploy-bad-image": "deployment", "oom": "oom", "payment-gradual-fault": "gradual_fault",
-  "deploy-gradual-image": "gradual_image", "reset-demo": "reset"};
+  "deploy-gradual-image": "gradual_image", "deploy-grade-image": "grade_image", "reset-demo": "reset"};
 const SCRIPT_LABELS = {deployment: "Image deployment", oom: "Isolated OOM", gradual_fault: "Gradual latency fault",
-  gradual_image: "Payment v2 release", reset: "Demo reset"};
+  gradual_image: "Payment v2 release", grade_image: "Grades v2 release", reset: "Demo reset"};
 
 function scriptFor(action, data) {
   const key = SCRIPT_ACTIONS[action.id];
@@ -76,12 +76,6 @@ function matchingAction(effect) {
     (action.fault.mode === "latency" ? String(action.fault.delay_ms) : action.fault.mode) === effect);
 }
 
-function configuredRate(rate) {
-  if (rate < 0.01) return "<1%";
-  if (rate > 0.99 && rate < 1) return ">99%";
-  return rate.toLocaleString("en-US", {style: "percent", maximumFractionDigits: 1});
-}
-
 function renderServices(container, services, selected) {
   const rows = services.map(name => {
     const value = current?.services[name];
@@ -92,7 +86,6 @@ function renderServices(container, services, selected) {
     const status = !value?.ok ? "Unavailable"
       : value.mode === "healthy" ? (name === "payment" ? "No HTTP override" : "No fault")
       : value.mode === "latency" ? `+${value.delay_ms} ms`
-      : value.error_rate ? `+${value.delay_ms} ms · ${configuredRate(value.error_rate)} HTTP 503`
       : "HTTP 503";
     const badge = node("span", `service-mode ${!value?.ok ? "unknown" : value.mode}`, status);
     if (name === "payment" && value?.mode === "healthy") badge.classList.add("neutral");
@@ -143,13 +136,15 @@ elements["clear-selection"].addEventListener("click", () => {
 elements.inject.addEventListener("click", () => apply(matchingAction(elements.effects.querySelector(":checked")?.value)));
 elements["clear-fault"].addEventListener("click", () => apply(matchingAction("healthy")));
 
-function regressionHint(data) {
-  const faults = Object.keys(names).filter(name => data.services[name]?.ok && data.services[name].mode !== "healthy");
+function regressionHint(action, data) {
+  const faults = action.services.filter(name => data.services[name]?.ok && data.services[name].mode !== "healthy");
   if (faults.length) {
     return "Reset HTTP faults first: " + faults.map(name => names[name].split(" · ")[1]).join(", ") +
       ". Wait for recovery before starting a new drill.";
   }
-  return "Once the evidence qualifies, approve or reject the Payment rollback in Remediation. Grades has no rollback proposal.";
+  return action.id === "deploy-grade-image"
+    ? "Use Reset demo to restore Grades. Education has no rollback proposal."
+    : "Once the evidence qualifies, approve or reject the Payment rollback in Remediation.";
 }
 
 function buildCards(actions, paired) {
@@ -170,6 +165,7 @@ function buildCards(actions, paired) {
     const label = action.id === "recover" ? "Reset fault modes"
       : action.id === "reset-demo" ? "Reset demo"
       : action.id === "deploy-gradual-image" ? "Deploy Payment v2"
+      : action.id === "deploy-grade-image" ? "Deploy Grades v2"
       : action.id === "deploy-bad-image" ? "Deploy regression image"
       : action.id === "oom" ? "Trigger isolated OOM" : "Inject fault";
     const button = node("button", "", label);
@@ -292,8 +288,8 @@ function render(data) {
       && value.mode === action.fault.mode && value.delay_ms === action.fault.delay_ms);
     card.classList.toggle("active", matches);
     const reason = blockReason(action, data);
-    const regression = pairedMode && ["deploy-bad-image", "deploy-gradual-image"].includes(action.id);
-    match.textContent = reason || (regression ? regressionHint(data) : action.id === "oom"
+    const regression = pairedMode && ["deploy-bad-image", "deploy-gradual-image", "deploy-grade-image"].includes(action.id);
+    match.textContent = reason || (regression ? regressionHint(action, data) : action.id === "oom"
       ? "Dedicated OOM workload only. Review and approve recovery in the Operator UI."
       : action.id === "deploy-bad-image" ? "Check the deployed image and recovery evidence separately."
       : matches ? "The observed fault mode matches this scenario." : "Ready to run.");
