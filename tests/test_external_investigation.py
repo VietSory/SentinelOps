@@ -63,6 +63,20 @@ def test_latency_uses_union_and_preserves_evidence():
     assert decide(replace(ROOT, parent="7"*16))["abstention_reasons"] == ["missing-parent"]
 
 
+def test_partial_traces_do_not_discard_complete_ones():
+    def mixed(complete, partial, root=ROOT):
+        roots = [root]*complete + [replace(root, parent="7"*16)]*partial
+        return rank({str(i): {r.id: replace(r, trace=f"{i+1:032x}")} for i, r in enumerate(roots)},
+                    ROW, NS, NS+120*10**9)
+    result = mixed(2, 3)
+    assert (result["status"], result["qualified_root"]) == ("ranked", "gateway")
+    assert (result["trace_count"], result["violating_count"], result["votes"]) == (5, 2, 2)
+    assert mixed(1, 3)["abstention_reasons"] == ["missing-parent"]
+    # Skipped traces may hide a violation, so the window is not proven healthy.
+    healthy = replace(ROOT, status=200, error=False, end=NS+2*MS)
+    assert mixed(2, 1, healthy)["abstention_reasons"] == ["missing-parent"]
+
+
 def test_export_limit_does_not_change_votes():
     result = decide(ROOT, *call(2, 5, 800), count=77)
     assert result["votes"] == 77 and result["evidence_truncated"]
