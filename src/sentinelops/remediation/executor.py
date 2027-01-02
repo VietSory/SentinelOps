@@ -6,12 +6,14 @@ Docker-only or unqualified evidence remains blocked.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import json
 import logging
 from typing import Awaitable, Callable
 
+import asyncpg
 from opentelemetry import metrics
 
 from sentinelops.contracts import utc_time, validate_payload
@@ -19,21 +21,63 @@ from sentinelops.incidents.rca import validate_policy
 from sentinelops.remediation.authority import qualify
 from sentinelops.remediation.domain import ActionConflict, Blocked, KubernetesUnavailable, Request, RUNBOOK
 from sentinelops.remediation.registry import deployment_from_projection
-from sentinelops.remediation.verification import _VerifiedRecoveryPrefix, verify_post_action_health, validate_current_support
+from sentinelops.remediation.verification import (
+    TIMEOUT_SECONDS, _VerifiedRecoveryPrefix, _prefix_matches,
+    verify_post_action_health, validate_current_support, warm_verification_prefix,
+)
 from sentinelops.telemetry.core import stable_id, timestamp
 
 logger=logging.getLogger('sentinelops-remediation')
+TRANSIENT_WARM_ERRORS=(
+    asyncpg.PostgresConnectionError,asyncpg.CannotConnectNowError,
+    asyncpg.InterfaceError,ConnectionError,OSError,TimeoutError,
+)
 
 
 class LedgerRecovery:
     def __init__(self,source,target,*,environment='local'):
         self.source,self.target,self.environment=source,target,environment
         self._prefix=None
+        self._warm_prefix=None
+        self._ready_logged=False
+
+    async def warm(self,*,as_of=None,max_batches=64):
+        try:
+            updated=await warm_verification_prefix(self.source,expected_environment=self.environment,
+                prefix=self._warm_prefix,as_of=as_of,max_batches=max_batches)
+        except Exception as exc:
+            transient=isinstance(exc,TRANSIENT_WARM_ERRORS)
+            if not transient:
+                self._warm_prefix=None
+                self._ready_logged=False
+            logger.warning(json.dumps({'event':'recovery_prefix_warm_failed','error_type':type(exc).__name__,
+                'reset':not transient},sort_keys=True))
+            return 0
+        previous=self._warm_prefix.verified_batches if self._warm_prefix else 0
+        self._warm_prefix=updated
+        if not updated.caught_up:
+            self._ready_logged=False
+        elif updated.checkpoint is not None and not self._ready_logged:
+            self._ready_logged=True
+            logger.info(json.dumps({'event':'recovery_prefix_ready',
+                'verified_batches':updated.verified_batches,
+                'last_bucket_end':updated.checkpoint['last_bucket_end']},sort_keys=True))
+        return max(0,updated.verified_batches-previous)
 
     async def verify(self,*,effective_at,now,target):
         if target!=self.target: raise Blocked('recovery-health-target-mismatch')
-        if self._prefix is None or self._prefix.effective_at != effective_at:
-            self._prefix=_VerifiedRecoveryPrefix(effective_at)
+        policy_hash=stable_id(self.source.policy)
+        effective=utc_time(timestamp(effective_at))
+        available_by=min(utc_time(timestamp(now)),effective+timedelta(seconds=TIMEOUT_SECONDS))
+        if self._prefix is None or self._prefix.effective_at!=effective:
+            self._prefix=_VerifiedRecoveryPrefix(effective_at=effective,stream_id=self.source.stream_id,
+                policy_sha256=policy_hash,environment=self.environment)
+            if _prefix_matches(self._warm_prefix,source=self.source,policy_hash=policy_hash,
+                expected_environment=self.environment,available_by=available_by,
+                effective=effective):
+                self._prefix.checkpoint=deepcopy(self._warm_prefix.checkpoint)
+                self._prefix.verified_batches=self._warm_prefix.verified_batches
+                self._prefix.latest_receipt=self._warm_prefix.latest_receipt
         return await verify_post_action_health(self.source,effective_at=effective_at,as_of=now,
             expected_environment=self.environment,max_batches=10000,require_current=True,_prefix=self._prefix)
 

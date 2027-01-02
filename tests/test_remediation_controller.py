@@ -696,3 +696,67 @@ def test_approval_waits_for_consumer_and_revalidates_before_dispatch(tmp_path, m
             assert read_slot(c.store, 'used', proposal['proposal_id']) is not None
 
     asyncio.run(run())
+
+
+def test_controller_warms_prefix_only_when_idle_and_bounded(tmp_path, monkeypatch):
+    async def run():
+        c = fixture(tmp_path, monkeypatch, verdict='engineer')
+        calls = []
+
+        async def warm(*, as_of=None, max_batches=16):
+            calls.append((as_of, max_batches))
+            return 0
+
+        c.f.recovery.warm = warm
+        controller = AutoRunbookController(**c.kwargs, max_prefix_batches_per_tick=3)
+        assert AutoRunbookController(**c.kwargs).max_prefix_batches_per_tick == 64
+        await controller.tick()
+        assert calls == [(c.f.clock(), 3)]
+
+        calls.clear()
+        for phase in ('dispatching', 'verifying'):
+            controller._pending = {'a' * 64: {'action_id': 'a' * 64, 'revision': 2, 'phase': phase}}
+
+            async def reconcile(action_id):
+                return {'action_id': action_id, 'revision': 2, 'phase': phase}
+
+            monkeypatch.setattr(c.f.executor, 'reconcile', reconcile)
+            await controller.tick()
+            assert calls == []
+
+        with pytest.raises(ValueError, match='prefix batch budget'):
+            AutoRunbookController(**c.kwargs, max_prefix_batches_per_tick=0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('timeout,expected_phase', [(False, 'verifying'), (True, 'dispatching')])
+def test_controller_skips_warm_after_real_dispatch_and_restart(tmp_path, monkeypatch, timeout, expected_phase):
+    async def run():
+        c = fixture(tmp_path, monkeypatch, verdict='oncall')
+        c.f.kube.timeout = timeout
+        warm_calls = []
+
+        async def warm(*, as_of=None, max_batches=64):
+            warm_calls.append((as_of, max_batches))
+            return 0
+
+        c.f.recovery.warm = warm
+        # Tick 1 creates the proposal while idle (warm runs).
+        await c.controller.tick()
+        assert len(warm_calls) == 1
+        warm_calls.clear()
+        approve(c)
+        # Tick 2 dispatches via the real executor; _pending must hold the action and skip warm.
+        results = await c.controller.tick()
+        action = next(r for r in results if isinstance(r, dict) and r.get('phase') == expected_phase)
+        assert action['action_id'] in c.controller._pending
+        assert c.controller._pending[action['action_id']]['phase'] == expected_phase
+        assert warm_calls == []
+        # Restarted controller restores the active action into _pending and still skips warm.
+        restarted = AutoRunbookController(**c.kwargs)
+        await restarted.tick()
+        assert action['action_id'] in restarted._pending
+        assert warm_calls == []
+
+    asyncio.run(run())

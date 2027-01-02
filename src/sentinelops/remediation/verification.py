@@ -47,12 +47,95 @@ def validate_current_support(verdict, *, source, environment, effective_at, as_o
 
 @dataclass
 class _VerifiedRecoveryPrefix:
-    """An in-process checkpoint created only by replaying pre-action ledger rows."""
+    """An in-process checkpoint created only by replaying ledger rows from origin."""
 
-    effective_at: datetime
+    effective_at: datetime | None = None
     checkpoint: dict | None = None
     verified_batches: int = 0
     latest_receipt: datetime | None = None
+    stream_id: str | None = None
+    policy_sha256: str | None = None
+    environment: str | None = None
+    caught_up: bool = False
+
+
+def _validate_batch(verified, source, expected_environment, policy_hash, last_end):
+    batch, row = verified['batch'], verified['accepted_row']
+    if (verified['raw_health_lineage_verified'] is not True
+        or batch['stream_id'] != source.stream_id
+        or batch['identity']['environment'] != expected_environment
+        or batch['identity']['policy_sha256'] != policy_hash
+        or stable_id(source.policy) != policy_hash):
+        raise ValueError('verification source environment, policy or raw lineage changed')
+    end = utc_time(batch['bucket_end'])
+    if last_end is not None and end != last_end + timedelta(seconds=60):
+        raise ValueError('verification source skipped, duplicated or reordered a bucket')
+    return batch, row, end, at(row['recorded_at'])
+
+
+def _next_checkpoint(batch, row, verified, source):
+    return {'last_bucket_end': batch['bucket_end'],
+            'last_batch_ref': row['manifest_ref'], 'service_states': verified['service_states'],
+            'source': {'health_stream_id': source.stream_id}}
+
+
+def _prefix_matches(prefix, *, source, policy_hash, expected_environment, available_by,
+                    effective=None):
+    if (prefix is None or prefix.checkpoint is None or prefix.latest_receipt is None
+        or prefix.stream_id != source.stream_id or prefix.policy_sha256 != policy_hash
+        or prefix.environment != expected_environment):
+        return False
+    if available_by is not None and prefix.latest_receipt > available_by:
+        return False
+    if effective is None:
+        return prefix.effective_at is None
+    return (prefix.effective_at in (None, effective)
+            and utc_time(prefix.checkpoint['last_bucket_end']) <= effective)
+
+
+async def warm_verification_prefix(
+    source: HealthLedgerReader, *, expected_environment: str,
+    prefix: _VerifiedRecoveryPrefix | None = None, as_of: datetime | None = None,
+    max_batches: int = 64,
+) -> _VerifiedRecoveryPrefix:
+    """Advance an in-process prefix from origin with a bounded read budget.
+
+    Never mutates *prefix* in place: an error propagates with no partial result.
+    *max_batches* bounds reads in this call only; there is no total prefix cap.
+    """
+    if not isinstance(expected_environment, str) or not expected_environment:
+        raise ValueError('verification prefix requires an explicit environment')
+    if type(max_batches) is not int or not 1 <= max_batches <= 10000:
+        raise ValueError('verification prefix budget must be an integer from 1 to 10000')
+    cutoff = utc_time(timestamp(as_of)) if as_of is not None else None
+    policy_hash = stable_id(source.policy)
+    if _prefix_matches(prefix, source=source, policy_hash=policy_hash,
+                       expected_environment=expected_environment, available_by=cutoff):
+        checkpoint = dict(prefix.checkpoint)
+        last_end = utc_time(checkpoint['last_bucket_end'])
+        verified_batches = prefix.verified_batches
+        latest_receipt = prefix.latest_receipt
+    else:
+        checkpoint, last_end, verified_batches, latest_receipt = None, None, 0, None
+    caught_up = False
+    for _ in range(max_batches):
+        verified = await source.next(checkpoint)
+        if verified is None:
+            caught_up = True
+            break
+        batch, row, end, recorded_at = _validate_batch(
+            verified, source, expected_environment, policy_hash, last_end)
+        if cutoff is not None and (end > cutoff or recorded_at > cutoff):
+            break
+        checkpoint = _next_checkpoint(batch, row, verified, source)
+        last_end = end
+        verified_batches += 1
+        latest_receipt = max(latest_receipt or recorded_at, recorded_at)
+    return _VerifiedRecoveryPrefix(
+        effective_at=None, checkpoint=checkpoint, verified_batches=verified_batches,
+        latest_receipt=latest_receipt, stream_id=source.stream_id,
+        policy_sha256=policy_hash, environment=expected_environment, caught_up=caught_up,
+    )
 
 
 async def verify_post_action_health(
@@ -82,8 +165,9 @@ propagate. Exceeding the read budget is explicitly inconclusive.
     support, checkpoint, last_end = [], None, None
     reason = 'awaiting-post-action-telemetry'
     verified_batches = 0
-    if (_prefix is not None and _prefix.effective_at == effective and _prefix.checkpoint is not None
-        and _prefix.latest_receipt <= available_by and _prefix.verified_batches <= max_batches):
+    if _prefix_matches(_prefix, source=source, policy_hash=policy_hash,
+                       expected_environment=expected_environment,
+                       available_by=available_by, effective=effective):
         checkpoint = _prefix.checkpoint
         last_end = utc_time(checkpoint['last_bucket_end'])
         verified_batches = _prefix.verified_batches
@@ -100,32 +184,27 @@ propagate. Exceeding the read budget is explicitly inconclusive.
             'recovery_accepted': False,
         }
 
-    for _ in range(verified_batches, max_batches):
+    for _ in range(max_batches):
         verified = await source.next(checkpoint)
         if verified is None:
             break
-        batch, row = verified['batch'], verified['accepted_row']
-        if (verified['raw_health_lineage_verified'] is not True
-            or batch['stream_id'] != source.stream_id
-            or batch['identity']['environment'] != expected_environment
-            or batch['identity']['policy_sha256'] != policy_hash
-            or stable_id(source.policy) != policy_hash):
-            raise ValueError('verification source environment, policy or raw lineage changed')
-        end = utc_time(batch['bucket_end'])
-        if last_end is not None and end != last_end + timedelta(seconds=60):
-            raise ValueError('verification source skipped, duplicated or reordered a bucket')
+        batch, row, end, recorded_at = _validate_batch(
+            verified, source, expected_environment, policy_hash, last_end)
         # Receipt time, not just event time, determines whether evidence was
         # available to this decision. Late evidence cannot cure a timed-out run.
-        recorded_at = at(row['recorded_at'])
         if end > available_by or recorded_at > available_by:
             break
-        checkpoint = {'last_bucket_end': batch['bucket_end'],
-            'last_batch_ref': row['manifest_ref'], 'service_states': verified['service_states'],
-            'source': {'health_stream_id': source.stream_id}}
+        checkpoint = _next_checkpoint(batch, row, verified, source)
         last_end = end
         verified_batches += 1
         if (_prefix is not None and _prefix.effective_at == effective
+            and _prefix.stream_id in (None, source.stream_id)
+            and _prefix.policy_sha256 in (None, policy_hash)
+            and _prefix.environment in (None, expected_environment)
             and end <= effective and verified_batches > _prefix.verified_batches):
+            _prefix.stream_id = source.stream_id
+            _prefix.policy_sha256 = policy_hash
+            _prefix.environment = expected_environment
             _prefix.checkpoint = checkpoint
             _prefix.verified_batches = verified_batches
             _prefix.latest_receipt = max(_prefix.latest_receipt or recorded_at, recorded_at)

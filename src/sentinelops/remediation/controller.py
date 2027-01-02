@@ -31,12 +31,16 @@ TARGET_BINDING = ('target', 'current_image', 'rollback_image', 'known_good_ledge
 
 class AutoRunbookController:
     def __init__(self, *, incidents, evidence, executor, catalog, kill_switch: Path,
-                 store, clock=lambda: datetime.now(timezone.utc), max_actions_per_tick=1):
+                 store, clock=lambda: datetime.now(timezone.utc), max_actions_per_tick=1,
+                 max_prefix_batches_per_tick=64):
         if type(max_actions_per_tick) is not int or not 1 <= max_actions_per_tick <= 100:
             raise ValueError('invalid controller action budget')
+        if type(max_prefix_batches_per_tick) is not int or not 1 <= max_prefix_batches_per_tick <= 10000:
+            raise ValueError('invalid controller prefix batch budget')
         self.incidents, self.evidence, self.executor = incidents, evidence, executor
         self.catalog, self.kill_switch, self.store = deepcopy(catalog), Path(kill_switch), store
         self.clock, self.max_actions_per_tick = clock, max_actions_per_tick
+        self.max_prefix_batches_per_tick = max_prefix_batches_per_tick
         self._lock = asyncio.Lock()
         self._decisions = {}
         self._pending = {}
@@ -392,4 +396,8 @@ class AutoRunbookController:
                     break
                 last = page[99]
                 after = (utc_time(last['created_at']), last['incident_id'])
+            if not any(state['phase'] in ('dispatching', 'verifying') for state in self._pending.values()):
+                warm = getattr(self.executor.recovery, 'warm', None)
+                if callable(warm):
+                    await warm(as_of=self.clock(), max_batches=self.max_prefix_batches_per_tick)
             return results
