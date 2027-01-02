@@ -142,7 +142,7 @@ def test_email_format_has_no_stage_numbers_keeps_suffix_and_uses_shared_layout(t
     all_notifications = [opening, warning, cleared, pending, *outcomes]
     stage_pattern = re.compile(r'\d/3')
     footer = '--\nSentinelOps automated notification. Please do not reply to this email.'
-    allowed_labels = {'Service(s)', 'Severity', 'Incident', 'Runbook', 'Evidence',
+    allowed_labels = {'Service', 'Services', 'Severity', 'Incident', 'Runbook', 'Evidence',
                       'Opened at', 'Created at', 'Recorded at', 'Warning started', 'Reason'}
     for n in all_notifications:
         assert n.subject.startswith('[SentinelOps] ') and len(n.subject) <= 100

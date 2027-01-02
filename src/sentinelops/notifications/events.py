@@ -72,7 +72,7 @@ def incident_opened_notification(row, ui_url):
         _body(
             f'SentinelOps opened a new {severity} incident for {services}.',
             (
-                ('Service(s)', services),
+                ('Services' if len(row['services']) > 1 else 'Service', services),
                 ('Severity', severity),
                 ('Incident', incident),
                 ('Opened at', _when(row['opened_at'])),
@@ -115,7 +115,7 @@ def proposal_notifications(views, ui_url):
             _body(
                 f'A remediation proposal for {service} is waiting for your decision.',
                 (
-                    ('Service(s)', service),
+                    ('Service', service),
                     ('Incident', incident),
                     ('Runbook', proposal['runbook_id']),
                     ('Created at', _when(proposal['created_at'])),
@@ -139,7 +139,7 @@ def proposal_notifications(views, ui_url):
             slo_recovered = phase == 'recovered' and proposal.get('executor_runbook') == 'payment-rollback-known-good/v1'
             if slo_recovered:
                 label = 'SLO recovered'
-            details = [('Service(s)', service), ('Incident', incident)]
+            details = [('Service', service), ('Incident', incident)]
             if event_at:
                 details.append(('Recorded at', _when(event_at)))
             if reason and phase != 'recovered':
@@ -169,7 +169,7 @@ def warning_notifications(active, dispatcher, ui_url):
                 _body(
                     f'{service} is at risk of breaching its SLO within the next 5 minutes.',
                     (
-                        ('Service(s)', service),
+                        ('Service', service),
                         ('Warning started', _when(started)),
                     ),
                     'Monitor the service in the UI.',
@@ -190,7 +190,7 @@ def warning_notifications(active, dispatcher, ui_url):
                 _body(
                     f'The forecast warning for {service} has ended.',
                     (
-                        ('Service(s)', service),
+                        ('Service', service),
                         ('Warning started', _when(record['started_at'])),
                     ),
                     'No action is required.',

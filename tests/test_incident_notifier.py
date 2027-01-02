@@ -51,7 +51,7 @@ def test_new_incident_without_proposal_sends_once_across_restarts(tmp_path, inci
     assert opening.kind == 'incident_opened'
     assert opening.key == 'incident-opened:INC-payment+inventory:1'
     assert opening.subject == f'[SentinelOps] New incident ({severity}): payment-service, inventory-service'
-    for text in ('Service(s): payment-service, inventory-service', f'Severity: {severity}',
+    for text in ('Services: payment-service, inventory-service', f'Severity: {severity}',
                  'Incident: INC-payment+inventory',
                  'Opened at: 2026-11-30 04:00:00 UTC (11:00:00 +07:00)', 'Evidence: 2 metric, 1 trace'):
         assert text in opening.message
