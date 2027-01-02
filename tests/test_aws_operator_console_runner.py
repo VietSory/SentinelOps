@@ -131,6 +131,22 @@ def test_failed_read_stops_before_dispatch(error, attempts, expected, capsys, mo
     assert 'secret-' not in output
 
 
+@pytest.mark.parametrize('profile', [None, 'other'])
+def test_login_hint_names_only_the_demo_profile(profile, monkeypatch):
+    monkeypatch.delenv('AWS_PROFILE', raising=False)
+    if profile:
+        monkeypatch.setenv('AWS_PROFILE', profile)
+    cause, action, transient = adapter.read_error_message("Your session has expired. Use 'aws login'.")
+    assert (cause, action, transient) == ('AWS CLI session expired', 'Run aws login in WSL and retry.', False)
+
+
+@pytest.mark.parametrize('error', ['run aws sso login', 'the security token included in the request is expired',
+                                   'Your session has expired', 'You must be logged in to the server'])
+def test_each_auth_error_stops_without_retry(error):
+    cause, _, transient = adapter.read_error_message(error)
+    assert cause == 'AWS token expired or unauthorized' and not transient
+
+
 def test_patch_is_never_retried_after_network_timeout():
     failure = adapter.subprocess.CalledProcessError(1, ['kubectl'], stderr='context deadline exceeded')
     with patch.object(adapter.subprocess, 'check_output', side_effect=failure) as run, pytest.raises(type(failure)):
